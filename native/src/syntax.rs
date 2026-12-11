@@ -334,14 +334,13 @@ fn parameter(chars: &[char], i: usize) -> Option<(Step, usize)> {
     ))
 }
 
-fn lex(
+fn scan(
     text: &str,
     encoding: &str,
     specials: &str,
     quote_specials: &str,
     limit: usize,
-    out: &mut impl Write,
-) -> io::Result<()> {
+) -> io::Result<(Vec<char>, Vec<(usize, Step, char, usize, usize)>)> {
     use Step::*;
     if encoding != "utf8" && !(encoding == "ascii" && text.is_ascii()) {
         return Err(invalid());
@@ -482,9 +481,17 @@ fn lex(
         }
         hints.push((i, kind, tag, len, look));
     }
+    Ok((chars, hints))
+}
+
+fn write_hints(
+    hints: &[(usize, Step, char, usize, usize)],
+    limit: usize,
+    out: &mut impl Write,
+) -> io::Result<()> {
     let mut table = Table::default();
-    for (i, kind, tag, len, look) in hints.into_iter().rev() {
-        if kind == Word {
+    for &(i, kind, tag, len, look) in hints.iter().rev() {
+        if kind == Step::Word {
             table.push(i, format_args!("{tag}{len}:{look}"));
         } else {
             table.push(i, format_args!("{tag}{len}"));
@@ -494,11 +501,28 @@ fn lex(
     out.write_all(b"end-lex-v1\0")
 }
 
+fn lex(
+    text: &str,
+    encoding: &str,
+    specials: &str,
+    quote_specials: &str,
+    limit: usize,
+    out: &mut impl Write,
+) -> io::Result<()> {
+    let (_, hints) = scan(text, encoding, specials, quote_specials, limit)?;
+    write_hints(&hints, limit, out)
+}
+
+mod templates;
+
 pub fn run(args: &[OsString]) -> io::Result<()> {
     let args: Vec<&str> = args
         .iter()
         .map(|s| s.to_str().ok_or_else(invalid))
         .collect::<io::Result<_>>()?;
+    if let ["templates", rest @ ..] = args.as_slice() {
+        return templates::plan(rest);
+    }
     if let ["lex", encoding, specials, quoted, limit] = args.as_slice() {
         let mut text = String::new();
         io::stdin().lock().read_to_string(&mut text)?;

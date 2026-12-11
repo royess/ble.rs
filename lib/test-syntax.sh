@@ -147,6 +147,51 @@ if ((_ble_bash>=40400)); then
   ble/test/end-section
 fi
 
+
+# Compare a reusable function-body template, including a dirty insertion
+# in front of an existing command and a callback that changes later syntax.
+if ((_ble_bash>=40400)); then
+  ble/test/start-section 'ble/syntax/templates' 4
+  (
+    function template-edit {
+      local bleopt_native_backend=$1 prefix=$'echo before\n' suffix='() { echo after; }'
+      ble/syntax/initialize-vars
+      ble/syntax/parse "$prefix$suffix" ''
+      ble/syntax/parse "$prefix$input$suffix" '' "${#prefix}" "$((${#prefix}+${#input}))" "${#prefix}"
+      declare -p "${_ble_syntax_VARNAMES[@]}"
+    }
+    ble/string#repeat $'function f:one { if [[ "$x" == ok ]]; then echo "$x"; fi; }\nfunction ns/f { return 0; }\n' 23
+    input=$ret'func '
+    ble/test 'expected=$(template-edit bash) && actual=$(template-edit auto) && [[ $actual == "$expected" ]]'
+
+    function ble/variable#load-user-state/variable:bletest_switch {
+      alias do=echo
+      shopt -u interactive_comments
+      function ble/variable#load-user-state/variable:bletest_new_loader {
+        __ble_var_set=set __ble_var_val=15 __ble_var_att=i
+      }
+      __ble_var_set=set __ble_var_val=first __ble_var_att=
+    }
+    shopt -s expand_aliases interactive_comments
+    ble/string#repeat $'function f { if [[ x == "$before" ]]; then printf "%s" "$before"; fi; }\n' 23
+    input=$ret$'printf "%s" "$bletest_switch"\n'
+    ble/string#repeat $'for x in a; do echo "$bletest_new_loader"; done\n# changed by the loader\n' 14
+    input=$input$ret
+    ble/test 'expected=$(template-edit bash) && actual=$(template-edit auto) && [[ $actual == "$expected" ]]'
+
+    # A bad frame must return before changing any live row.
+    function template-reject {
+      local i=0 i2=2 iN=2 inest=-1
+      local -a _ble_syntax_tree=(old tree)
+      ! ble/syntax/parse/.template <<< 'invalid header' && [[ ${_ble_syntax_tree[*]} == "old tree" ]]
+    }
+    ble/test 'template-reject'
+    _ble_syntax_context_proc[_ble_ctx_ARGI]=ble/test/template-context
+    ble/test '! ble/syntax/parse/.template-grammar check'
+  )
+  ble/test/end-section
+fi
+
 ble/test/start-section 'ble/syntax/highlight' 16
 
 (

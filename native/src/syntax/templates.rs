@@ -1,0 +1,1186 @@
+//! Precompute disjoint spans of Bash grammar at independently identifiable
+//! word or function-body boundaries. Each span carries its entry state, the
+//! outer brace record, aliases to check and live variable lookups. Only the
+//! shell can establish that a particular prediction matches the actual parse.
+//! All offsets, links and budgets below count Bash characters, not bytes.
+use super::{scan, write_hints};
+use std::collections::{BTreeMap, HashSet};
+use std::fs::File;
+use std::io::{self, Read, Write};
+#[allow(dead_code, non_upper_case_globals)]
+mod ids {
+    include!(concat!(env!("OUT_DIR"), "/syntax_ids.rs"));
+}
+use ids::*;
+fn err() -> io::Error {
+    io::Error::new(
+        io::ErrorKind::InvalidData,
+        "invalid syntax template request",
+    )
+}
+const MODES: &[i64] = &[
+    CTX_CMDX, CTX_CMDX1, CTX_ARGX, CTX_CONDX, CTX_ARGVX, CTX_CMDXE, CTX_VALX, CTX_FNAMEX,
+    CTX_CMDXT, CTX_ARGEX, CTX_CMDXV,
+];
+#[derive(Clone, Copy, Default)]
+struct Hint {
+    kind: u8,
+    len: usize,
+    look: usize,
+}
+struct Model {
+    chars: Vec<char>,
+    hints: Vec<Hint>,
+    end: usize,
+}
+#[derive(Clone, Copy, Default)]
+struct Edge {
+    next: usize,
+    ctx: i64,
+    color: i64,
+    word: i64,
+    look: usize,
+    quoted: bool,
+}
+impl Model {
+    fn edge(&self, i: usize, ctx: i64) -> Option<Edge> {
+        let h = *self.hints.get(i)?;
+        if h.len == 0 {
+            return None;
+        }
+        let mut e = Edge {
+            next: i + h.len,
+            ctx,
+            color: ctx,
+            word: 0,
+            look: i + 1,
+            quoted: false,
+        };
+        match h.kind {
+            b's' | b'n' => {
+                if ctx == CTX_FNAMEX && h.kind == b'n' {
+                    return None;
+                }
+                if h.kind == b'n'
+                    && matches!(
+                        ctx,
+                        CTX_ARGX | CTX_ARGVX | CTX_ARGEX | CTX_CMDXE | CTX_CMDXT | CTX_CMDXV
+                    )
+                {
+                    e.ctx = CTX_CMDX
+                }
+                e.color = e.ctx;
+            }
+            b'c' => {
+                if ctx == CTX_FNAMEX {
+                    return None;
+                }
+                e.color = ATTR_COMMENT;
+            }
+            b'e' | b'p' => {
+                if !matches!(
+                    ctx,
+                    CTX_ARGX | CTX_ARGVX | CTX_ARGEX | CTX_CMDXE | CTX_CMDXV
+                ) {
+                    return None;
+                }
+                e.color = ATTR_DEL;
+                e.ctx = if h.kind == b'p' { CTX_CMDX1 } else { CTX_CMDX };
+            }
+            b'w' | b'q' | b'j' => {
+                if h.kind != b'w' {
+                    if !matches!(
+                        self.chars.get(e.next),
+                        None | Some(' ' | '\t' | '\n' | '|' | '&' | ';')
+                    ) {
+                        return None;
+                    }
+                    e.quoted = true;
+                }
+                match ctx {
+                    CTX_ARGX => e.word = CTX_ARGI,
+                    CTX_ARGVX => e.word = CTX_ARGVI,
+                    CTX_ARGEX => e.word = CTX_ARGEI,
+                    CTX_CONDX => e.word = CTX_CONDI,
+                    CTX_VALX => e.word = CTX_VALI,
+                    CTX_CMDX | CTX_CMDX1 | CTX_CMDXT | CTX_CMDXV | CTX_CMDXE => {
+                        if e.quoted {
+                            return None;
+                        }
+                        let name: String = self.chars[i..e.next].iter().collect();
+                        e.word = CTX_CMDI;
+                        match name.as_str() {
+                            "time" | "for" | "select" | "case" | "coproc" => return None,
+                            "if" | "while" | "until" | "function"
+                                if ctx != CTX_CMDXE && ctx != CTX_CMDXV =>
+                            {
+                                if name == "function" {
+                                    e.ctx = CTX_FNAMEX;
+                                    e.color = ATTR_KEYWORD;
+                                } else {
+                                    e.ctx = CTX_CMDX1;
+                                    e.color = ATTR_KEYWORD_BEGIN;
+                                }
+                                return Some(e);
+                            }
+                            "done" | "fi" | "esac" | "then" | "elif" | "else" | "do"
+                                if ctx != CTX_CMDX1 && ctx != CTX_CMDXV =>
+                            {
+                                if matches!(name.as_str(), "done" | "fi" | "esac") {
+                                    e.ctx = CTX_CMDXE;
+                                    e.color = ATTR_KEYWORD_END;
+                                } else {
+                                    e.ctx = CTX_CMDX1;
+                                    e.color = ATTR_KEYWORD_MID;
+                                }
+                                return Some(e);
+                            }
+                            "if" | "while" | "until" | "function" | "done" | "fi" | "esac"
+                            | "then" | "elif" | "else" | "do" => return None,
+                            _ if ctx != CTX_CMDXE && h.look > 0 => {
+                                e.ctx = match name.as_str() {
+                                    "declare" | "readonly" | "typeset" | "local" | "export"
+                                    | "alias" => CTX_ARGVX,
+                                    "eval" => CTX_ARGEX,
+                                    _ => CTX_ARGX,
+                                };
+                                e.look = e.next + h.look;
+                            }
+                            _ => return None,
+                        }
+                    }
+                    _ => return None,
+                }
+                e.color = if e.quoted { ATTR_QDEL } else { e.word };
+            }
+            _ => return None,
+        }
+        Some(e)
+    }
+}
+#[derive(Default)]
+struct Store {
+    rows: [BTreeMap<usize, String>; 4],
+    resolved: Vec<(usize, String, bool)>,
+    version: i64,
+    observed_words: HashSet<String>,
+    used_comment: bool,
+    undo: Vec<(usize, usize, Option<String>)>,
+}
+impl Store {
+    fn put(&mut self, tab: usize, pos: usize, v: impl ToString) {
+        let previous = self.rows[tab].insert(pos, v.to_string());
+        self.undo.push((tab, pos, previous));
+    }
+    fn checkpoint(&mut self) -> usize {
+        self.undo.clear();
+        self.resolved.len()
+    }
+    fn rollback(&mut self, queries: usize) {
+        for (table, index, old) in self.undo.drain(..).rev() {
+            if let Some(value) = old {
+                self.rows[table].insert(index, value);
+            } else {
+                self.rows[table].remove(&index);
+            }
+        }
+        self.resolved.truncate(queries);
+    }
+    fn cell(&self, tab: usize, pos: usize) -> String {
+        self.rows[tab].get(&pos).cloned().unwrap_or_default()
+    }
+    fn variable(&mut self, chars: &[char], pos: usize, write: bool) -> Option<()> {
+        let name: String = chars.iter().collect();
+        if name.starts_with("_ble_syntax_")
+            || name.starts_with("_ble_local_")
+            || name.starts_with("__ble_")
+            || name.starts_with("BASH")
+            || name.starts_with("COMP_")
+            || name.starts_with("EPOCH")
+            || matches!(
+                name.as_str(),
+                "_" | "COMPREPLY"
+                    | "DIRSTACK"
+                    | "FUNCNAME"
+                    | "GROUPS"
+                    | "LINENO"
+                    | "PIPESTATUS"
+                    | "RANDOM"
+                    | "SECONDS"
+                    | "SRANDOM"
+            )
+        {
+            return None;
+        }
+        self.resolved.push((pos, name, write));
+        self.put(2, pos, ATTR_VAR);
+        Some(())
+    }
+}
+fn distance(i: usize, p: i64) -> i64 {
+    if p < 0 {
+        p
+    } else {
+        i as i64 - p
+    }
+}
+#[derive(Clone, Copy)]
+struct State {
+    i: usize,
+    ctx: i64,
+    wb: i64,
+    wt: i64,
+    nest: i64,
+    child: i64,
+    prev: i64,
+    look: i64,
+}
+impl State {
+    fn stat(self) -> String {
+        let Self {
+            i,
+            ctx,
+            wb,
+            wt,
+            nest,
+            child,
+            prev,
+            look,
+        } = self;
+        format!(
+            "{ctx} {} {wt} {} {} {} none {}",
+            distance(i, wb),
+            distance(i, nest),
+            distance(i, child),
+            distance(i, prev),
+            look - i as i64
+        )
+    }
+    fn reset(&mut self, db: &Store) -> Option<()> {
+        self.prev = if self.nest < 0 {
+            -1
+        } else {
+            let r = db.cell(3, self.nest as usize);
+            let c: i64 = r.split_ascii_whitespace().nth(4)?.parse().ok()?;
+            if c < 0 {
+                c
+            } else {
+                self.nest - c
+            }
+        };
+        Some(())
+    }
+    fn push_word(&mut self) -> bool {
+        if self.wb >= 0 {
+            return true;
+        }
+        let outer = self.ctx;
+        let inner = match outer {
+            CTX_ARGX => CTX_ARGI,
+            CTX_ARGVX => CTX_ARGVI,
+            CTX_ARGEX => CTX_ARGEI,
+            CTX_CONDX => CTX_CONDI,
+            CTX_VALX => CTX_VALI,
+            CTX_CMDX | CTX_CMDX1 | CTX_CMDXV | CTX_CMDXT => CTX_CMDI,
+            _ => return false,
+        };
+        self.ctx = inner;
+        self.wt = if matches!(outer, CTX_CONDX | CTX_VALX) {
+            inner
+        } else {
+            outer
+        };
+        self.wb = self.i as i64;
+        self.prev = self.child;
+        self.child = -1;
+        true
+    }
+    fn push_nest(&mut self, db: &mut Store, ctx: i64, ntype: &str) {
+        let i = self.i;
+        db.put(
+            3,
+            i,
+            format!(
+                "{} {} {} {} {} {} none {ntype}",
+                self.ctx,
+                distance(i, self.wb),
+                self.wt,
+                distance(i, self.nest),
+                distance(i, self.child),
+                distance(i, self.prev)
+            ),
+        );
+        self.ctx = ctx;
+        self.nest = i as i64;
+        self.wb = -1;
+        self.wt = -1;
+        self.prev = self.child;
+        self.child = -1;
+    }
+    fn can_pop(&self, db: &Store) -> bool {
+        if self.nest < 0 {
+            return false;
+        }
+        let row = db.cell(3, self.nest as usize);
+        let p: Vec<_> = row.split_ascii_whitespace().collect();
+        p.len() == 8 && p[6] == "none" && p[..6].iter().all(|v| v.parse::<i64>().is_ok())
+    }
+    fn pop_nest(&mut self, db: &mut Store) -> Option<()> {
+        let at = self.nest;
+        if at < 0 {
+            return None;
+        }
+        let r = db.cell(3, at as usize);
+        let p: Vec<_> = r.split_ascii_whitespace().collect();
+        if p.len() != 8 || p[6] != "none" {
+            return None;
+        }
+        let nn: Vec<i64> = p[..6]
+            .iter()
+            .map(|x| x.parse())
+            .collect::<Result<_, _>>()
+            .ok()?;
+        self.tree(db, format!("n{}", p[7]), at);
+        let rel = |k: i64| if k < 0 { k } else { at - k };
+        self.ctx = nn[0];
+        self.wb = rel(nn[1]);
+        self.wt = nn[2];
+        self.nest = rel(nn[3]);
+        self.child = self.i as i64;
+        self.prev = rel(nn[5]);
+        Some(())
+    }
+    fn tree(&self, db: &mut Store, ty: impl std::fmt::Display, start: i64) {
+        let end = self.i;
+        db.put(
+            1,
+            end - 1,
+            format!(
+                "{ty} {} {} {} - {}",
+                end as i64 - start,
+                distance(end, self.child),
+                distance(end, self.prev),
+                db.cell(1, end - 1)
+            ),
+        );
+    }
+    fn endword(&mut self, db: &mut Store, m: &Model, base: usize, count: &mut [i64; 2]) -> bool {
+        if self.wb < 0 {
+            return true;
+        }
+        let p = self.i - base;
+        let delim = match m.chars.get(p) {
+            None | Some(' ' | '\t' | '\n' | '|' | '&' | ';' | '(' | ')') => true,
+            Some('<' | '>') => {
+                self.look = self.look.max(self.i as i64 + 2);
+                m.chars.get(p + 1) != Some(&'(')
+            }
+            _ => false,
+        };
+        if !delim {
+            return true;
+        }
+        self.ctx = match self.ctx {
+            CTX_ARGI | CTX_ARGQ => CTX_ARGX,
+            CTX_ARGVI | CTX_ARGVR => CTX_ARGVX,
+            CTX_ARGEI | CTX_ARGER => CTX_ARGEX,
+            CTX_VRHS => CTX_CMDXV,
+            CTX_VALI | CTX_VALQ => CTX_VALX,
+            CTX_CONDI | CTX_CONDQ => CTX_CONDX,
+            _ => return false,
+        };
+        let ty = match self.wt {
+            CTX_ARGX => CTX_ARGI,
+            CTX_ARGVX => CTX_ARGVI,
+            CTX_ARGEX => CTX_ARGEI,
+            CTX_ARGX0 => ATTR_ERR,
+            _ => self.wt,
+        };
+        self.tree(db, ty, self.wb);
+        self.wb = -1;
+        self.wt = -1;
+        self.child = self.i as i64;
+        if self.reset(db).is_none() {
+            return false;
+        }
+        changed_word(count, self.i);
+        true
+    }
+}
+fn changed_word(range: &mut [i64; 2], end: usize) {
+    if range[0] < 0 {
+        range[0] = end as i64;
+    }
+    range[1] = end as i64;
+}
+
+fn delimiter(c: Option<&char>) -> bool {
+    matches!(c, None | Some(' ' | '\t' | '\n' | ';' | '&' | '|'))
+}
+
+fn function_name(
+    db: &mut Store,
+    m: &Model,
+    base: usize,
+    cur: &mut State,
+    count: &mut [i64; 2],
+) -> Option<()> {
+    let i = cur.i;
+    let p = i - base;
+    let chars = &m.chars;
+
+    let mut end = p;
+    let plain = |c: char| c.is_ascii_alphanumeric() || "_./-".contains(c);
+    while end < m.end && (plain(chars[end]) || chars[end] == ':') {
+        end += 1;
+    }
+    let mut brace = end;
+    while brace < m.end && matches!(chars[brace], ' ' | '\t') {
+        brace += 1;
+    }
+    if chars.get(brace) != Some(&'{') || !matches!(chars.get(brace + 1), Some(' ' | '\t' | '\n')) {
+        return None;
+    }
+    let child = cur.child;
+    let start = cur.i;
+    cur.wb = start as i64;
+    cur.wt = CTX_FNAMEX;
+    cur.prev = child;
+    cur.child = -1;
+    cur.ctx = CTX_FNAMEI;
+    let mut k = p;
+    while k < end {
+        if k != p {
+            cur.look = cur.look.max(cur.i as i64 + 1);
+            db.put(0, cur.i, cur.stat());
+        }
+        db.put(2, cur.i, CTX_FNAMEI);
+        if chars[k] == ':' {
+            k += 1;
+        } else {
+            while k < end && plain(chars[k]) {
+                k += 1;
+            }
+        }
+        cur.i = base + k;
+    }
+    cur.tree(db, CTX_FNAMEI, start as i64);
+    cur.wb = -1;
+    cur.wt = -1;
+    cur.child = cur.i as i64;
+    cur.reset(db)?;
+    changed_word(count, cur.i);
+    if end < brace {
+        db.put(2, base + end, CTX_FNAMEX);
+    }
+    cur.i = base + brace;
+    cur.ctx = CTX_CMDXC;
+    cur.look = cur.look.max(cur.i as i64 + 1);
+    return Some(());
+}
+fn condition_operator(
+    db: &mut Store,
+    m: &Model,
+    base: usize,
+    cur: &mut State,
+    count: &mut [i64; 2],
+) -> Option<()> {
+    let i = cur.i;
+    let p = i - base;
+    let chars = &m.chars;
+    if cur.ctx == CTX_CONDX && matches!(chars[p], '|' | '&') {
+        db.put(2, i, CTX_CONDI);
+        cur.i += 1;
+        return Some(());
+    }
+    if cur.ctx == CTX_CONDX && chars[p] == '=' {
+        let mut k = p + 1;
+        if chars.get(k) == Some(&'=') {
+            k += 1;
+        }
+        if k <= m.end && delimiter(chars.get(k)) {
+            db.put(2, i, CTX_CONDI);
+            cur.i = base + k;
+            db.put(
+                1,
+                cur.i - 1,
+                format!(
+                    "{CTX_CONDI} {} -1 {} - {}",
+                    k - p,
+                    distance(cur.i, cur.child),
+                    db.cell(1, cur.i - 1)
+                ),
+            );
+            cur.child = cur.i as i64;
+            cur.reset(db)?;
+            changed_word(count, cur.i);
+            return Some(());
+        }
+    }
+    None
+}
+fn extended_command(
+    db: &mut Store,
+    m: &Model,
+    base: usize,
+    cur: &mut State,
+    count: &mut [i64; 2],
+) -> Option<()> {
+    let i = cur.i;
+    let p = i - base;
+    let chars = &m.chars;
+    if cur.wb < 0 && matches!(cur.ctx, CTX_CMDX | CTX_CMDX1 | CTX_CMDXT | CTX_CMDXV) {
+        if chars[p] == '!' && delimiter(chars.get(p + 1)) {
+            db.observed_words.insert("!".into());
+            db.put(2, i, ATTR_KEYWORD);
+            cur.i += 1;
+            db.put(
+                1,
+                cur.i - 1,
+                format!(
+                    "{CTX_CMDI} 1 -1 {} - {}",
+                    distance(cur.i, cur.child),
+                    db.cell(1, cur.i - 1)
+                ),
+            );
+            cur.child = cur.i as i64;
+            cur.reset(db)?;
+            cur.ctx = CTX_CMDXT;
+            changed_word(count, cur.i);
+            return Some(());
+        }
+        let plain = |c: char| c.is_ascii_alphanumeric() || "_./-#".contains(c);
+        if chars[p].is_ascii_alphanumeric() || chars[p] == '_' {
+            let mut end = p;
+            while end < m.end && (plain(chars[end]) || chars[end] == ':') {
+                end += 1;
+            }
+            if end > p
+                && chars[p..end].iter().any(|c| matches!(c, ':' | '#'))
+                && delimiter(chars.get(end))
+            {
+                let mut k = end;
+                while matches!(chars.get(k), Some(' ' | '\t')) {
+                    k += 1;
+                }
+                if chars.get(k) == Some(&'(') {
+                    return None;
+                }
+                let name: String = chars[p..end].iter().collect();
+                db.observed_words.insert(name);
+                cur.push_word();
+                let mut pos = p;
+                while pos < end {
+                    if pos != p {
+                        cur.look = cur.look.max(cur.i as i64 + 1);
+                        db.put(0, cur.i, cur.stat());
+                    }
+                    db.put(2, cur.i, CTX_CMDI);
+                    if chars[pos] == ':' {
+                        pos += 1;
+                    } else {
+                        while pos < end && plain(chars[pos]) {
+                            pos += 1;
+                        }
+                    }
+                    cur.i = base + pos;
+                }
+                cur.tree(db, CTX_CMDI, i as i64);
+                cur.wb = -1;
+                cur.wt = -1;
+                cur.child = cur.i as i64;
+                cur.reset(db)?;
+                cur.ctx = CTX_ARGX;
+                cur.look = cur.look.max((base + k + 1) as i64);
+                changed_word(count, cur.i);
+                return Some(());
+            }
+        }
+    }
+    None
+}
+fn quote_literal(db: &mut Store, m: &Model, base: usize, cur: &mut State) -> Option<()> {
+    let i = cur.i;
+    let p = i - base;
+    let chars = &m.chars;
+    if cur.ctx == CTX_QUOT {
+        match chars[p] {
+            '"' if cur.can_pop(db) => {
+                db.put(2, i, ATTR_QDEL);
+                cur.i += 1;
+                cur.pop_nest(db)?;
+                return Some(());
+            }
+            c if !matches!(c, '\\' | '`' | '!') => {
+                let len = chars[p..]
+                    .iter()
+                    .take_while(|c| !matches!(c, '\\' | '`' | '!' | '$' | '"'))
+                    .count();
+                if p + len > m.end {
+                    return None;
+                }
+                db.put(2, i, CTX_QUOT);
+                cur.i += len;
+                return Some(());
+            }
+            _ => return None,
+        }
+    }
+    None
+}
+fn compound(
+    db: &mut Store,
+    base: usize,
+    cur: &mut State,
+    count: &mut [i64; 2],
+    h: Hint,
+) -> Option<()> {
+    let i = cur.i;
+    let end = i - base + h.len;
+    match h.kind {
+        b'b' if cur.wb < 0 && matches!(cur.ctx, CTX_CMDX | CTX_CMDX1 | CTX_CMDXT | CTX_CMDXC) => {
+            cur.reset(db)?;
+            cur.ctx = if h.len == 2 && db.version < 50200 {
+                CTX_ARGX0
+            } else {
+                CTX_CMDXE
+            };
+            if h.len == 2 {
+                db.put(2, i, ATTR_DEL);
+                db.put(2, i + 1, "");
+                cur.push_nest(db, CTX_CONDX, "none");
+            } else {
+                db.put(2, i, ATTR_KEYWORD_BEGIN);
+                cur.push_nest(db, CTX_CMDX1, "cmd_brace");
+            }
+            cur.i = base + end;
+            cur.child = cur.i as i64;
+            db.put(1, cur.i - 1, format!("{CTX_CMDI} {} -1 -1 - ", h.len));
+            changed_word(count, cur.i);
+        }
+        b'd' if cur.wb < 0 && cur.can_pop(db) => {
+            let (ty, attr) = if h.len == 2 && cur.ctx == CTX_CONDX {
+                (CTX_CONDI, ATTR_DEL)
+            } else if h.len == 1
+                && matches!(cur.ctx, CTX_CMDX | CTX_CMDXT | CTX_CMDXE)
+                && db.cell(3, cur.nest as usize).ends_with(" cmd_brace")
+            {
+                (CTX_CMDI, ATTR_KEYWORD_END)
+            } else {
+                return None;
+            };
+            db.put(2, i, attr);
+            cur.i = base + end;
+            db.put(
+                1,
+                cur.i - 1,
+                format!(
+                    "{ty} {} -1 {} - {}",
+                    h.len,
+                    distance(cur.i, cur.child),
+                    db.cell(1, cur.i - 1)
+                ),
+            );
+            cur.child = cur.i as i64;
+            cur.reset(db)?;
+            cur.pop_nest(db)?;
+            changed_word(count, cur.i);
+        }
+        _ => return None,
+    }
+    Some(())
+}
+fn word_token(
+    db: &mut Store,
+    m: &Model,
+    base: usize,
+    cur: &mut State,
+    h: Hint,
+    nounset: bool,
+) -> Option<()> {
+    let i = cur.i;
+    let p = i - base;
+    let chars = &m.chars;
+    let end = p + h.len;
+    let inword = matches!(
+        cur.ctx,
+        CTX_ARGI
+            | CTX_ARGVI
+            | CTX_ARGEI
+            | CTX_ARGQ
+            | CTX_ARGVR
+            | CTX_ARGER
+            | CTX_VRHS
+            | CTX_CONDI
+            | CTX_VALI
+            | CTX_CONDQ
+            | CTX_VALQ
+    );
+    let wordstart = matches!(
+        cur.ctx,
+        CTX_ARGX | CTX_ARGVX | CTX_ARGEX | CTX_CONDX | CTX_VALX
+    );
+    match h.kind {
+        b'a' if cur.wb < 0
+            && (wordstart || matches!(cur.ctx, CTX_CMDX | CTX_CMDX1 | CTX_CMDXV | CTX_CMDXT)) =>
+        {
+            if matches!(chars.get(end), Some('~' | '(')) {
+                return None;
+            }
+            let mut namelen = h.len - 1;
+            if chars[p + namelen - 1] == '+' {
+                namelen -= 1;
+            }
+            let outer = cur.ctx;
+            let assign = matches!(
+                outer,
+                CTX_ARGVX | CTX_ARGEX | CTX_CMDX | CTX_CMDX1 | CTX_CMDXV | CTX_CMDXT
+            );
+            if assign {
+                db.variable(&chars[p..p + namelen], i, true)?;
+            }
+            cur.push_word();
+            let inner = cur.ctx;
+            cur.ctx = match inner {
+                CTX_CMDI => CTX_VRHS,
+                CTX_ARGVI => CTX_ARGVR,
+                CTX_ARGEI => CTX_ARGER,
+                CTX_ARGI => CTX_ARGQ,
+                CTX_CONDI => CTX_CONDQ,
+                CTX_VALI => CTX_VALQ,
+                _ => return None,
+            };
+            if assign {
+                cur.wt = ATTR_VAR;
+                db.put(2, i + namelen, CTX_EXPR);
+            } else {
+                db.put(2, i, inner);
+            }
+            cur.i = base + end;
+        }
+        b'v' | b'r' if cur.ctx == CTX_QUOT || inword || wordstart => {
+            let braced = h.kind == b'r';
+            let at = p + if braced { 2 } else { 1 };
+            // Allow the simple lookup where the user's variable state is stable,
+            // and leave subtle braced error/alternate-value cases to Bash.
+            db.variable(&chars[at..end], base + at, false)?;
+            if braced && (chars.get(end) == Some(&'?') || chars.get(end) == Some(&':') || nounset) {
+                return None;
+            }
+            if wordstart {
+                cur.push_word();
+            }
+            if braced {
+                let nest = if cur.ctx == CTX_QUOT { "\"${" } else { "${" };
+                cur.push_nest(db, CTX_PARAM, nest);
+            }
+            db.put(2, i, CTX_PARAM);
+            cur.i = base + end;
+        }
+        b'j' | b'q' | b'o' if inword || wordstart => {
+            if wordstart {
+                cur.push_word();
+            }
+            db.put(2, i, ATTR_QDEL);
+            db.put(2, i + 1, CTX_QUOT);
+            if h.kind == b'o' {
+                cur.push_nest(db, CTX_QUOT, "none");
+            } else {
+                db.put(2, base + end - 1, ATTR_QDEL);
+            }
+            cur.i = base + end;
+        }
+        b'w' if inword && cur.wb >= 0 => {
+            db.put(2, i, cur.ctx);
+            cur.i = base + end;
+        }
+        _ => return None,
+    }
+    Some(())
+}
+fn token(
+    db: &mut Store,
+    m: &Model,
+    base: usize,
+    cur: &mut State,
+    count: &mut [i64; 2],
+    nounset: bool,
+) -> Option<()> {
+    let i = cur.i;
+    let p = i - base;
+    let h = *m.hints.get(p)?;
+    let end = p + h.len;
+    let chars = &m.chars;
+    if cur.ctx == CTX_FNAMEX && chars[p].is_ascii_alphanumeric() {
+        return function_name(db, m, base, cur, count);
+    }
+    if cur.ctx == CTX_CONDX && matches!(chars[p], '|' | '&' | '=') {
+        return condition_operator(db, m, base, cur, count);
+    }
+    if cur.wb < 0 && matches!(cur.ctx, CTX_CMDX | CTX_CMDX1 | CTX_CMDXT | CTX_CMDXV) {
+        let before = *cur;
+        if extended_command(db, m, base, cur, count).is_some() {
+            return Some(());
+        }
+        // A handler which already opened a word cannot fall through to a
+        // different interpretation. The caller rolls that attempt back.
+        if cur.wb != before.wb || cur.i != before.i {
+            return None;
+        }
+    }
+    if h.kind == b'c' {
+        db.used_comment = true;
+    }
+    if matches!(
+        cur.ctx,
+        CTX_CMDX | CTX_CMDX1 | CTX_CMDXT | CTX_CMDXE | CTX_CMDXC | CTX_CMDXV
+    ) {
+        if matches!(h.kind, b'w' | b'b' | b'd') {
+            db.observed_words.insert(chars[p..end].iter().collect());
+        }
+    }
+    if cur.ctx == CTX_QUOT && chars[p] != '$' {
+        return quote_literal(db, m, base, cur);
+    }
+    if cur.ctx == CTX_PARAM && chars[p] == '}' && cur.can_pop(db) {
+        let attr = db.cell(2, cur.nest as usize);
+        if attr.is_empty() {
+            return None;
+        }
+        db.put(2, i, attr);
+        cur.i += 1;
+        cur.pop_nest(db)?;
+        return Some(());
+    }
+    if cur.wb < 0 && MODES.contains(&cur.ctx) {
+        if let Some(e) = m.edge(p, cur.ctx) {
+            let end = base + e.next;
+            db.put(2, i, e.color);
+            if e.quoted {
+                if end > i + 2 {
+                    db.put(2, i + 1, CTX_QUOT);
+                }
+                db.put(2, end - 1, ATTR_QDEL);
+            }
+            if e.word > 0 {
+                db.put(
+                    1,
+                    end - 1,
+                    format!(
+                        "{} {} -1 {} - {}",
+                        e.word,
+                        end - i,
+                        distance(end, cur.child),
+                        db.cell(1, end - 1)
+                    ),
+                );
+                cur.child = end as i64;
+                cur.reset(db)?;
+                changed_word(count, end);
+            }
+            cur.i = end;
+            cur.ctx = e.ctx;
+            cur.look = cur.look.max((base + e.look) as i64);
+            return Some(());
+        }
+    }
+    if matches!(h.kind, b'b' | b'd') {
+        return compound(db, base, cur, count, h);
+    }
+    word_token(db, m, base, cur, h, nounset)
+}
+// The caller resumes Bash at the first unsupported token. A failed token
+// or word-end transition may have updated local rows, so undo those writes
+// before publishing the exact checkpoint that Bash must resume from.
+fn step(
+    db: &mut Store,
+    m: &Model,
+    base: usize,
+    mut cur: State,
+    nounset: bool,
+) -> Option<(State, bool, [i64; 2])> {
+    let start = cur.i;
+    let mut count = [-1, -1];
+    let mut pending = false;
+    while cur.i - base < m.end {
+        let mut old = cur;
+        old.look = old.look.max(old.i as i64 + 1);
+        cur.look = old.look;
+        let old_count = count;
+        let checkpoint = db.checkpoint();
+        if token(db, m, base, &mut cur, &mut count, nounset).is_none() || cur.i - start > 8192 {
+            db.rollback(checkpoint);
+            count = old_count;
+            cur = old;
+            break;
+        }
+        db.put(0, old.i, old.stat());
+        let before_endword = cur;
+        let old_count = count;
+        let checkpoint = db.checkpoint();
+        if !cur.endword(db, m, base, &mut count) {
+            db.rollback(checkpoint);
+            cur = before_endword;
+            count = old_count;
+            pending = true;
+            break;
+        }
+    }
+    if cur.i == start {
+        return None;
+    }
+    Some((cur, pending, count))
+}
+
+fn number(s: &str) -> io::Result<usize> {
+    s.parse().map_err(|_| err())
+}
+#[derive(Clone, Copy)]
+struct Parent {
+    brace: usize,
+    name_end: usize,
+}
+fn word(s: &[char], at: usize, limit: usize) -> usize {
+    let mut p = at;
+    while p < limit && (s[p].is_ascii_alphanumeric() || "_./-:".contains(s[p])) {
+        p += 1;
+    }
+    p
+}
+fn parent_seed(parent: Option<Parent>, base: usize) -> (i64, i64, String) {
+    match parent {
+        None => (-1, -1, String::new()),
+        Some(p) => (
+            (base + p.brace) as i64,
+            (base + p.name_end) as i64,
+            format!(
+                "{CTX_CMDXE} -1 -1 -1 {} -1 none cmd_brace",
+                p.brace - p.name_end
+            ),
+        ),
+    }
+}
+pub(super) fn plan(args: &[&str]) -> io::Result<()> {
+    let [directory, enc, special, quoted, limit, base, version, nounset] = args else {
+        return Err(err());
+    };
+    let (limit, base) = (number(limit)?, number(base)?);
+    const MAX_CHARS: usize = 65536;
+    if limit > MAX_CHARS || base > i32::MAX as usize - MAX_CHARS {
+        return Err(err());
+    }
+    let mut text = String::new();
+    io::stdin()
+        .lock()
+        .take((4 * MAX_CHARS + 1) as u64)
+        .read_to_string(&mut text)?;
+    if text.len() > 4 * MAX_CHARS || text.chars().take(MAX_CHARS + 1).count() > MAX_CHARS {
+        return Err(err());
+    }
+    let (chars, steps) = scan(&text, enc, special, quoted, limit)?;
+    let mut output = io::BufWriter::new(io::stdout().lock());
+    write_hints(&steps, limit, &mut output)?;
+    let mut hints = vec![Hint::default(); limit];
+    for (i, kind, _, len, look) in steps {
+        hints[i] = Hint {
+            kind: kind as u8,
+            len,
+            look,
+        };
+    }
+    let m = Model {
+        chars,
+        hints,
+        end: limit,
+    };
+    let mut headers = vec![String::new(); limit];
+    let mut frame_count = 0;
+    let mut previous_end = 0;
+    let mut line = 0;
+    let mut parent = None;
+    let version = number(version)? as i64;
+    let nounset = number(nounset)? as i64;
+    // Newlines are cheap places to nominate a known grammar entry. A
+    // syntactic-looking line inside a quote or here-document is harmless:
+    // the live parser must match both its state and the parent brace.
+    while line < limit && frame_count < 128 {
+        let eol = line
+            + m.chars[line..limit]
+                .iter()
+                .position(|c| *c == '\n')
+                .unwrap_or(limit - line);
+        let mut i = line;
+        while i < eol && matches!(m.chars[i], ' ' | '\t') {
+            i += 1;
+        }
+        let end = word(&m.chars, i, eol);
+        let first: String = m.chars[i..end].iter().collect();
+        let mut seeds = Vec::new();
+        let mut next_parent = parent;
+        if m.chars.get(i) == Some(&'}') && i == line {
+            next_parent = None;
+        }
+        if first == "function" && end < eol && matches!(m.chars[end], ' ' | '\t') {
+            let mut n = end;
+            while n < eol && matches!(m.chars[n], ' ' | '\t') {
+                n += 1;
+            }
+            let ne = word(&m.chars, n, eol);
+            let mut brace = ne;
+            while brace < eol && matches!(m.chars[brace], ' ' | '\t') {
+                brace += 1;
+            }
+            if n < ne && m.chars.get(brace) == Some(&'{') && !m.chars[i..eol].contains(&'}') {
+                next_parent = Some(Parent {
+                    brace,
+                    name_end: ne,
+                });
+            }
+            seeds.push((end, CTX_FNAMEX, end, 1, parent));
+        } else if eol > line
+            && i < end
+            && end < limit
+            && m.hints[i].kind == b'w'
+            && m.hints[i].len == end - i
+        {
+            let h = m.hints[i];
+            let ctx = match first.as_str() {
+                "if" | "while" | "until" | "then" | "else" | "elif" | "do" => Some((CTX_CMDX1, 1)),
+                "fi" | "done" | "esac" => Some((CTX_CMDXE, 1)),
+                "local" | "declare" | "typeset" | "export" | "readonly" | "alias" => {
+                    Some((CTX_ARGVX, h.look.max(1)))
+                }
+                "eval" => Some((CTX_ARGEX, h.look.max(1))),
+                _ if h.look > 0 => Some((CTX_ARGX, h.look)),
+                _ => None,
+            };
+            if let Some((ctx, look)) = ctx {
+                seeds.push((end, ctx, end, look, parent));
+            }
+        }
+        if let Some(p) = next_parent {
+            if i <= p.brace && p.brace < eol {
+                seeds.push((p.brace + 1, CTX_CMDX1, p.brace + 1, 1, Some(p)));
+            }
+        }
+        parent = next_parent;
+        line = eol + 1;
+        for (start, ctx, child, look, outer) in seeds {
+            if frame_count >= 128 {
+                break;
+            }
+            if start < previous_end || start >= limit {
+                continue;
+            }
+            let (nest, prev, row) = parent_seed(outer, base);
+            let p = base + start;
+            let state = State {
+                i: p,
+                ctx,
+                wb: -1,
+                wt: -1,
+                nest,
+                child: (base + child) as i64,
+                prev,
+                look: (p + look) as i64,
+            };
+            let mut db = Store {
+                version,
+                ..Default::default()
+            };
+            if nest >= 0 {
+                db.rows[3].insert(nest as usize, row.clone());
+                db.rows[2].insert(nest as usize, ATTR_KEYWORD_BEGIN.to_string());
+            }
+            let Some((tail, pending, [first, last])) = step(&mut db, &m, base, state, nounset != 0)
+            else {
+                continue;
+            };
+            if db.rows[0].len() < 4 || tail.i - p < 12 {
+                continue;
+            }
+            let n = tail.i - p;
+            let id = p;
+            let output_file = std::path::Path::new(directory).join(id.to_string());
+            let mut f = io::BufWriter::new(File::create(output_file)?);
+            let spill = db.rows[2].get(&tail.i).map(String::as_str).unwrap_or("-");
+            writeln!(
+                f,
+                "{} {} {} {} {} {} {} {} {} {} {} {} {} {} {}",
+                n,
+                tail.ctx,
+                tail.wb,
+                tail.wt,
+                tail.nest,
+                tail.child,
+                tail.prev,
+                tail.look,
+                usize::from(pending),
+                first,
+                last,
+                spill,
+                usize::from(db.used_comment),
+                db.resolved.len(),
+                db.observed_words.len()
+            )?;
+            writeln!(f, "{row}")?;
+            let mut names: Vec<_> = db.observed_words.iter().collect();
+            names.sort();
+            for name in names {
+                writeln!(f, "{name}")?;
+            }
+            for (pos, name, write) in &db.resolved {
+                writeln!(f, "{pos} {} {name}", usize::from(*write))?;
+            }
+            for tab in &db.rows {
+                for pos in p..tail.i {
+                    if let Some(v) = tab.get(&pos) {
+                        f.write_all(v.as_bytes())?;
+                    }
+                    f.write_all(&[0])?;
+                }
+            }
+            f.write_all(b"DONE\0")?;
+            f.flush()?;
+            headers[start] = state.stat();
+            previous_end = tail.i - base;
+            frame_count += 1;
+        }
+    }
+    for h in headers {
+        output.write_all(h.as_bytes())?;
+        output.write_all(&[0])?;
+    }
+    output.write_all(b"done-templates\0")?;
+    output.flush()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn failed_speculation_restores_overwritten_and_new_rows() {
+        let mut store = Store::default();
+        store.put(0, 9, "previous state");
+        let checkpoint = store.checkpoint();
+        store.put(0, 9, "candidate");
+        store.variable(&['x'], 12, false).unwrap();
+        store.put(2, 12, ATTR_ERR);
+        store.rollback(checkpoint);
+        assert_eq!(store.cell(0, 9), "previous state");
+        assert!(!store.rows[2].contains_key(&12));
+        assert!(store.resolved.is_empty());
+    }
+
+    #[test]
+    fn parent_signature_uses_bash_character_offsets() {
+        let p = Parent {
+            brace: 12,
+            name_end: 8,
+        };
+        let (brace, previous_word, row) = parent_seed(Some(p), 50);
+        assert_eq!((brace, previous_word), (62, 58));
+        assert_eq!(row, format!("{CTX_CMDXE} -1 -1 -1 4 -1 none cmd_brace"));
+    }
+}

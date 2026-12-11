@@ -5539,6 +5539,102 @@ function ble/syntax/parse/.read-native {
   i=$((i+len)) ctx=$next_ctx tchild=$child ilook=$look
 }
 
+# Extensions can replace the command or end-of-word handlers independently
+# for any context. A static template describes the original Bash grammar.
+function ble/syntax/parse/.template-grammar {
+  local IFS=$'\034'
+  local actual="${!_ble_syntax_context_proc[*]}|${_ble_syntax_context_proc[*]}|${!_ble_syntax_context_end[*]}|${_ble_syntax_context_end[*]}"
+  if [[ $1 == initialize ]]; then _ble_syntax_template_grammar=$actual
+  else [[ $actual == "$_ble_syntax_template_grammar" ]]; fi
+}
+ble/syntax/parse/.template-grammar initialize
+
+# Keep protocol data out of arithmetic evaluation until every field has the
+# shape produced by the Rust parser. Validate a whole table with one match.
+function ble/syntax/parse/.validate-template-rows {
+  local LC_ALL=C IFS=' ' number='(0|-?[1-9][0-9]{0,9})' unsigned='(0|[1-9][0-9]{0,9})'
+  [[ ${payload[*]} != *'~'* ]] || return 1
+  local ntype='(none|cmd_brace|"?\$\{)' IFS='~'
+  local -a records=("$unsigned( $number){5} none $unsigned"
+    "(($unsigned|n$ntype) $unsigned $number $number - )+" "$unsigned" "$unsigned( $number){5} none $ntype")
+  local t data pattern
+  for ((t=0;t<4;t++)); do
+    data=${payload[*]:t*n:n}'~'
+    pattern="^((${records[t]})?~)*$"
+    [[ $data =~ $pattern ]] || return 1
+  done
+}
+
+# The lexer has already exited before a template can be accepted. The
+# candidate starts at a known word boundary and names its exact enclosing
+# brace. The parser compares both against its live state.
+function ble/syntax/parse/.template {
+  local header decimal='(0|-?[1-9][0-9]{0,9})' pattern
+  pattern="^$decimal( $decimal){10} (-|$decimal) [01] $decimal $decimal$"
+  IFS= builtin read -r header && [[ $header =~ $pattern ]] || return 1
+  local n next wb wt nest child prev look pending first last spill comment nq na
+  IFS=' ' builtin read -r n next wb wt nest child prev look pending first last spill comment nq na <<< "$header"
+  ((n>0&&n<=8192&&i+n<=i2&&next>0&&next<=1024&&
+    wb>=-1&&wb<=i+n&&wt>=-1&&nest>=-1&&nest<=i+n&&child>=-1&&child<=i+n&&prev>=-1&&prev<=i+n&&
+    look>=i&&look<=iN+2&&pending>=0&&pending<=1&&first>=-1&&first<=i+n&&last>=first&&last<=i+n&&
+    nq>=0&&nq<=2*n&&na>=0&&na<=n)) || return 1
+  [[ ${_ble_syntax_context_proc[next]-} && ( $spill == - || $spill != -* ) ]] || return 1
+  local expected
+  IFS= builtin read -r expected || return 1
+  if ((inest>=0)) && [[ $expected != "${_ble_syntax_nest[inest]}" ]]; then return 1; fi
+  ((comment==0)) || shopt -q interactive_comments || return 1
+  [[ $_ble_local_plan_flags == "$_ble_bash_set $SHELLOPTS $BASHOPTS ${histchars-} ${_ble_syntax_bash_chars[CTX_ARGI]} ${_ble_syntax_bash_chars[CTX_QUOT]}" ]] || return 1
+
+  local j name q off mode ret
+  local name_pattern='^([-_./#[:alnum:]:]+|!|\{|\}|\[\[|\]\])$'
+  for ((j=0;j<na;j++)); do
+    IFS= builtin read -r name && [[ $name =~ $name_pattern ]] || return 1
+    [[ ! ${BASH_ALIASES[$name]+set} ]] || return 1
+  done
+  local -a queries=()
+  pattern='^([1-9][0-9]{0,9}|0) [01] ([_a-zA-Z][_a-zA-Z0-9]*|[-*@#?$!0-9])$'
+  for ((j=0;j<nq;j++)); do
+    IFS= builtin read -r q && [[ $q =~ $pattern ]] || return 1
+    off=${q%% *} name=${q##* }
+    ((off>=i&&off<i+n)) || return 1
+    if builtin declare -F -- ble/variable#load-user-state/variable:"$name" &>/dev/null; then return 1; fi
+    ble/array#push queries "$q"
+  done
+
+  local -a payload=()
+  builtin mapfile -d '' -t -n "$((4*n+2))" payload &&
+    ((${#payload[@]}==4*n+1)) && [[ ${payload[4*n]} == DONE ]] || return 1
+  ble/syntax/parse/.validate-template-rows || return 1
+  # The validated cells contain no newline. A here-string streams this
+  # in-memory snapshot into mapfile, without reopening the helper's file.
+  local original_ifs=$IFS IFS=$'\n'
+  if ! {
+    builtin mapfile -t -O "$i" -n "$n" _ble_syntax_stat &&
+    builtin mapfile -t -O "$i" -n "$n" _ble_syntax_tree &&
+    builtin mapfile -t -O "$i" -n "$n" _ble_syntax_attr &&
+    builtin mapfile -t -O "$i" -n "$n" _ble_syntax_nest &&
+    IFS= builtin read -r q && [[ $q == DONE ]]
+  } <<< "${payload[*]}"; then
+    for ((j=0;j<n;j++)); do
+      _ble_syntax_stat[i+j]=${payload[j]} _ble_syntax_tree[i+j]=${payload[n+j]}
+      _ble_syntax_attr[i+j]=${payload[2*n+j]} _ble_syntax_nest[i+j]=${payload[3*n+j]}
+    done
+  fi
+  IFS=$original_ifs
+  local __ble_ref __ble_opts
+  for q in "${queries[@]}"; do
+    off=${q%% *} q=${q#* } mode=${q%% *} __ble_ref=${q#* }
+    if [[ $mode == 1 ]]; then __ble_opts=newvar:global; else __ble_opts=readvar:global; fi
+    ble/syntax/highlight/vartype "$__ble_ref" "$__ble_opts"
+    _ble_syntax_attr[off]=$ret
+  done
+  ((i+=n,ctx=next,wbegin=wb,wtype=wt,inest=nest,tchild=child,tprev=prev,ilook=look))
+  [[ $spill == - ]] || _ble_syntax_attr[i]=$spill
+  ((first>=0)) && ble/syntax/wrange#update _ble_syntax_word_ "$first" "$last"
+  ((pending)) && ble/syntax/parse/check-end
+  return 0
+}
+
 # Consume lexical steps recognized in one pass over a large buffer. The
 # parse loop supplies the live state, including enclosing compounds and
 # expansions. Return failure before writing anything for unsupported states.
@@ -5837,11 +5933,13 @@ function ble/syntax/parse {
   _ble_syntax_text=$text
   local i sstat tail
   local -a _ble_local_lex=()
+  local -a _ble_local_templates=()
+  local _ble_local_plan_dir= _ble_local_plan_flags= _ble_local_plan_nounset=0
   local _ble_local_lex_wait=0 _ble_local_lex_tried= _ble_local_lex_active= _ble_local_encoding=ascii _ble_local_uchar=$'\360\237\230\200'
   local native= simple_retry=$i1 nested_retry=$i1 here_retry=$i1
   if ((_ble_bash>=40400&&i2-i1>=1024)) &&
        [[ $bleopt_native_backend == auto && $_ble_syntax_lang == bash && ! $bleopt_syntax_debug &&
-          -x $_ble_base/bin/ble-native ]] && ! shopt -q nocasematch; then
+          -x $_ble_base/bin/ble-native ]] && ! shopt -q nocasematch && ble/syntax/parse/.template-grammar check; then
     native=1
   fi
 #%if !release
@@ -5863,7 +5961,25 @@ function ble/syntax/parse {
     if [[ $native && ! $_ble_local_lex_tried && $_ble_syntax_bash_histc12 == '!^' ]] && ((i2-i>=512 && ++_ble_local_lex_wait==12)); then
       _ble_local_lex_tried=1
       if ble/util/is-unicode-output && ((${#_ble_local_uchar}==1)); then _ble_local_encoding=utf8; fi
-      if ble/util/assign/consume '
+      _ble_local_plan_flags="$_ble_bash_set $SHELLOPTS $BASHOPTS ${histchars-} ${_ble_syntax_bash_chars[CTX_ARGI]} ${_ble_syntax_bash_chars[CTX_QUOT]}"
+      [[ $_ble_bash_set == *u* ]] && _ble_local_plan_nounset=1
+      if ((iN-i<=65536)) && [[ $- != *T* ]] && ! shopt -q extdebug &&
+         ble/syntax/parse/.template-grammar check &&
+         _ble_local_plan_dir=$(command mktemp -d "$_ble_base_run/$$.syntax.templates.XXXXXXXX" 2>/dev/null) &&
+         [[ ${_ble_local_plan_dir%/*} == "$_ble_base_run" && $_ble_local_plan_dir == "$_ble_base_run/$$.syntax.templates."???????? ]] &&
+         builtin trap -p DEBUG RETURN >| "$_ble_local_plan_dir/trace" && [[ ! -s $_ble_local_plan_dir/trace ]] &&
+         ble/util/assign/consume '
+          builtin printf %s "${text:i}" |
+            "$_ble_base/bin/ble-native" syntax templates "$_ble_local_plan_dir" "$_ble_local_encoding" \
+              "${_ble_syntax_bash_chars[CTX_ARGI]}" "${_ble_syntax_bash_chars[CTX_QUOT]}" "$((i2-i))" "$i" "$_ble_bash" "$_ble_local_plan_nounset" 2>/dev/null' \
+          'builtin mapfile -d "" -t -n "$((i2-i+1))" -O "$i" _ble_local_lex &&
+           builtin mapfile -d "" -t -n "$((i2-i+2))" -O "$i" _ble_local_templates' &&
+         [[ ${_ble_local_lex[i2]-} == end-lex-v1 && ${_ble_local_templates[i2]-} == done-templates ]]; then
+        builtin unset -v '_ble_local_templates[i2]' '_ble_local_lex[i2]'
+        _ble_local_lex_active=1
+      elif
+        _ble_local_lex=() _ble_local_templates=()
+        ble/util/assign/consume '
         builtin printf %s "${text:i}" |
           "$_ble_base/bin/ble-native" syntax lex "$_ble_local_encoding" \
             "${_ble_syntax_bash_chars[CTX_ARGI]}" "${_ble_syntax_bash_chars[CTX_QUOT]}" "$((i2-i))" 2>/dev/null' \
@@ -5890,6 +6006,11 @@ function ble/syntax/parse {
 #%if !release
     debug_p1=$i
 #%end
+    if [[ ! $nparam && ${_ble_local_templates[i]-} == "$sstat" && -r $_ble_local_plan_dir/$i ]] &&
+         [[ $- != *T* ]] && ! shopt -q extdebug && ! shopt -q nocasematch &&
+         ble/syntax/parse/.template-grammar check && builtin trap -p DEBUG RETURN >| "$_ble_local_plan_dir/trace" && [[ ! -s $_ble_local_plan_dir/trace ]]; then
+      ble/syntax/parse/.template < "$_ble_local_plan_dir/$i" && continue
+    fi
     [[ ${_ble_local_lex[i]-} ]] && ble/syntax/parse/.lex-step && continue
 
     tail=${text:i}
@@ -5905,6 +6026,9 @@ function ble/syntax/parse {
   builtin unset -v debug_p1
 #%end
 
+  if [[ ${_ble_local_plan_dir%/*} == "$_ble_base_run" && $_ble_local_plan_dir == "$_ble_base_run/$$.syntax.templates."???????? ]]; then
+    ble/bin/rm -rf -- "$_ble_local_plan_dir"
+  fi
   ble/syntax/vanishing-word/register tail_syntax_tree "$((-i2))" "$((i2+1))" "$i" 0 "$i"
 
   ble/syntax/urange#update _ble_syntax_attr_ "$i1" "$i"

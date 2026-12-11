@@ -79,7 +79,7 @@ endif
 
 outdirs += $(OUTDIR)/bin
 ifneq ($(strip $(cargo_available) $(filter native,$(MAKECMDGOALS)) $(filter yes,$(NATIVE))),)
-  native_sources := Cargo.toml Cargo.lock $(wildcard native/src/*.rs)
+  native_sources := Cargo.toml Cargo.lock build.rs lib/core-syntax-ctx.def $(wildcard native/src/*.rs native/src/syntax/*.rs)
 endif
 $(native_binary): $(native_sources) | $(OUTDIR)/bin
 	$(CARGO) build --release --locked --offline --target-dir target

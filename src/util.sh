@@ -868,6 +868,14 @@ function ble/array#fill-range {
   local _ble_local_script='
     local iNAME=$2
     while ((iNAME<'"$(($3))"')); do NAME[iNAME++]=$4; done'
+  # A single default-colored word can span an entire pasted program.
+  if [[ $- != *[Tux]* && ${1-} == _ble_highlight_layer_syntax2_table && ! ${4-} && ${#3} -ge 4 &&
+        $bleopt_native_backend == auto && ${_ble_syntax_scope_status-} == ready &&
+        ${FUNCNAME[1]-} == ble/highlight/layer:syntax/word/.apply-attribute ]] &&
+      ! shopt -q extdebug && ! shopt -q localvar_inherit 2>/dev/null &&
+      builtin ble/builtin/visible-global --clear-word-colors "$1" "$2" "$3" 2>/dev/null; then
+    return 0
+  fi
   builtin eval -- "${_ble_local_script//NAME/$1}"
 }
 

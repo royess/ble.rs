@@ -220,6 +220,31 @@ static int splice_cells(WORD_LIST *args) {
   return 0;
 }
 
+/* Ordinary empty cells are already the desired word color. Leave sparse
+   arrays, special bindings and unsupported bounds to the shell assignment. */
+static int clear_word_colors(WORD_LIST *args) {
+  long begin, end;
+  if (!args || !args->word || strcmp(args->word->word, "_ble_highlight_layer_syntax2_table")) return 1;
+  args = args->next;
+  if (!args || !args->word || !args->next || !args->next->word || args->next->next ||
+      !decimal_offset(args->word->word, &begin) || !decimal_offset(args->next->word->word, &end) ||
+      end > INT_MAX || end < begin || end - begin < 4096) return 1;
+  /* The fallback creates a named local index before assigning. Its caller
+     may have supplied a readonly binding or a function shadowing local. */
+  SHELL_VAR *script = var_lookup("_ble_local_script", shell_variables);
+  if (!local_scalar(script) || script->context != variable_context || find_function("local") ||
+      var_lookup("i_ble_highlight_layer_syntax2_table", shell_variables)) return 1;
+  SHELL_VAR *var = var_lookup("_ble_highlight_layer_syntax2_table", shell_variables);
+  if (!var || var->attributes != att_array || !var->value || var->dynamic_value || var->assign_func) return 1;
+  ARRAY *table = array_cell(var);
+  if (end > array_num_elements(table) || array_max_index(table) != array_num_elements(table) - 1) return 1;
+  for (long i = begin; i < end; ++i) {
+    const char *cell = array_reference(table, i);
+    if (!cell || *cell) array_insert(table, i, "");
+  }
+  return 0;
+}
+
 /* Bash matches the last table itself to retain BASH_REMATCH. Check the other
    three grammars and every count before writing any ordinary indexed array.
    Sparse frames can then keep the empty cells already present in the parser. */
@@ -306,6 +331,7 @@ static int visible_global(WORD_LIST *args) {
 
 #if defined(BLE_RUST_TEXT) && defined(HANDLE_MULTIBYTE)
 #if OPTIMIZE_SEQUENTIAL_ARRAY_ASSIGNMENT || defined(ALT_ARRAY_IMPLEMENTATION)
+  if (!strcmp(args->word->word, "--clear-word-colors")) return clear_word_colors(args->next);
   if (!strcmp(args->word->word, "--splice-cells")) return splice_cells(args->next);
   if (!strcmp(args->word->word, "--import-rows")) return import_rows(args->next);
 #endif
@@ -327,6 +353,7 @@ static char *doc[] = {"Succeed when NAME is a directly visible, ordinary global 
                       "--passive-reads accepts parameter names with no dynamic or indirect bindings.",
                       "--function-prefix prints matching visible functions as sorted NUL records.",
                       "--word-slice bounds|node copies a UTF-8 word for the active syntax highlighter.",
+                      "--clear-word-colors ARRAY BEGIN END fills a dense range with the default word color.",
                       "--splice-cells BEGIN OLD_END NEW_END ARRAY [LENGTH] shifts a dense editor array near its end.",
                       "Use suffix for OLD_END to refill from the corresponding prototype positions.",
                       "--import-rows verifies and installs large syntax parser tables.",
@@ -334,5 +361,5 @@ static char *doc[] = {"Succeed when NAME is a directly visible, ordinary global 
 /* The loader requests a symbol tagged with the digest of its own executable. */
 struct builtin BLE_SCOPE_STRUCT = {
   "ble/builtin/visible-global", visible_global, BUILTIN_ENABLED, doc,
-  "ble/builtin/visible-global [--hidden-unset] NAME | --passive-reads [NAME ...] | --function-prefix PREFIX | --parse-tail OFFSET | --word-slice bounds|node | --splice-cells BEGIN OLD_END NEW_END ARRAY [LENGTH] | --import-rows [OFFSET COUNT REGEX REGEX REGEX]", 0
+  "ble/builtin/visible-global [--hidden-unset] NAME | --passive-reads [NAME ...] | --function-prefix PREFIX | --parse-tail OFFSET | --word-slice bounds|node | --clear-word-colors ARRAY BEGIN END | --splice-cells BEGIN OLD_END NEW_END ARRAY [LENGTH] | --import-rows [OFFSET COUNT REGEX REGEX REGEX]", 0
 };

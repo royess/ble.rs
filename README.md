@@ -12,7 +12,7 @@
 - Rust lays out long spans of text using ble.sh's character widths, tab stops, wrapping and emoji settings. It handles supported combining marks and ZWJ emoji sequences. On a full paste with the stock width and grapheme functions, it can also lay out pairs of regional indicators such as 🇯🇵. Other grapheme clusters use the Bash layout engine. Complete multiline ASCII pastes of 256–1,023 characters, including tab-indented code, can also use the Rust layout helper with the stock rendering callbacks.
 - When Tab completion produces many candidates, Rust packs their names and quoted insertions and computes their common prefix. Bash still generates the candidates and runs the selected command.
 
-The editor chooses the backend automatically. Small edits, unsupported inputs, and installations without the helper use Bash. Native syntax processing, text layout and completion require Bash 4.4 or later.
+The editor chooses the backend automatically. Bash handles ordinary keystrokes, unsupported inputs and installations without the helper. Native syntax processing, text layout and completion require Bash 4.4 or later.
 
 ## Build and try it
 
@@ -30,7 +30,7 @@ source ./out/ble.sh
 
 The submodule override points the fork's relative `contrib` URL back to the upstream repository. The build puts the helper at `out/bin/ble-native`. A plain `make` detects Cargo automatically. The resulting installation runs without a Rust toolchain.
 
-On Linux, a C compiler and matching Bash development headers discoverable through `pkg-config bash` also build `ble-native-scope.so`. This adapter lets the editor check Bash's live variable table and find registered syntax and highlighting hooks during a large paste. With Rust available at build time, it also extracts text from large UTF-8 buffers for the Bash parser and filename highlighter using their current character offsets. For quoted arguments of at least 65,536 characters, it can copy changed entries from the Rust parser into Bash's syntax tables. It loads only in the exact Bash executable used for the build. Other Bash builds use the shell's usual parser and variable access for these operations.
+On Linux, a C compiler and matching Bash development headers discoverable through `pkg-config bash` also build `ble-native-scope.so`. This adapter lets the editor check Bash's live variable table and find registered syntax and highlighting hooks during a large paste. With Rust available at build time, it also extracts text from large UTF-8 buffers for the Bash parser and filename highlighter using their current character offsets. For quoted arguments of at least 65,536 characters, it can copy changed entries from the Rust parser into Bash's syntax tables. When a small edit changes a long quoted argument, the adapter can shift existing Bash arrays in place and clear obsolete word colors. It loads only in the exact Bash executable used for the build. Other Bash builds use the shell's usual parser and variable access for these operations.
 
 In the trial session, use `bleopt native_backend=bash` to select Bash and `bleopt native_backend=auto` to re-enable the helper. Run `exit` to leave the session.
 

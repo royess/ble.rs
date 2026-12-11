@@ -746,7 +746,53 @@ if ((_ble_bash>=40400)); then
   ble/test/end-section
 fi
 
-ble/test/start-section 'ble/syntax/highlight' 37
+ble/test/start-section 'ble/syntax/highlight' 41
+
+(
+  bleopt native_backend=auto
+  [[ ${_ble_syntax_scope_status-} == ready ]] || ble/syntax/.enable-native-scope || :
+  function clear-word-colors {
+    local color_umin=0 color_umax=4105
+    ble/array#reserve-prototype 4105
+    _ble_highlight_layer_syntax2_table=("${_ble_array_prototype[@]::4105}")
+    _ble_highlight_layer_syntax2_table[2]=prefix
+    _ble_highlight_layer_syntax2_table[3]=first
+    _ble_highlight_layer_syntax2_table[4098]=last
+    _ble_highlight_layer_syntax2_table[4099]=suffix
+    if [[ $1 == sparse ]]; then
+      builtin unset -v '_ble_highlight_layer_syntax2_table[5]' '_ble_highlight_layer_syntax2_table[4101]'
+    fi
+    ble/highlight/layer:syntax/word/.apply-attribute 3 4099 d &&
+      [[ ${_ble_highlight_layer_syntax2_table[2]} == prefix &&
+         ${_ble_highlight_layer_syntax2_table[3]-missing} == '' &&
+         ${_ble_highlight_layer_syntax2_table[5]-missing} == '' &&
+         ${_ble_highlight_layer_syntax2_table[4098]-missing} == '' &&
+         ${_ble_highlight_layer_syntax2_table[4099]} == suffix ]]
+  }
+  ble/test 'clear-word-colors dense && ((${#_ble_highlight_layer_syntax2_table[@]}==4105))'
+  ble/test 'clear-word-colors sparse && [[ ! ${_ble_highlight_layer_syntax2_table[4101]+set} ]]'
+  (
+    builtin declare -ft ble/highlight/layer:syntax/word/.apply-attribute ble/array#fill-range
+    function observed-clear {
+      local observed=
+      builtin trap 'if [[ ${FUNCNAME[0]-} == ble/array#fill-range &&
+        ${i_ble_highlight_layer_syntax2_table:-0} == 100 ]]; then observed=1; fi' DEBUG
+      clear-word-colors dense
+      builtin trap - DEBUG
+      [[ $observed ]]
+    }
+    # The trap needs to reach the traced color painter through this test helper.
+    builtin declare -ft clear-word-colors
+    ble/test 'observed-clear'
+  )
+  ble/function#copy ble/array#fill-range bletest/word-color-fill
+  function ble/array#fill-range {
+    [[ $# == 4 && $1 == _ble_highlight_layer_syntax2_table && $2 == 3 && $3 == 4099 && ! $4 ]] || return 1
+    ((++calls))
+    bletest/word-color-fill "$@"
+  }
+  ble/test 'calls=0; clear-word-colors dense && ((calls==1))'
+)
 
 (
   function cached-styles {

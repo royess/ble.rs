@@ -2665,6 +2665,20 @@ fi
 # grapheme hooks. Admit only an ordinary, complete repaint.
 function ble/textmap#update/.can-use-graphemes {
   if [[ -s $1 ]]; then : >| "$1"; return 1; fi
+  if [[ ${2-} == mixed ]]; then
+    [[ $- != *[Tx]* ]] && ! builtin shopt -q extdebug &&
+      builtin test "$_ble_textmap_width_functions" = "$(ble/textmap#update/.width-functions)" &&
+      { [[ $_ble_syntax_scope_status == ready ]] || ble/syntax/.enable-native-scope; } &&
+      builtin ble/builtin/visible-global --passive-reads bleopt_emoji_width bleopt_emoji_opts bleopt_grapheme_cluster \
+        bleopt_char_width_mode _ble_util_c2w "${!_ble_util_c2w_@}" "${!_ble_unicode_@}" x y "${!_ble_textmap_@}" \
+        _ble_term_xenl _ble_term_cr _ble_term_el _ble_term_nl _ble_term_ech _ble_string_prototype \
+        _ble_local_pending_widths _ble_local_plan _ble_local_entry _ble_local_presentation 2>/dev/null &&
+      [[ ! $bleopt_emoji_width || $bleopt_emoji_width == [12] ]] &&
+      ! builtin declare -p _ble_local_pending_widths &>/dev/null &&
+      ! builtin declare -p _ble_local_plan &>/dev/null &&
+      ! builtin declare -p _ble_local_entry &>/dev/null &&
+      ! builtin declare -p _ble_local_presentation &>/dev/null || return 1
+  fi
   ((dbeg==0&&dend0==0&&dend==iN)) &&
     [[ $bleopt_grapheme_cluster && $- != *[Tx]* && $_ble_term_el$_ble_term_nl ]] &&
     ! shopt -q extdebug && ! shopt -q nocasematch && builtin test "$_ble_util_rex_isprint" = '^[ -~]+' &&
@@ -2775,6 +2789,47 @@ function ble/textmap#update/.read-native-records {
   x=${BASH_REMATCH[1]} y=${BASH_REMATCH[2]}
 }
 
+# Mixed-selector layouts invoke both a planning pass and a layout pass.
+# Keep the original scalar path when the user has replaced their readers.
+function ble/textmap#update/.width-functions {
+  builtin declare -pf -- ble/util/assign ble/util/assign-array ble/util/assign/consume \
+    ble/util/assign/mktmp ble/util/assign/rmtmp ble/textmap#update/.read-native ble/textmap#update/.read-native-records
+}
+if ((_ble_bash>=40400)); then
+  _ble_textmap_width_functions=$(ble/textmap#update/.width-functions)
+fi
+
+# Request only widths that the scalar layout would look up and cache.
+function ble/textmap#update/.resolve-widths {
+  local _ble_local_presentation=normal
+  [[ :$bleopt_emoji_opts: == *:tpvs:* ]] && _ble_local_presentation=tpvs
+  local -a _ble_local_plan=()
+  ble/util/assign-array _ble_local_plan '
+    builtin printf %s "$span" | "$_ble_base/bin/ble-native" layout width-plan "$_ble_local_presentation" "${widths[@]}" 2>/dev/null' &&
+    ((${#_ble_local_plan[@]})) &&
+    [[ ${_ble_local_plan[${#_ble_local_plan[@]}-1]-} == width-plan-v1 ]] || return 1
+  local _ble_local_entry code kind ret
+  # Validate the complete frame before a lookup can change the width cache.
+  for _ble_local_entry in "${_ble_local_plan[@]::${#_ble_local_plan[@]}-1}"; do
+    code=${_ble_local_entry%:*}
+    [[ $code == [1-9]* && $code != *[!0123456789]* && ${#code} -le 7 ]] || return 1
+    kind=${_ble_local_pending_widths[code]}
+    [[ $kind == [bpr] && $_ble_local_entry == "$code:"[nt] ]] || return 1
+    _ble_local_pending_widths[code]=$kind:${_ble_local_entry#*:}
+  done
+  for _ble_local_entry in "${_ble_local_plan[@]::${#_ble_local_plan[@]}-1}"; do
+    code=${_ble_local_entry%:*}
+    kind=${_ble_local_pending_widths[code]%:*}
+    case $_ble_local_entry in
+    ("$code:n") ble/util/c2w "$code" ;;
+    ("$code:t") bleopt_emoji_width= ble/util/c2w "$code" ;;
+    esac
+    [[ $ret == [12] ]] || return 1
+    ble/array#push widths "$code:${kind#b}$ret"
+  done
+  return 0
+}
+
 ## Calculate the entire dirty suffix in bulk. The Bash loop handles
 ## incremental updates with a reusable tail, relative movement and clusters.
 function ble/textmap#update/.native {
@@ -2803,10 +2858,14 @@ function ble/textmap#update/.native {
       ("$_ble_unicode_GraphemeClusterBreak_Extend"|"$_ble_unicode_GraphemeClusterBreak_InCB_Extend"|"$_ble_unicode_GraphemeClusterBreak_InCB_Linker")
         kind=e
         if ((code==65038||code==65039)); then
-          # The alphabet is sorted. At the first selector the scalar fallback
-          # has already cached every preceding base width. Later bases could
-          # instead acquire their text width on first use in a cluster.
-          [[ ${codes[${#codes[@]}-1]} == 6503[89] ]] || return 1
+          # The scalar fallback already looked up earlier bases in alphabet
+          # order. Resolve later bases in the order their clusters use them.
+          if [[ $_ble_local_stock_clusters != mixed && ${codes[${#codes[@]}-1]} != 6503[89] ]]; then
+            builtin trap -p DEBUG RETURN ERR CHLD >| "$_ble_base_run/$$.$BASHPID.layout-traps" &&
+              ble/textmap#update/.can-use-graphemes "$_ble_base_run/$$.$BASHPID.layout-traps" mixed || return 1
+            _ble_local_stock_clusters=mixed
+            local -a _ble_local_pending_widths=()
+          fi
           kind=v
           if ((code==65039)) && [[ :$bleopt_emoji_opts: == *:epvs:* ]]; then
             kind=v${bleopt_emoji_width:-2}
@@ -2825,10 +2884,16 @@ function ble/textmap#update/.native {
         ble/array#push widths "$code:$kind"
         continue
       fi
+      if [[ $_ble_local_stock_clusters == mixed ]] && ((code>65039)); then
+        _ble_local_pending_widths[code]=${kind:-b}
+        ble/array#push widths "$code:$kind?"
+        continue
+      fi
       ble/util/c2w "$code"
       [[ $ret == [12] ]] || return 1
       ble/array#push widths "$code:$kind$ret"
     done
+    [[ $_ble_local_stock_clusters != mixed ]] || ble/textmap#update/.resolve-widths || return 1
   fi
   local erase1=${_ble_term_ech//'%d'/1} newline=$_ble_term_el$_ble_term_nl
   local -a _ble_local_layout_args=("$cols" "$x" "$y" "$((xenl!=0))" "$it" "$dbeg"

@@ -5528,37 +5528,6 @@ function ble/syntax/parse/check-end {
   [[ ${_ble_syntax_context_end[ctx]} ]] && "${_ble_syntax_context_end[ctx]}"
 }
 
-# Try the optional scope adapter once. Its exported symbol identifies the
-# Bash executable it was built for, including vendor patches and build flags.
-_ble_syntax_scope_status=
-function ble/syntax/.enable-native-scope {
-  [[ ! $_ble_syntax_scope_status ]] || return 1
-  _ble_syntax_scope_status=unavailable
-  local module=$_ble_base/bin/ble-native-scope.so image=/proc/${BASHPID:-$$}/exe
-  [[ -s $module && -r $image && $- != *T* ]] && ! shopt -q extdebug &&
-    ! builtin type -t ble/builtin/visible-global &>/dev/null || return 1
-  local traps=$_ble_base_run/$$.$BASHPID.scope-traps
-  builtin trap -p DEBUG RETURN ERR CHLD >| "$traps" || return 1
-  if [[ -s $traps ]]; then
-    : >| "$traps"
-    return 1
-  fi
-  local digest
-  digest=$(command -p sha256sum "$image" 2>/dev/null) || return 1
-  digest=${digest%% *}
-  [[ ${#digest} == 64 && $digest != *[!0-9a-f]* ]] || return 1
-  if (builtin enable -f "$module" "ble_scope_$digest" &&
-      builtin ble/builtin/visible-global _ble_syntax_scope_status &&
-      local _ble_syntax_scope_status=shadow &&
-      ! builtin ble/builtin/visible-global _ble_syntax_scope_status) &>/dev/null &&
-      builtin enable -f "$module" "ble_scope_$digest" 2>/dev/null; then
-    _ble_syntax_scope_status=ready
-    blehook unload!='builtin enable -d ble/builtin/visible-global &>/dev/null'
-    return 0
-  fi
-  return 1
-}
-
 # Parse a supported run into the same character-indexed tables the Bash
 # parser uses. All indices and boundaries refer to the original text.
 function ble/syntax/parse/.native {

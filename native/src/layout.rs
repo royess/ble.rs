@@ -1,4 +1,4 @@
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::ffi::{OsStr, OsString};
 use std::io::{self, Read, Write};
 
@@ -92,6 +92,113 @@ fn grapheme<'a>(
     Ok((width, &text[..bytes]))
 }
 
+fn parse_metrics(args: &[OsString]) -> io::Result<(HashMap<char, Metric>, bool)> {
+    let mut widths = HashMap::new();
+    let mut join_emoji = false;
+    for arg in args {
+        if arg == "zwj" {
+            join_emoji = true;
+            continue;
+        }
+        let (code, width) = arg
+            .to_str()
+            .and_then(|s| s.split_once(':'))
+            .ok_or_else(invalid)?;
+        let c = code
+            .parse()
+            .ok()
+            .and_then(char::from_u32)
+            .ok_or_else(invalid)?;
+        // Pending bases use zero until Bash supplies their cached width.
+        // Such a base can also occur only under a fixed emoji selector.
+        let width = match width {
+            "?" => Metric::Base(0),
+            "1" => Metric::Base(1),
+            "2" => Metric::Base(2),
+            "p?" => Metric::Pictograph(0),
+            "p1" => Metric::Pictograph(1),
+            "p2" => Metric::Pictograph(2),
+            "r?" => Metric::Regional(0),
+            "r1" => Metric::Regional(1),
+            "r2" => Metric::Regional(2),
+            "e" => Metric::Extend,
+            "j" => Metric::Joiner,
+            "v" => Metric::Variation(None),
+            "v1" => Metric::Variation(Some(1)),
+            "v2" => Metric::Variation(Some(2)),
+            _ => return Err(invalid()),
+        };
+        widths.insert(c, width);
+    }
+    Ok((widths, join_emoji))
+}
+
+// A fixed emoji presentation bypasses Bash's width cache. Otherwise the
+// first lookup sets the width used by every subsequent lookup of that base.
+fn width_request(
+    cluster: &str,
+    metrics: &HashMap<char, Metric>,
+    text_selector: bool,
+) -> Option<char> {
+    for mark in cluster.chars().rev() {
+        if let Some(Metric::Variation(fixed)) = metrics.get(&mark) {
+            return if fixed.is_some() {
+                None
+            } else if mark == '\u{fe0e}' && text_selector {
+                Some('t')
+            } else {
+                Some('n')
+            };
+        }
+    }
+    Some('n')
+}
+
+fn width_plan(text: &str, args: &[OsString], output: &mut impl Write) -> io::Result<()> {
+    let (flag, args) = args.split_first().ok_or_else(invalid)?;
+    let text_selector = match flag.to_str() {
+        Some("tpvs") => true,
+        Some("normal") => false,
+        _ => return Err(invalid()),
+    };
+    let (metrics, join_emoji) = parse_metrics(args)?;
+    let mut seen = HashSet::new();
+    let mut rest = text;
+    let mut remaining = 256;
+    while let Some(base) = rest.chars().next() {
+        let cluster = if matches!(base, '\t' | '\n') {
+            &rest[..1]
+        } else {
+            grapheme(rest, base, &metrics, join_emoji)?.1
+        };
+        let len = cluster.chars().count();
+        if matches!(
+            metrics.get(&base),
+            Some(Metric::Base(0) | Metric::Pictograph(0) | Metric::Regional(0))
+        ) && !seen.contains(&base)
+        {
+            // Bash first measures the part visible in its 256-character
+            // window. A selector outside the window can change the retry.
+            let first = cluster
+                .char_indices()
+                .nth(remaining)
+                .and_then(|(end, _)| width_request(&cluster[..end], &metrics, text_selector));
+            if let Some(lookup) = first.or_else(|| width_request(cluster, &metrics, text_selector))
+            {
+                writeln!(output, "{}:{}", u32::from(base), lookup)?;
+                seen.insert(base);
+            }
+        }
+        remaining = if len >= remaining {
+            256
+        } else {
+            remaining - len
+        };
+        rest = &rest[cluster.len()..];
+    }
+    writeln!(output, "width-plan-v1")
+}
+
 pub fn run(args: &[OsString]) -> io::Result<()> {
     let mut text = String::new();
     io::stdin().read_to_string(&mut text)?;
@@ -107,6 +214,10 @@ pub fn run(args: &[OsString]) -> io::Result<()> {
     let mut output = io::BufWriter::new(io::stdout().lock());
     if args.len() == 1 && args[0] == "alphabet" {
         alphabet(&text, &mut output)?;
+        return output.flush();
+    }
+    if args.first().is_some_and(|arg| arg == "width-plan") {
+        width_plan(&text, &args[1..], &mut output)?;
         return output.flush();
     }
     let [cols, x, y, xenl, tab, offset, newline, cr, erase1, width_args @ ..] = args else {
@@ -127,38 +238,7 @@ pub fn run(args: &[OsString]) -> io::Result<()> {
     if y.checked_add(text.len()).is_none() || offset.checked_add(text.len()).is_none() {
         return Err(invalid());
     }
-    let mut widths = HashMap::new();
-    let mut join_emoji = false;
-    for arg in width_args {
-        if arg == "zwj" {
-            join_emoji = true;
-            continue;
-        }
-        let (code, width) = arg
-            .to_str()
-            .and_then(|s| s.split_once(':'))
-            .ok_or_else(invalid)?;
-        let c = code
-            .parse()
-            .ok()
-            .and_then(char::from_u32)
-            .ok_or_else(invalid)?;
-        let width = match width {
-            "1" => Metric::Base(1),
-            "2" => Metric::Base(2),
-            "p1" => Metric::Pictograph(1),
-            "p2" => Metric::Pictograph(2),
-            "r1" => Metric::Regional(1),
-            "r2" => Metric::Regional(2),
-            "e" => Metric::Extend,
-            "j" => Metric::Joiner,
-            "v" => Metric::Variation(None),
-            "v1" => Metric::Variation(Some(1)),
-            "v2" => Metric::Variation(Some(2)),
-            _ => return Err(invalid()),
-        };
-        widths.insert(c, width);
-    }
+    let (widths, join_emoji) = parse_metrics(width_args)?;
 
     // Position records, displayed glyphs, plain highlighting glyphs and
     // changed indices are contiguous sections for Bash's mapfile -d ''.
@@ -199,6 +279,9 @@ pub fn run(args: &[OsString]) -> io::Result<()> {
             }
             _ => {
                 let (width, grapheme_text) = grapheme(rest, c, &widths, join_emoji)?;
+                if width == 0 {
+                    return Err(invalid());
+                }
                 cluster = grapheme_text;
                 if x + width > cols {
                     // Width two at the last column: clear the spare cell, then wrap.
@@ -251,4 +334,24 @@ pub fn run(args: &[OsString]) -> io::Result<()> {
     output.write_all(&changes)?;
     write!(output, "layout-v1:{size}\0")?;
     output.flush()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn plan_preserves_the_first_lookup_and_skips_fixed_presentations() {
+        let args = ["tpvs", "128578:p?", "128640:p?", "65038:v", "65039:v1"].map(OsString::from);
+        let mut output = Vec::new();
+        width_plan("🚀️ 🙂️ 🙂︎ 🙂", &args, &mut output).unwrap();
+        assert_eq!(output, b"128578:t\nwidth-plan-v1\n");
+
+        // The base is in the last cell of Bash's window. It is measured
+        // once without its selector, then again with the full cluster.
+        output.clear();
+        let text = format!("{}🙂️ 🙂︎", "a".repeat(255));
+        width_plan(&text, &args, &mut output).unwrap();
+        assert_eq!(output, b"128578:n\nwidth-plan-v1\n");
+    }
 }

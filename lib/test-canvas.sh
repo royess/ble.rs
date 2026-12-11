@@ -643,7 +643,7 @@ ble/test/end-section
 
 #------------------------------------------------------------------------------
 
-ble/test/start-section 'ble/canvas/textmap' 41
+ble/test/start-section 'ble/canvas/textmap' 44
 
 function ble/test:canvas/textmap {
   local text=$1
@@ -803,9 +803,25 @@ function ble/test:canvas/textmap {
       builtin printf '%s\n' "$result" "$layout_match" "${_ble_util_c2w_cache[128578]-}"
     }
     bleopt emoji_width=1
-    ble/string#repeat x 1200; prefix=$ret
-    expected=$(two-presentations bash)
-    ble/test 'actual=$(two-presentations auto) && [[ $actual == "$expected" ]]'
+    for length in 1200 1023 1024; do
+      # At offset 1023 the first scalar lookup sees the base in the last
+      # cell of its window, before the emoji selector in the next window.
+      ble/string#repeat x "$length"; prefix=$ret
+      expected=$(two-presentations bash)
+      ble/test 'actual=$(two-presentations auto) && [[ $actual == "$expected" ]]'
+    done
+    if ((_ble_bash>=40400)); then
+      # A nameref subscript may change the width on every read.
+      function changing-width {
+        local reads=0
+        local -a choices=(1 2)
+        local -n bleopt_emoji_width='choices[(reads++)%2]'
+        two-presentations "$1"
+        builtin printf '%s\n' "$reads"
+      }
+      expected=$(changing-width bash)
+      ble/test 'actual=$(changing-width auto) && [[ $actual == "$expected" ]]'
+    fi
   )
   (
     # A tailored break table and a case-folded ASCII range both require the

@@ -66,14 +66,17 @@ def bash_double_quote(source):
     return b'"' + escaped.replace(b"!", br'''"$'\x21'"''') + b'"'
 
 
+def status_program(symbols):
+    rows = "".join(f'    ("作业-{i:03}", "{symbols[i % len(symbols)]}"),\n' for i in range(160))
+    program = f"statuses = [\n{rows}]\nfor job, status in statuses:\n    print(status, job)\n"
+    return program.encode("utf-8")
+
+
 PYTHON_SHORT_PASTE = multiline(b"python3 -c '" + PYTHON_SHORT + b"'", comment_marker=True)
 PYTHON_SHORT_TABS = re.sub(rb"(?m)^(?:    )+", lambda m: b"\t" * (len(m[0]) // 4), PYTHON_SHORT)
 STATUS_SYMBOLS = ("⚠️", "✈︎", "✅", "❤️")
-PYTHON_STATUS_REPORT = (
-    "statuses = [\n"
-    + "".join(f'    ("作业-{i:03}", "{STATUS_SYMBOLS[i % len(STATUS_SYMBOLS)]}"),\n' for i in range(160))
-    + "]\nfor job, status in statuses:\n    print(status, job)\n"
-).encode("utf-8")
+PYTHON_STATUS_REPORT = status_program(STATUS_SYMBOLS)
+PYTHON_MIXED_STATUS_REPORT = status_program(("🚀", "⚠️", "👩‍💻", "✈︎", "🛰️"))
 PYTHON_PREFILLS = {}
 PREFILL_MARKER = b"PYTHONPREFILLREADY"
 
@@ -92,6 +95,7 @@ SCENARIOS = {
     "python-c-double": multiline(
         b"python3 -c " + bash_double_quote(PYTHON_PROGRAM), comment_marker=True),
     "python-c-status": multiline(b"python3 -c " + bash_double_quote(PYTHON_STATUS_REPORT), comment_marker=True),
+    "python-c-status-mixed": multiline(b"python3 -c " + bash_double_quote(PYTHON_MIXED_STATUS_REPORT), comment_marker=True),
     "python-heredoc": multiline(b"python3 - <<'PY'\n" + PYTHON_PROGRAM + b"PY", comment_marker=True),
     "python-source": multiline(
         b"PYTHONPATH=memo/benchmark python3 - out <<'BLE_PYTHON_SOURCE'\n"

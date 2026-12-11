@@ -3,7 +3,7 @@
 ble-import lib/core-syntax
 ble-import lib/core-test
 
-ble/test/start-section 'ble/syntax' 40
+ble/test/start-section 'ble/syntax' 42
 
 (
   bletest_hidden_name=outer
@@ -188,6 +188,33 @@ ble/test/start-section 'ble/syntax' 40
   after=$before$'\necho new'
   ble/syntax/parse "$after" '' "$at" "${#after}" "$at"
   ble/test '[[ $observed == from-splice:from-splice:from-splice:from-splice ]]'
+)
+
+(
+  # Editing before a closing quote converges one character from the end.
+  # A sparse third table also exercises fallback after earlier dense trims.
+  ble/function#copy ble/syntax/parse/nest-equals ble/test/original-nest-equals
+  function ble/syntax/parse/nest-equals {
+    ble/test/original-nest-equals "$@" || return 1
+    [[ $sparse ]] && builtin unset -v '_ble_syntax_nest[17]'
+    return 0
+  }
+  function ble/test/reparse-quote {
+    bleopt native_backend="$1"
+    ble/syntax/initialize-vars
+    ble/syntax/parse "$before" '' || return 1
+    ble/syntax/parse "$after" '' "$at" "$((at+${#insert}))" "$at" || return 1
+    declare -p _ble_syntax_stat _ble_syntax_tree _ble_syntax_nest _ble_syntax_attr
+  }
+  [[ ${_ble_syntax_scope_status-} == ready ]] || ble/syntax/.enable-native-scope || :
+  ble/string#repeat x 4190
+  before='echo "'$ret' \"x\" end"'
+  at=$(("${#before}"-1)) insert=$'\n# more '
+  after=${before::at}$insert${before:at}
+  for sparse in '' 1; do
+    expected=$(ble/test/reparse-quote bash)
+    ble/test 'actual=$(ble/test/reparse-quote auto) && [[ $actual == "$expected" ]]'
+  done
 )
 
 ble/test/end-section

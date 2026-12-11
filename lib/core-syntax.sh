@@ -6453,10 +6453,28 @@ function ble/syntax/parse {
     if ((i>=i2)) && [[ ${tail_syntax_stat[i-i2]} == "$sstat" ]]; then
       if ble/syntax/parse/nest-equals "$inest"; then
         # 前回の解析と同じ状態になった時 → 残りは前回の結果と同じ
-        _ble_syntax_stat=("${_ble_syntax_stat[@]::i}" "${tail_syntax_stat[@]:i-i2}")
-        _ble_syntax_tree=("${_ble_syntax_tree[@]::i}" "${tail_syntax_tree[@]:i-i2}")
-        _ble_syntax_nest=("${_ble_syntax_nest[@]::i}" "${tail_syntax_nest[@]:i-i2}")
-        _ble_syntax_attr=("${_ble_syntax_attr[@]::i}" "${tail_syntax_attr[@]:i-i2}")
+        # Near the end, trim the four dense tables in place before appending
+        # their saved tails. A callback may have replaced a binding with a
+        # nameref. If any trim declines, all prefixes are still intact.
+        if ((i>=4096 && iN-i<=64)) &&
+             [[ $bleopt_native_backend == auto && ${_ble_syntax_scope_status-} == ready && $- != *[Tx]* ]] && ! builtin shopt -q extdebug &&
+             builtin ble/builtin/visible-global --passive-reads i i2 _ble_syntax_stat _ble_syntax_tree _ble_syntax_nest _ble_syntax_attr \
+               tail_syntax_stat tail_syntax_tree tail_syntax_nest tail_syntax_attr 2>/dev/null &&
+             [[ $i2 == [123456789]* && $i2 != *[!0123456789]* ]] &&
+             builtin ble/builtin/visible-global --splice-cells "$i" suffix "$i" _ble_syntax_stat 2>/dev/null &&
+             builtin ble/builtin/visible-global --splice-cells "$i" suffix "$i" _ble_syntax_tree 2>/dev/null &&
+             builtin ble/builtin/visible-global --splice-cells "$i" suffix "$i" _ble_syntax_nest 2>/dev/null &&
+             builtin ble/builtin/visible-global --splice-cells "$i" suffix "$i" _ble_syntax_attr 2>/dev/null; then
+          _ble_syntax_stat+=("${tail_syntax_stat[@]:i-i2}")
+          _ble_syntax_tree+=("${tail_syntax_tree[@]:i-i2}")
+          _ble_syntax_nest+=("${tail_syntax_nest[@]:i-i2}")
+          _ble_syntax_attr+=("${tail_syntax_attr[@]:i-i2}")
+        else
+          _ble_syntax_stat=("${_ble_syntax_stat[@]::i}" "${tail_syntax_stat[@]:i-i2}")
+          _ble_syntax_tree=("${_ble_syntax_tree[@]::i}" "${tail_syntax_tree[@]:i-i2}")
+          _ble_syntax_nest=("${_ble_syntax_nest[@]::i}" "${tail_syntax_nest[@]:i-i2}")
+          _ble_syntax_attr=("${_ble_syntax_attr[@]::i}" "${tail_syntax_attr[@]:i-i2}")
+        fi
         break
       fi
     fi

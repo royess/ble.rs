@@ -368,7 +368,7 @@ if ((_ble_bash>=40400)); then
   ble/test/end-section
 fi
 
-ble/test/start-section 'ble/syntax/highlight' 23
+ble/test/start-section 'ble/syntax/highlight' 29
 
 (
   function snapshot {
@@ -404,6 +404,94 @@ ble/test/start-section 'ble/syntax/highlight' 23
   input=$ret
   expected=$(snapshot bash "$input" "$existing" 12)
   ble/test '[[ $(snapshot auto "$input" "$existing" 12) == "$expected" ]]'
+
+  (
+    # Keep each live filename lookup in its original place around the hook.
+    ble/test/chdir || exit
+    ble/bin/mkdir control candidate
+    function ble/cmdinfo/cmd:bletest-array/chroma {
+      : >'new:file'
+      ble/progcolor/default
+    }
+    row="values=([0]=plain [12]+=missing [3]='new:file' [42]='x?y:z')"
+    ble/string#repeat "$row"$'\n' 16
+    input=$ret$'bletest-array\n'$ret
+    expected=$(cd control && snapshot bash "$input" "$existing" 12)
+    ble/test '[[ $(cd candidate && snapshot auto "$input" "$existing" 12) == "$expected" ]]'
+    ble/test/rmdir
+  )
+
+  (
+    # Locale collation can put fractions inside [0-9] while [:alnum:] still
+    # rejects them. Their right-hand sides must reach the real evaluator.
+    ((_ble_bash>=40400)) || exit 0
+    ble/test/chdir || exit
+    { LC_ALL=en_US.utf8; } 2>/dev/null
+    shopt -u globasciiranges 2>/dev/null
+    [[ ² == [a-zA-Z0-9] && ² != [[:alnum:]] ]] || { ble/test/rmdir; exit 0; }
+    ble/function#copy ble/variable#load-user-state/variable:IFS ble/test/array-ifs
+    function ble/variable#load-user-state/variable:IFS {
+      builtin printf '.\n' >> "$log"
+      ble/test/array-ifs "$@"
+    }
+    ble/string#repeat $'values=([0]=² [12]=¼ [3]=1)\n' 48
+    input=$ret
+    log=control.log
+    (snapshot bash "$input") > /dev/null
+    log=candidate.log
+    (snapshot auto "$input") > /dev/null
+    ble/test '[[ -s control.log && $(<control.log) == "$(<candidate.log)" ]]'
+    ble/test/rmdir
+  )
+
+  (
+    ((_ble_bash>=40400)) || exit 0
+    ble/test/chdir || exit
+    function indexed-word-state {
+      local bleopt_native_backend=auto mode=$2 text
+      if [[ $1 == control ]]; then
+        if [[ $mode == match ]]; then
+          function ble/highlight/layer:syntax/word/.missing-indexed-basename { return 1; }
+        else
+          bleopt_native_backend=bash
+        fi
+      fi
+      ble/syntax/initialize-vars
+      ble/highlight/layer:syntax/initialize-vars
+      ble/string#repeat "arr=([0]=needle [12]+='x:y' [3]='ab c')"$'\n' 32
+      text=$ret
+      ble/syntax/parse "$text" ''
+      case $mode in
+      (word) _ble_syntax_bash_simple_rex_word='^xyz$' ;;
+      (path) _ble_syntax_bash_simple_rex_squot=x ;;
+      (match)
+        ble/function#copy ble/highlight/layer:syntax/word/.update-attributes/.proc ble/test/array-paint
+        function ble/highlight/layer:syntax/word/.update-attributes/.proc {
+          ble/test/array-paint "$@"; local status=$?
+          if [[ ${text:wbeg:1} == '[' ]]; then builtin printf 'match %q\n' "${BASH_REMATCH[*]}"; fi
+          return "$status"
+        } ;;
+      (trace)
+        declare -ft ble/highlight/layer/update ble/highlight/layer:syntax/update \
+          ble/highlight/layer:syntax/update-word-table ble/highlight/layer:syntax/word/.update-attributes \
+          ble/syntax/tree-enumerate-in-range ble/highlight/layer:syntax/word/.update-attributes/.proc \
+          ble/progcolor/word:default ble/progcolor/@wattr ble/progcolor/word:default/impl.wattr \
+          ble/progcolor/highlight-filename.wattr ble/progcolor/highlight-filename/.single.wattr
+        builtin trap 'if [[ ${FUNCNAME[0]-} == ble/progcolor/highlight-filename/.single.wattr &&
+          ${text:p0:p1-p0} == needle ]]; then : >needle; fi' DEBUG ;;
+      esac
+      ble/highlight/layer/update "$text" '' 0 "${#text}" 0
+      builtin trap - DEBUG
+      [[ $mode != trace || -e needle ]] || return 1
+      declare -p _ble_syntax_tree _ble_highlight_layer_syntax2_table _ble_highlight_layer_syntax_buff
+    }
+    for mode in word path trace match; do
+      ble/bin/mkdir "$mode-control" "$mode-candidate"
+      expected=$(cd "$mode-control" && indexed-word-state control "$mode")
+      ble/test 'actual=$(cd "$mode-candidate" && indexed-word-state auto "$mode") && [[ $actual == "$expected" ]]'
+    done
+    ble/test/rmdir
+  )
 
   # Quoted slashes, filenames separated by punctuation, ordinary globs
   # and conditional patterns exercise different pathname expansion rules.

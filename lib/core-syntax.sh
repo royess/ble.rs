@@ -1135,6 +1135,10 @@ function ble/syntax:bash/simple-word/update {
   _ble_syntax_bash_simple_rex_noglob_word2='^('$bquot'|'$squot'|'$dquot'|'$param'|'$noglob_letter')+$'
 }
 ble/syntax:bash/simple-word/update
+_ble_syntax_stock_word_grammar=(
+  "$_ble_syntax_bash_simple_rex_word" "$_ble_syntax_bash_simple_rex_bquot"
+  "$_ble_syntax_bash_simple_rex_squot" "$_ble_syntax_bash_simple_rex_dquot"
+  "$_ble_syntax_bash_simple_rex_param" "$_ble_syntax_bashc_simple")
 
 function ble/syntax:bash/simple-word/is-literal {
   [[ $1 =~ $_ble_syntax_bash_simple_rex_literal ]]
@@ -8099,8 +8103,19 @@ function ble/progcolor/highlight-filename/.default-ifs {
     [[ $def == "$_ble_syntax_stock_ifs_def" ]]
 }
 
+# A custom lexical rule can change how a quoted word splits into paths.
+function ble/progcolor/highlight-filename/.stock-word-grammar {
+  [[ $_ble_syntax_bash_simple_rex_word == "${_ble_syntax_stock_word_grammar[0]}" &&
+     $_ble_syntax_bash_simple_rex_bquot == "${_ble_syntax_stock_word_grammar[1]}" &&
+     $_ble_syntax_bash_simple_rex_squot == "${_ble_syntax_stock_word_grammar[2]}" &&
+     $_ble_syntax_bash_simple_rex_dquot == "${_ble_syntax_stock_word_grammar[3]}" &&
+     $_ble_syntax_bash_simple_rex_param == "${_ble_syntax_stock_word_grammar[4]}" &&
+     $_ble_syntax_bashc_simple == "${_ble_syntax_stock_word_grammar[5]}" ]] && ! shopt -q nocasematch
+}
+
 function ble/progcolor/highlight-filename/.is-quoted-literal {
   [[ $ble_highlight_native_batch && $1 == \'*\' && ${1:1:${#1}-2} != *\'* ]] &&
+    ble/progcolor/highlight-filename/.stock-word-grammar &&
     ble/progcolor/highlight-filename/.default-ifs
 }
 
@@ -8108,6 +8123,7 @@ function ble/progcolor/highlight-filename/.decode-quoted-literal {
   if ble/progcolor/highlight-filename/.is-quoted-literal "$wtxt"; then
     ret=${wtxt:1:${#wtxt}-2}
   elif [[ $ble_highlight_native_batch && $wtxt == \"*\" && $_ble_syntax_bash_histc12 == '!^' ]] &&
+      ble/progcolor/highlight-filename/.stock-word-grammar &&
       ble/progcolor/highlight-filename/.default-ifs; then
     ble/util/assign/consume 'builtin printf %s "$wtxt" | "$_ble_base/bin/ble-native" highlight quoted-literal 2>/dev/null' \
       'IFS= builtin read -r -d "" ret'
@@ -8588,9 +8604,62 @@ function ble/highlight/layer:syntax/word/.restore-command {
   comp_point=${#prefix}
 }
 
+# Apply the default face to the missing basename in an indexed literal.
+# Lookup remains in the original ordered visit, after earlier hooks and edits.
+function ble/highlight/layer:syntax/word/.missing-indexed-basename {
+  [[ $bleopt_highlight_filename && ! $bleopt_slow_path && ! ${_ble_syntax_highlight_lscolors[0]} &&
+    $OSTYPE != msys* && $OSTYPE != cygwin* && $_ble_syntax_bash_histc12 == '!^' &&
+    $_ble_syntax_bash_simple_rex_word == "${_ble_syntax_stock_word_grammar[0]}" ]] &&
+    ! shopt -q nocasematch || return 1
+  local word=${text:wbeg:wlen} prefix value
+  local key=${word%%']'*}
+  [[ $key == '['?* && ${key:1} != *[!0123456789]* ]] || return 1
+  prefix=$((${#key}+1))
+  [[ ${_ble_syntax_nest[wbeg]-} && ${node[TE_nofs+2]} == "$((wlen-prefix))" &&
+    " ${_ble_syntax_tree[wbeg+prefix-1]} " == *" nd[ $prefix "* ]] || return 1
+  case ${word:prefix} in
+  ('+='*) ((prefix+=2)) ;;
+  ('='*) ((prefix++)) ;;
+  (*) return 1 ;;
+  esac
+  local rhs=${word:prefix}
+  if [[ $rhs && $rhs != *[![:alnum:]_.-]* ]]; then
+    value=$rhs
+  elif [[ $rhs != */* ]] && ble/progcolor/highlight-filename/.is-quoted-literal "$rhs"; then
+    value=${rhs:1:${#rhs}-2}
+    if [[ $value == *[:,]* ]]; then
+      # Detecting a separator evaluates the whole quoted source. The first
+      # visit must populate the actual evaluator cache with its usual calls.
+      [[ $_ble_syntax_bash_simple_eval_hash == "$-:${BASHOPTS-}:$_ble_edit_lineno:$_ble_textarea_version:$PWD" ]] ||
+        return 1
+      local ext count ret
+      ble/syntax:bash/simple-word/eval/.cache-load "$rhs" single && ((ext==0)) || return 1
+    fi
+  else
+    return 1
+  fi
+  # The failed URL test in filetype clears BASH_REMATCH. A callback may
+  # inspect that match after this painter returns.
+  [[ ! -e $value && ! -h $value && ! $value =~ ^https?:// ]] || return 1
+  ble/progcolor/set-wattr "m$prefix:d,\$:d"
+}
+
 function ble/highlight/layer:syntax/word/.update-attributes/.proc {
   [[ $wtype =~ ^[0-9]+$ ]] || return 1
   [[ ${node[TE_nofs+4]} == - ]] || return 1
+
+  # A selectively traced callee inherits traps from this frame. Check
+  # them here, before an untraced helper could hide them.
+  if ((wtype==CTX_VALI)) && [[ $ble_highlight_native_tree && $- != *T* ]]; then
+    local _ble_local_trapfile=$_ble_base_run/$$.$BASHPID.indexed-traps
+    if builtin trap -p DEBUG RETURN ERR CHLD >| "$_ble_local_trapfile"; then
+      if [[ -s $_ble_local_trapfile ]]; then
+        : >| "$_ble_local_trapfile"
+      elif ble/highlight/layer:syntax/word/.missing-indexed-basename; then
+        return 0
+      fi
+    fi
+  fi
 
   if ((wtype==CTX_CMDI||wtype==CTX_ARGI||wtype==CTX_ARGVI||wtype==CTX_ARGEI)); then
     local comp_line comp_point comp_words comp_cword tree_words
@@ -8827,6 +8896,9 @@ function ble/highlight/layer:syntax/update-word-table {
   # update table2 (単語の削除に関しては後で考える)
   # (1) 単語色の計算
   local color_umin=-1 color_umax=-1 iN=${#_ble_syntax_text}
+  if [[ $ble_highlight_native_batch ]] && ! ble/progcolor/highlight-filename/.stock-word-grammar; then
+    local ble_highlight_native_batch= ble_highlight_native_full=
+  fi
   local ble_highlight_native_tree=
   local -a ble_highlight_tree_ends
   if [[ $ble_highlight_native_batch ]] && ((${#_ble_syntax_tree[@]}==iN)); then

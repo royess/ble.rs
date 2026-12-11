@@ -643,7 +643,7 @@ ble/test/end-section
 
 #------------------------------------------------------------------------------
 
-ble/test/start-section 'ble/canvas/textmap' 26
+ble/test/start-section 'ble/canvas/textmap' 32
 
 function ble/test:canvas/textmap {
   local text=$1
@@ -679,10 +679,13 @@ function ble/test:canvas/textmap {
 (
   function snapshot {
     local bleopt_native_backend=$1 bleopt_tab_width=${bleopt_tab_width-} _ble_term_el=$_ble_term_el
+    local _ble_string_prototype=$_ble_string_prototype
     ble_textarea_native_plain_beg=-1
     COLUMNS=9 ble/test:canvas/textmap "$2"
+    layout_match=$(declare -p BASH_REMATCH)
     case ${3-} in
     (tab) bleopt_tab_width=3 ;;
+    (padding) _ble_string_prototype=${_ble_string_prototype// /~} ;;
     (newline) _ble_term_el=$'\e[k' ;;
     esac
     local DMIN=0 DMAX=${#2} DMAX0=0
@@ -727,8 +730,26 @@ function ble/test:canvas/textmap {
     ble/test '((_ble_bash<40400)) || [[ ! -x $_ble_base/bin/ble-native ]] || ((ble_textarea_native_plain_beg==0))'
     snapshot auto "${input%?}"
     ble/test '((ble_textarea_native_plain_beg<0))'
+    snapshot bash "$input"$'\t'; expected=$result expected_match=$layout_match
     snapshot auto "$input"$'\t'
+    ble/test 'builtin test "$result" = "$expected" && builtin test "$layout_match" = "$expected_match"'
     ble/test '((ble_textarea_native_plain_beg<0))'
+    # Consecutive controls on either side of index 256 leave the next
+    # printable run in BASH_REMATCH. Tabs can also wrap at the right margin.
+    ble/string#repeat a 255
+    input=$ret$'\n\tword\tlast'
+    snapshot bash "$input"; expected=$result expected_match=$layout_match
+    snapshot auto "$input"
+    ble/test 'builtin test "$result" = "$expected" && builtin test "$layout_match" = "$expected_match"'
+    ble/test '((_ble_bash<40400)) || [[ ! -x $_ble_base/bin/ble-native ]] || ((ble_textarea_native_plain_beg==0))'
+    for format in tab padding; do
+      snapshot bash "$input" "$format"; expected=$result
+      snapshot auto "$input" "$format"
+      ble/test 'builtin test "$result" = "$expected"'
+    done
+    ( _ble_string_prototype=${_ble_string_prototype// /~}
+      snapshot auto "$input"
+      ble/test '((ble_textarea_native_plain_beg<0))' )
     ble/string#repeat a 256
     snapshot auto "$ret"$'\nb'
     ble/test '((ble_textarea_native_plain_beg<0))'

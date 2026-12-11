@@ -1819,6 +1819,7 @@ function ble/highlight/layer:plain/.can-use-short {
   [[ $bleopt_native_backend == auto && $- != *[Tx]* ]] && ! shopt -q extdebug &&
     ((${#_ble_array_prototype[@]}>=DMAX-DMIN)) &&
     builtin test "$ble_textarea_short_locale" = "${LC_ALL:-${LC_CTYPE:-${LANG:-C}}}" &&
+    ble/textmap#update/.check-tab-padding "$ble_textarea_native_plain_text" "${bleopt_tab_width:-$_ble_term_it}" &&
     ble/textmap#update/.short-functions plain _ble_local_defs &&
     builtin test "$_ble_local_defs" = "$_ble_textmap_short_plain"
 }

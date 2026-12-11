@@ -2649,17 +2649,25 @@ if ((_ble_bash>=40400)); then
   ble/textmap#update/.short-functions plain _ble_textmap_short_plain
 fi
 
+function ble/textmap#update/.check-tab-padding {
+  [[ $1 != *$'\t'* ]] || {
+    ((${#_ble_string_prototype}>=$2)) && [[ ${_ble_string_prototype:0:$2} != *[!\ ]* ]]
+  }
+}
+
 # At these sizes limit the native pass to a complete multiline ASCII insert.
-# A newline on a window boundary invokes the editor's grapheme extender.
 function ble/textmap#update/.can-use-short {
   # trap -p runs in the caller to include selectively inherited traps.
   if [[ -s $1 ]]; then : >| "$1"; return 1; fi
-  ((dbeg==0&&dend0==0&&dend==iN)) && [[ ${ble_textarea_short_locale+set} && $text == *$'\n'* && $text != *$'\t'* && $- != *[Tx]* ]] &&
+  ((dbeg==0&&dend0==0&&dend==iN)) && [[ ${ble_textarea_short_locale+set} && $text == *$'\n'* && $- != *[Tx]* ]] &&
     ! shopt -q extdebug && builtin test "$_ble_util_rex_isprint" = '^[ -~]+' &&
-    ble/textmap#update/.is-native-ascii "$text" || return 1
+    ble/textmap#update/.is-native-ascii "$text" &&
+    ble/textmap#update/.check-tab-padding "$text" "$it" || return 1
   local boundary _ble_local_defs
   for ((boundary=256;boundary<iN;boundary+=256)); do
-    [[ ${text:boundary:1} != $'\n' ]] || return 1
+    # A printable run ending at the boundary invokes the grapheme extender
+    # when the next window starts with a tab or newline.
+    [[ ${text:boundary:1} != [$'\t\n'] || ${text:boundary-1:1} == [$'\t\n'] ]] || return 1
   done
   ble/textmap#update/.short-functions layout _ble_local_defs &&
     builtin test "$_ble_local_defs" = "$_ble_textmap_short_layout"
@@ -2856,7 +2864,7 @@ function ble/textmap#update {
       ble_textarea_short_locale=${LC_ALL:-${LC_CTYPE:-${LANG:-C}}}
       # The next render callback can inspect the last printable run.
       local last_chunk=${text:(iN-1)/256*256}
-      ble/util/isprint+ "${last_chunk##*$'\n'}" || :
+      ble/util/isprint+ "${last_chunk##*[$'\t\n']}" || :
     fi
   else
     # Only the incremental Bash loop needs placeholders and the reusable tail.

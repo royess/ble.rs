@@ -67,6 +67,7 @@ def bash_double_quote(source):
 
 
 PYTHON_SHORT_PASTE = multiline(b"python3 -c '" + PYTHON_SHORT + b"'", comment_marker=True)
+PYTHON_SHORT_TABS = re.sub(rb"(?m)^(?:    )+", lambda m: b"\t" * (len(m[0]) // 4), PYTHON_SHORT)
 
 SCENARIOS = {
     "paste": (b"\x1b[200~" + b"echo word value\n" * 512 + b"TAILENDPASTE \x1b[201~", b"TAILENDPASTE"),
@@ -75,6 +76,7 @@ SCENARIOS = {
     "chinese": (b"\x1b[200~cat <<'EOF'\n" + "这是中文测试。\n".encode() * 512
                 + b"EOF\nTAILENDPASTE \x1b[201~", b"TAILENDPASTE"),
     "python-c-short": PYTHON_SHORT_PASTE,
+    "python-c-short-tabs": multiline(b"python3 -c '" + PYTHON_SHORT_TABS + b"'", comment_marker=True),
     "python-heredoc-short": multiline(b"python3 - <<'PY'\n" + PYTHON_SHORT + b"PY", comment_marker=True),
     "python-c-short-first": PYTHON_SHORT_PASTE,
     "python-c-short-calibrating": PYTHON_SHORT_PASTE,

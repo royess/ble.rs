@@ -49,12 +49,12 @@ Use `--scenario queued` to send the next keystroke together with the end of the 
 
 These cases paste the same 391-line Python program in one shell command. `python-c` uses a single-quoted argument, `python-c-double` uses a double-quoted argument with escaped quotation marks, and `python-heredoc` uses a quoted heredoc. Timing ends while the command is still in the editor, before Python starts.
 
-`python-source` and `python-source-c` paste the full `memo/benchmark/test_paste.py` script, including Unicode text and embedded shell snippets. The former uses a quoted heredoc. The latter uses `python3 -c` and Python's `shlex.quote` to pass the entire script as one argument, preserving its internal single quotes. Both use the same terminal and buffer checks as the generated cases.
+Three cases paste the full `memo/benchmark/test_paste.py` script, including Unicode text and embedded shell snippets. `python-source` uses a quoted heredoc. `python-source-c` uses `shlex.quote` to pass the script as one `python3 -c` argument. `python-source-c-double` passes the same bytes in a double-quoted argument with shell metacharacters escaped and exclamation marks quoted separately for interactive Bash. All three use the same terminal and buffer checks as the generated cases.
 
 ```bash
 python3 memo/benchmark/interactive.py out --rounds 5 \
   --scenario python-c --scenario python-c-double --scenario python-heredoc \
-  --scenario python-source --scenario python-source-c
+  --scenario python-source --scenario python-source-c --scenario python-source-c-double
 ```
 
 The tab-separated output reports the baseline, control and modified times in seconds for the paired comparison used by [fast-anything](https://github.com/EL4CTEO/fast-anything).

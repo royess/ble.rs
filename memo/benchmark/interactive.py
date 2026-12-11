@@ -41,6 +41,13 @@ def multiline(body, *, comment_marker=False):
     return (PASTE_START + body + last_line + PASTE_END, b"TAILENDPASTE")
 
 
+def bash_double_quote(source):
+    escaped = re.sub(rb'(["\\$`])', rb'\\\1', source)
+    # Older interactive Bash versions also scan multiline input for history
+    # expansion. Spell ! as an adjacent ANSI-C string without a history marker.
+    return b'"' + escaped.replace(b"!", br'''"$'\x21'"''') + b'"'
+
+
 SCENARIOS = {
     "paste": (b"\x1b[200~" + b"echo word value\n" * 512 + b"TAILENDPASTE \x1b[201~", b"TAILENDPASTE"),
     "heredoc": (b"\x1b[200~cat <<'EOF'\n" + b"The quick brown fox jumps over the lazy dog.\n" * 450
@@ -49,7 +56,7 @@ SCENARIOS = {
                 + b"EOF\nTAILENDPASTE \x1b[201~", b"TAILENDPASTE"),
     "python-c": multiline(b"python3 -c '" + PYTHON_PROGRAM + b"'", comment_marker=True),
     "python-c-double": multiline(
-        b'python3 -c "' + PYTHON_PROGRAM.replace(b'"', b'\\"') + b'"', comment_marker=True),
+        b"python3 -c " + bash_double_quote(PYTHON_PROGRAM), comment_marker=True),
     "python-heredoc": multiline(b"python3 - <<'PY'\n" + PYTHON_PROGRAM + b"PY", comment_marker=True),
     "python-source": multiline(
         b"PYTHONPATH=memo/benchmark python3 - out <<'BLE_PYTHON_SOURCE'\n"
@@ -57,6 +64,8 @@ SCENARIOS = {
     "python-source-c": multiline(
         b"PYTHONPATH=memo/benchmark python3 -c " + shlex.quote(PYTHON_SOURCE.decode("utf-8")).encode("utf-8")
         + b" out", comment_marker=True),
+    "python-source-c-double": multiline(
+        b"PYTHONPATH=memo/benchmark python3 -c " + bash_double_quote(PYTHON_SOURCE) + b" out", comment_marker=True),
     "unique": multiline(b"".join(f"echo line-{i} part-{i} value-{i}\n".encode() for i in range(256))),
     "file-args": multiline(b"".join(f"echo file{i:05} missing{i:05}\n".encode("ascii") for i in range(256))),
     "middle": multiline(b"echo word value\n" * 512),

@@ -6465,10 +6465,13 @@ function ble/syntax/parse {
              builtin ble/builtin/visible-global --splice-cells "$i" suffix "$i" _ble_syntax_tree 2>/dev/null &&
              builtin ble/builtin/visible-global --splice-cells "$i" suffix "$i" _ble_syntax_nest 2>/dev/null &&
              builtin ble/builtin/visible-global --splice-cells "$i" suffix "$i" _ble_syntax_attr 2>/dev/null; then
-          _ble_syntax_stat+=("${tail_syntax_stat[@]:i-i2}")
-          _ble_syntax_tree+=("${tail_syntax_tree[@]:i-i2}")
-          _ble_syntax_nest+=("${tail_syntax_nest[@]:i-i2}")
-          _ble_syntax_attr+=("${tail_syntax_attr[@]:i-i2}")
+          # Bash 3.0 must be able to load this function. Only shells with
+          # the native adapter evaluate the array-append syntax.
+          builtin eval '
+            _ble_syntax_stat+=("${tail_syntax_stat[@]:i-i2}")
+            _ble_syntax_tree+=("${tail_syntax_tree[@]:i-i2}")
+            _ble_syntax_nest+=("${tail_syntax_nest[@]:i-i2}")
+            _ble_syntax_attr+=("${tail_syntax_attr[@]:i-i2}")'
         else
           _ble_syntax_stat=("${_ble_syntax_stat[@]::i}" "${tail_syntax_stat[@]:i-i2}")
           _ble_syntax_tree=("${_ble_syntax_tree[@]::i}" "${tail_syntax_tree[@]:i-i2}")

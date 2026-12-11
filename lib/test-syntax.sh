@@ -209,7 +209,7 @@ ble/test/start-section 'ble/syntax' 42
   [[ ${_ble_syntax_scope_status-} == ready ]] || ble/syntax/.enable-native-scope || :
   ble/string#repeat x 4190
   before='echo "'$ret' \"x\" end"'
-  at=$(("${#before}"-1)) insert=$'\n# more '
+  at=$((${#before}-1)) insert=$'\n# more '
   after=${before::at}$insert${before:at}
   for sparse in '' 1; do
     expected=$(ble/test/reparse-quote bash)

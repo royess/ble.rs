@@ -75,6 +75,7 @@ SCENARIOS = {
     "chinese": (b"\x1b[200~cat <<'EOF'\n" + "这是中文测试。\n".encode() * 512
                 + b"EOF\nTAILENDPASTE \x1b[201~", b"TAILENDPASTE"),
     "python-c-short": PYTHON_SHORT_PASTE,
+    "python-heredoc-short": multiline(b"python3 - <<'PY'\n" + PYTHON_SHORT + b"PY", comment_marker=True),
     "python-c-short-first": PYTHON_SHORT_PASTE,
     "python-c-short-calibrating": PYTHON_SHORT_PASTE,
     "python-c": multiline(b"python3 -c '" + PYTHON_PROGRAM + b"'", comment_marker=True),

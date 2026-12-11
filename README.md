@@ -49,6 +49,8 @@ Use `--scenario queued` to send the next keystroke together with the end of the 
 
 `python-c-short` pastes a 13-line Python snippet that groups files by extension. The entire program fits in one single-quoted `python3 -c` argument under 1 KiB. `python-c-short-first` sends the same bytes as soon as the first prompt appears in a new shell. The regular case waits for one shell command to finish first. Both measure through the next editing key, before Python starts.
 
+`python-heredoc-short` pastes the same snippet in a `python3 - <<'PY'` command. The quoted heredoc keeps Python quotes, braces and dollar signs literal in Bash.
+
 On Bash 4 or later, use `--scenario python-c-short-calibrating` to send the same paste when the editor begins its first idle sleep calibration. This opt-in case measures how long input waits when it arrives during that task. Each fresh shell signals the start of calibration through the PTY.
 
 Three larger cases paste the same 391-line Python program in one shell command. `python-c` uses a single-quoted argument, `python-c-double` uses a double-quoted argument with escaped quotation marks, and `python-heredoc` uses a quoted heredoc.
@@ -61,7 +63,7 @@ Use `--scenario python-dataclasses-c-double` for a larger real-world `python3 -c
 
 ```bash
 python3 memo/benchmark/interactive.py out --rounds 5 \
-  --scenario python-c-short --scenario python-c-short-first --scenario python-c --scenario python-c-double --scenario python-heredoc \
+  --scenario python-c-short --scenario python-heredoc-short --scenario python-c-short-first --scenario python-c --scenario python-c-double --scenario python-heredoc \
   --scenario python-source --scenario python-source-c --scenario python-source-c-double --scenario python-driver-c --scenario python-driver-c-double
 ```
 

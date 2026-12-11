@@ -298,7 +298,7 @@ if ((_ble_bash>=40400)); then
   ble/test/end-section
 fi
 
-ble/test/start-section 'ble/syntax/highlight' 21
+ble/test/start-section 'ble/syntax/highlight' 22
 
 (
   function snapshot {
@@ -424,6 +424,9 @@ ble/test/start-section 'ble/syntax/highlight' 21
   (
     # Native command groups are only imported on Bash 4.4 or later.
     ((_ble_bash>=40400)) || exit 0
+    ble/test '(unset __ble_command_plan_safe; set -u
+               _ble_syntax_tree=("2 1 -1 -1 -")
+               ble/progcolor/load-word-data 1:0 pending && [[ $wlen:$wattr == 1:- ]])'
     function restore-command {
       local TE_i=1 TE_nofs=0 iN=4 comp_point comp_cword comp_line
       local -a comp_words tree_words __ble_command_checked=()

@@ -7690,7 +7690,7 @@ function ble/progcolor/load-word-data {
 
   # The stock painters return 1 for completed words. Check the live cell
   # before decoding it when processing a large command.
-  if [[ ${2-} == pending && $__ble_command_plan_safe && "${_ble_syntax_tree[TE_i-1]} " != *' - '* ]]; then
+  if [[ ${2-} == pending && ${__ble_command_plan_safe-} && "${_ble_syntax_tree[TE_i-1]} " != *' - '* ]]; then
     return 1
   fi
 

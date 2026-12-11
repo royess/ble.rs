@@ -153,7 +153,7 @@ fi
 (
   if (( _ble_bash >= 40400 )) &&
       { [[ $_ble_syntax_scope_status == ready ]] || ble/syntax/.enable-native-scope; }; then
-    ble/test/start-section 'ble/syntax/visible-global' 11
+    ble/test/start-section 'ble/syntax/visible-global' 14
     declare -g bletest_scope_value=global
     function scope-shadow {
       local bletest_scope_value
@@ -178,6 +178,21 @@ fi
     }
     # Earlier adapters built for this Bash support only the one-argument probe.
     ble/util/assign bletest_scope_help 'builtin help ble/builtin/visible-global'
+    if [[ $bletest_scope_help == *--function-prefix* ]]; then
+      function check-functions {
+        local bleopt_native_backend=auto
+        local -a native regular
+        ble/syntax/.native-function-list native ble/cmdinfo/cmd: &&
+          ble/util/compgen regular -A function -- ble/cmdinfo/cmd: || return 1
+        (("${#native[@]}"=="${#regular[@]}")) || return 1
+        local i
+        for ((i=0;i<${#native[@]};i++)); do builtin test "${native[i]}" = "${regular[i]}" || return 1; done
+      }
+      ble/test '(function ble/cmdinfo/cmd:bletest2/chroma { :; }; function ble/cmdinfo/cmd:bletest/chroma { :; }; check-functions &&
+                 builtin unset -f ble/cmdinfo/cmd:bletest/chroma && check-functions)'
+      ble/test '(local -a hooks; builtin trap : CHLD; ! ble/syntax/.native-function-list hooks ble/cmdinfo/cmd:)'
+      ble/test '(local -a hooks; function ble/util/compgen { :; }; ! ble/syntax/.native-function-list hooks ble/cmdinfo/cmd:)'
+    fi
     if [[ $bletest_scope_help == *--hidden-unset* ]]; then
       ble/test 'scope-missing && scope-readonly && ! builtin ble/builtin/visible-global --hidden-unset bletest_scope_value'
       ble/test 'scope-depth 19 && ! scope-depth 20'

@@ -5705,6 +5705,18 @@ function ble/syntax/parse/.near-heredoc {
   _ble_local_lex_after=$((i+${#_ble_local_header}+1))
 }
 
+# Both syntax planning and grouped coloring need the current hook names.
+# The matched adapter walks the live function table and sorts just the matches.
+function ble/syntax/.native-function-list {
+  [[ ${_ble_syntax_scope_status-} == ready && $_ble_syntax_stock_compgen && $bleopt_native_backend == auto && $- != *T* ]] &&
+    ! shopt -q extdebug || return 1
+  local _ble_local_names_target=$1 _ble_local_names_prefix=$2 _ble_local_compgen
+  ble/util/assign _ble_local_compgen 'builtin type -at compgen; builtin declare -pf -- ble/util/compgen ble/util/assign-array' &&
+    builtin test "$_ble_local_compgen" = "$_ble_syntax_stock_compgen" || return 1
+  ble/util/assign/consume 'builtin ble/builtin/visible-global --function-prefix "$_ble_local_names_prefix" 2>/dev/null' \
+    'builtin mapfile -t -d "" "$_ble_local_names_target"'
+}
+
 # Mixed frames can cross variable reads. Only the adapter matched to the
 # actual Bash executable can inspect a C getter without invoking it.
 function ble/syntax/parse/.mixed-ready {
@@ -6349,7 +6361,8 @@ function ble/syntax/parse {
          builtin trap -p DEBUG RETURN ERR CHLD >| "$_ble_local_plan_dir/trace" && [[ ! -s $_ble_local_plan_dir/trace ]] &&
          # A known custom loader is a useful place to stop a static span.
          # The per-frame check still handles any loader installed later.
-         { ble/util/compgen _ble_local_plan_loaders -A function -- ble/variable#load-user-state/variable:
+         { ble/syntax/.native-function-list _ble_local_plan_loaders ble/variable#load-user-state/variable: ||
+             ble/util/compgen _ble_local_plan_loaders -A function -- ble/variable#load-user-state/variable:
            ((${#_ble_local_plan_loaders[@]}<=128)) || _ble_local_plan_loaders=(); } &&
          ble/util/assign/consume '
           builtin printf %s "${text:i}" |
@@ -9042,13 +9055,15 @@ function ble/highlight/layer:syntax/word/.can-group {
   local -a hooks loaders
   local def fn cmd alias
   [[ $_ble_syntax_stock_state_defs && $_ble_syntax_stock_chroma_defs ]] || return 1
-  ble/util/compgen loaders -A function -- ble/variable#load-user-state/variable:
+  ble/syntax/.native-function-list loaders ble/variable#load-user-state/variable: ||
+    ble/util/compgen loaders -A function -- ble/variable#load-user-state/variable:
   ((${#loaders[@]}==${#_ble_syntax_stock_state_loaders[@]})) || return 1
   ble/util/assign def 'builtin declare -f -- "${_ble_syntax_stock_state_loaders[@]}"' &&
     [[ $def == "$_ble_syntax_stock_state_defs" ]] || return 1
   ble/util/assign def 'builtin declare -f -- "${_ble_syntax_stock_chroma[@]}"' &&
     [[ $def == "$_ble_syntax_stock_chroma_defs" ]] || return 1
-  ble/util/compgen hooks -A function -- ble/cmdinfo/cmd:
+  ble/syntax/.native-function-list hooks ble/cmdinfo/cmd: ||
+    ble/util/compgen hooks -A function -- ble/cmdinfo/cmd:
   for fn in "${hooks[@]}"; do
     [[ $fn == ble/cmdinfo/cmd:* ]] || return 1
     cmd=${fn#ble/cmdinfo/cmd:}

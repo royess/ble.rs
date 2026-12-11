@@ -3,6 +3,7 @@
 #include "builtins.h"
 #include "variables.h"
 #include <string.h>
+#include <stdio.h>
 
 /* These Bash functions are exported by shells with loadable builtins.
    Some distributions omit trap.h from their loadable development headers. */
@@ -71,6 +72,32 @@ static int passive_reads(WORD_LIST *names) {
   return 1;
 }
 
+/* The planner and painter need a small subset of the function table.
+   Match the visible function names, sorting just the matches as compgen does. */
+static int list_functions(const char *prefix) {
+  SHELL_VAR *matches[129];
+  size_t count = 0, len = strlen(prefix);
+  if (!shell_functions) return 1;
+  for (int slot = 0; slot < shell_functions->nbuckets; ++slot) {
+    for (BUCKET_CONTENTS *entry = hash_items(slot, shell_functions); entry; entry = entry->next) {
+      SHELL_VAR *fn = entry->data;
+      if (!fn || invisible_p(fn) || strncmp(entry->key, prefix, len)) continue;
+      /* Older Bash compgen adapters split on newlines. Leave unusual names
+         and large inventories to that exact implementation. */
+      if (count == 128 || strchr(entry->key, '\n')) return 1;
+      matches[count++] = fn;
+    }
+  }
+  if (!count) return 1;
+  matches[count] = NULL;
+  sort_variables(matches);
+  for (size_t i = 0; i < count; ++i) {
+    size_t size = strlen(matches[i]->name) + 1;
+    if (fwrite(matches[i]->name, 1, size, stdout) != size) return 1;
+  }
+  return fflush(stdout) != 0;
+}
+
 static int visible_global(WORD_LIST *args) {
   static int signals[4];
   static int initialized;
@@ -87,6 +114,9 @@ static int visible_global(WORD_LIST *args) {
   for (unsigned i = 0; i < sizeof(signals) / sizeof(signals[0]); ++i)
     if (signals[i] < 0 || signal_is_trapped(signals[i])) return 1;
 
+  if (!strcmp(args->word->word, "--function-prefix"))
+    return args->next && args->next->word && !args->next->next
+      ? list_functions(args->next->word->word) : 1;
   if (!strcmp(args->word->word, "--passive-reads")) return !passive_reads(args->next);
   int missing = !strcmp(args->word->word, "--hidden-unset");
   if (missing) args = args->next;
@@ -96,9 +126,10 @@ static int visible_global(WORD_LIST *args) {
 
 static char *doc[] = {"Succeed when NAME is a directly visible, ordinary global binding.",
                       "--hidden-unset succeeds for an absent global hidden by ordinary locals.",
-                      "--passive-reads accepts parameter names with no dynamic or indirect bindings.", 0};
+                      "--passive-reads accepts parameter names with no dynamic or indirect bindings.",
+                      "--function-prefix prints matching visible functions as sorted NUL records.", 0};
 /* The loader requests a symbol tagged with the digest of its own executable. */
 struct builtin BLE_SCOPE_STRUCT = {
   "ble/builtin/visible-global", visible_global, BUILTIN_ENABLED, doc,
-  "ble/builtin/visible-global [--hidden-unset] NAME | --passive-reads [NAME ...]", 0
+  "ble/builtin/visible-global [--hidden-unset] NAME | --passive-reads [NAME ...] | --function-prefix PREFIX", 0
 };

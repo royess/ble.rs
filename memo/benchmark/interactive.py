@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Compare two built ble.sh directories in a 100-column Bash PTY (seconds)."""
+"""Time Bash vs. Rust in one build, or compare two builds, in a Bash PTY."""
 
 import argparse
 import fcntl
@@ -19,6 +19,10 @@ import time
 PROMPT = b"BENCH-work>"
 SCENARIOS = {
     "paste": (b"\x1b[200~" + b"echo word value\n" * 512 + b"TAILENDPASTE \x1b[201~", b"TAILENDPASTE"),
+    "heredoc": (b"\x1b[200~cat <<'EOF'\n" + b"The quick brown fox jumps over the lazy dog.\n" * 450
+                + b"EOF\nTAILENDPASTE \x1b[201~", b"TAILENDPASTE"),
+    "chinese": (b"\x1b[200~cat <<'EOF'\n" + "这是中文测试。\n".encode() * 512
+                + b"EOF\nTAILENDPASTE \x1b[201~", b"TAILENDPASTE"),
     "cd-tab": (b"cd wide/\t", b"dir00001"),
     "ls-tab": (b"ls wide/\t", b"dir00001"),
     "cd": (b"cd wide\r", b"BENCH-wide>"),
@@ -46,9 +50,12 @@ def wait_for(fd, pattern):
     raise RuntimeError(f"waiting for {pattern!r}, last output {output[-250:]!r}")
 
 
-def measure(work, home, build, scenario):
+def measure(work, home, build, scenario, backend=None):
     rc = home / "bashrc"
-    rc.write_text(f"PS1='START>'\nsource {shlex.quote(str(build))} --norc || exit 1\n")
+    init = f"PS1='START>'\nsource {shlex.quote(str(build))} --norc || exit 1\n"
+    if backend is not None:
+        init += f"bleopt native_backend={backend} || exit 1\n"
+    rc.write_text(init)
     pid, fd = pty.fork()
     if pid == 0:
         os.chdir(work)
@@ -78,13 +85,17 @@ def measure(work, home, build, scenario):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("baseline", type=Path)
-    parser.add_argument("modified", type=Path)
+    parser.add_argument("modified", type=Path, nargs="?",
+                        help="second build (omit to compare Bash and Rust in the same build)")
     parser.add_argument("--rounds", type=int, default=3)
     parser.add_argument("--scenario", choices=SCENARIOS, action="append")
     args = parser.parse_args()
-    builds = [(path.resolve() / "ble.sh") for path in (args.baseline, args.baseline, args.modified)]
+    builds = [(path.resolve() / "ble.sh") for path in (args.baseline, args.baseline, args.modified or args.baseline)]
+    backends = (None, None, None) if args.modified else ("bash", "bash", "auto")
+    if not args.modified and not os.access(args.baseline / "bin/ble-native", os.X_OK):
+        parser.error("same-build comparison requires the executable from 'make native'")
     if args.rounds < 1 or not all(path.is_file() for path in builds):
-        parser.error("supply two directories containing ble.sh and a positive number of rounds")
+        parser.error("supply built directories containing ble.sh and a positive number of rounds")
     with tempfile.TemporaryDirectory() as tmp:
         work = Path(tmp) / "work"
         wide = work / "wide"
@@ -102,7 +113,7 @@ def main():
                 for j in range(3):
                     side = (j + r) % 3
                     with tempfile.TemporaryDirectory(dir=tmp) as home:
-                        row[side] = measure(work, Path(home), builds[side], scenario)
+                        row[side] = measure(work, Path(home), builds[side], scenario, backends[side])
                 print(scenario, r + 1, *(f"{s:.6f}" for s in row), sep="\t", flush=True)
 
 

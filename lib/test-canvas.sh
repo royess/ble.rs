@@ -643,7 +643,7 @@ ble/test/end-section
 
 #------------------------------------------------------------------------------
 
-ble/test/start-section 'ble/canvas/textmap' 5
+ble/test/start-section 'ble/canvas/textmap' 10
 
 function ble/test:canvas/textmap {
   local text=$1
@@ -668,6 +668,33 @@ function ble/test:canvas/textmap {
   ble/test 'ble/textmap#getxy.out 17; ret=$x,$y' ret='5,2'
 )
 
+(
+  function snapshot {
+    local bleopt_native_backend=$1
+    ble_textarea_native_plain_beg=-1
+    COLUMNS=9 ble/test:canvas/textmap "$2"
+    local DMIN=0 DMAX=${#2} DMAX0=0
+    _ble_highlight_layer_plain_buff=()
+    ble/highlight/layer:plain/update "$2"
+    result=$(declare -p _ble_textmap_pos _ble_textmap_glyph _ble_textmap_ichg _ble_highlight_layer_plain_buff x y)
+  }
+  ble/string#repeat $'\t~a"\047\\ 12345678\n' 96
+  input=$ret
+  snapshot bash "$input"; expected=$result
+  snapshot auto "$input"
+  ble/test '[[ $result == "$expected" ]]'
+  ble/test '(( _ble_bash<40400 )) || [[ ! -x $_ble_base/bin/ble-native ]] || ((ble_textarea_native_plain_beg==0))'
+  snapshot auto "$input"$'\001'
+  ble/test '((ble_textarea_native_plain_beg<0))'
+  ble/string#repeat $'abcdefgh界中\t\n' 96
+  input=$ret
+  snapshot bash "$input"; expected=$result
+  snapshot auto "$input"
+  ble/test '[[ $result == "$expected" ]]'
+  snapshot bash "$input"$'e\u0301'; expected=$result
+  snapshot auto "$input"$'e\u0301'
+  ble/test '[[ $result == "$expected" ]]'
+)
 
 #------------------------------------------------------------------------------
 # Grapheme_Cluster_Break

@@ -62,6 +62,32 @@ OUTDIR:=out
 
 outdirs += $(OUTDIR)
 
+# Build the optional host executable when Cargo is on PATH. An existing
+# release build can also be installed without a Rust toolchain.
+CARGO ?= cargo
+NATIVE ?= auto
+cargo_available := $(shell command -v "$(CARGO)" 2>/dev/null)
+native_suffix := $(if $(filter Windows_NT,$(OS)),.exe)
+native_binary := $(OUTDIR)/bin/ble-native$(native_suffix)
+native_enabled := $(NATIVE)
+ifeq ($(NATIVE),auto)
+  native_enabled := $(if $(or $(wildcard $(native_binary)),$(cargo_available)),yes,no)
+endif
+ifeq ($(native_enabled),yes)
+  native_outputs := $(native_binary)
+endif
+
+outdirs += $(OUTDIR)/bin
+ifneq ($(strip $(cargo_available) $(filter native,$(MAKECMDGOALS)) $(filter yes,$(NATIVE))),)
+  native_sources := Cargo.toml Cargo.lock $(wildcard native/src/*.rs)
+endif
+$(native_binary): $(native_sources) | $(OUTDIR)/bin
+	$(CARGO) build --release --locked --offline --target-dir target
+	cp "target/release/ble-native$(native_suffix)" "$@.$$$$" && mv -f "$@.$$$$" "$@"
+
+.PHONY: native
+native: $(native_binary)
+
 outfiles+=$(OUTDIR)/ble.sh
 -include $(OUTDIR)/ble.dep
 # Note: ble.sh depends on lib/init-cmap.sh and lib/init-bind.sh
@@ -233,7 +259,7 @@ include contrib/contrib.mk
 $(outdirs):
 	mkdir -p $@
 
-build: contrib/contrib.mk $(outfiles) $(outfiles-doc) $(outfiles-license)
+build: contrib/contrib.mk $(outfiles) $(outfiles-doc) $(outfiles-license) $(native_outputs)
 .PHONY: build
 
 all: build
@@ -270,7 +296,7 @@ else
   opt_strip_comment :=
 endif
 
-insfiles         := $(outfiles:$(OUTDIR)/%=$(INSDIR)/%)
+insfiles         := $(patsubst $(OUTDIR)/%,$(INSDIR)/%,$(outfiles) $(native_outputs))
 insfiles-license := $(outfiles-license:$(OUTDIR)/licenses/%=$(INSDIR_LICENSE)/%)
 insfiles-doc     := $(outfiles-doc:$(OUTDIR)/doc/%=$(INSDIR_DOC)/%)
 
@@ -279,7 +305,7 @@ install-files := \
   $(INSDIR)/cache.d $(INSDIR)/run
 install: $(install-files)
 uninstall:
-	bash make_command.sh uninstall $(install-files)
+	bash make_command.sh uninstall $(sort $(install-files) $(INSDIR)/bin/ble-native$(native_suffix))
 .PHONY: install uninstall
 
 $(insfiles): $(INSDIR)/%: $(OUTDIR)/%
@@ -292,7 +318,7 @@ $(INSDIR)/cache.d $(INSDIR)/run:
 	mkdir -p $@ && chmod a+rwxt $@
 
 clean:
-	-rm -rf $(outfiles) $(outfiles-doc) $(outfiles-license) $(OUTDIR)/ble.dep
+	-rm -rf $(outfiles) $(outfiles-doc) $(outfiles-license) $(OUTDIR)/ble.dep $(native_binary)
 .PHONY: clean
 
 dist: $(outfiles) $(outfiles-doc) $(outfiles-license)

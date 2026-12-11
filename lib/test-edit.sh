@@ -2,7 +2,7 @@
 
 ble-import lib/core-test
 
-ble/test/start-section 'ble/edit' 10
+ble/test/start-section 'ble/edit' 14
 
 (
   ble/test "_ble_edit_str=$'echo\nhello\nworld' ble-edit/content/find-logical-eol 13 -1" exit=0 ret=10
@@ -32,6 +32,41 @@ ble/test/start-section 'ble/edit' 10
   ble-decode-char 155 50 48 49 126 90
   ble/test code:'ret=$count' ret=0
   ble/test code:'ret=$following' ret=90
+)
+
+(
+  TERM=xterm ble_decode_char_sync=1 _ble_decode_show_progress_hook=:
+  codes=() expected=
+  for ((i=0;i<520;i++)); do
+    ble/array#push codes 120 126 0 13 10
+    expected=$expected$'x~\n'
+  done
+  for backend in bash auto; do
+    bleopt native_backend="$backend"
+    ble-edit/content/reset ''
+    ble/widget/bracketed-paste
+    ble-decode-char "${codes[@]}" 27 91 50 48 49 126
+    ble/test '[[ $_ble_edit_str == "$expected" && ! $_ble_decode_char__hook ]]'
+  done
+
+  # An empty decoder argument behaves as NUL and separates CR from LF.
+  ble-edit/content/reset ''
+  ble/widget/bracketed-paste
+  ble-decode-char 65 13 '' 10 66 "${codes[@]}" 155 50 48 49 126
+  expected_with_empty=$'A\n\nB'$expected
+  ble/test '[[ $_ble_edit_str == "$expected_with_empty" ]]'
+
+  # The first terminator must win even when the batch ends in another tilde.
+  function ble/test:edit/next-char { following=$1; }
+  function ble/test:edit/paste-done {
+    _ble_decode_char__hook=ble/test:edit/next-char
+    ble/widget/bracketed-paste.proc "$@"
+  }
+  ble-edit/content/reset ''
+  ble/widget/bracketed-paste
+  _ble_edit_bracketed_paste_proc=ble/test:edit/paste-done
+  ble-decode-char "${codes[@]}" 155 50 48 49 126 126
+  ble/test '[[ $_ble_edit_str == "$expected" && $following == 126 ]]'
 )
 
 (

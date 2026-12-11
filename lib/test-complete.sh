@@ -3,7 +3,7 @@
 ble-import lib/core-complete
 ble-import lib/core-test
 
-ble/test/start-section 'ble/complete' 17
+ble/test/start-section 'ble/complete' 18
 
 (
   ## @fn _collect
@@ -44,7 +44,9 @@ ble/test/start-section 'ble/complete' 17
   function complete-files {
     local comp_type=$1 COMPV=$2 COMPS=$2 comps_flags=v COMP_PREFIX=
     local cand_count=0 cand_iloop=0 cand_limit_reached=
-    local cand_pack=() cand_word=() cand_cand=() comp_filter_type=none
+    local -a cand_pack cand_word cand_cand
+    local comp_filter_type=none
+    cand_pack=() cand_word=() cand_cand=()
     ble/complete/source:file
     local ext=$? selected=$3
     if [[ $selected ]]; then
@@ -70,6 +72,28 @@ ble/test/start-section 'ble/complete' 17
   bleopt_complete_limit=
   LC_ALL=C ble/test 'ble/cmdinfo/complete:cd && [[ ${cand_cand[*]} == "entry entry- entry." ]]'
   ble/test/rmdir
+)
+
+(
+  # Compare the full candidate list, quoted insertions, packed lengths and
+  # common prefix. Include an embedded newline and multibyte characters.
+  function render-batch {
+    local bleopt_native_backend=$1 comp_type=sync comps_flags=v
+    local flag_source_filter=1 flag_force_fignore= COMPS= COMPV= COMP_PREFIX=dir/
+    local cand_count=0 cand_iloop=0
+    local -a cand_cand cand_word cand_pack
+    cand_cand=() cand_word=() cand_pack=()
+    local "${_ble_complete_yield_varnames[@]/%/=}"
+    ble/complete/cand/yield.initialize file
+    ble/complete/cand/yield.batch file || return 1
+    ble/complete/candidates/determine-common-prefix || return 1
+    declare -p cand_cand cand_word cand_pack ret
+  }
+  cands=()
+  for ((i=0;i<510;i++)); do
+    cands[i]=$'dir/路 a\n'"$i"
+  done
+  ble/test 'expected=$(render-batch bash) && actual=$(render-batch auto) && [[ $expected == "$actual" ]]'
 )
 
 ble/test/end-section

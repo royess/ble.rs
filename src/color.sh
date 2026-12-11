@@ -1808,7 +1808,15 @@ function ble/highlight/layer:plain/update/.getch {
 
 ## @fn ble/highlight/layer:<layerName>/update text pbuff
 function ble/highlight/layer:plain/update {
-  if ((DMIN>=0)); then
+  if ((DMIN>=0&&${ble_textarea_native_plain_beg:--1}>=0&&DMIN>=ble_textarea_native_plain_beg)) &&
+      [[ $1 == "$ble_textarea_native_plain_text" ]] &&
+      ((DMAX-ble_textarea_native_plain_beg<=${#ble_textarea_native_plain[@]})); then
+    # Reuse the plain glyphs produced alongside the positions in this render.
+    _ble_highlight_layer_plain_buff=(
+      "${_ble_highlight_layer_plain_buff[@]::DMIN}"
+      "${ble_textarea_native_plain[@]:DMIN-ble_textarea_native_plain_beg:DMAX-DMIN}"
+      "${_ble_highlight_layer_plain_buff[@]:DMAX0}")
+  elif ((DMIN>=0)); then
     ble/highlight/layer/update/shift _ble_highlight_layer_plain_buff
 
     local i text=$1 block beg end

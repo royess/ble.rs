@@ -2634,6 +2634,58 @@ function ble/textmap#update/.wrap {
   ((y++,x=0))
 }
 
+function ble/textmap#update/.is-native-ascii {
+  local LC_ALL=C
+  [[ $1 != *[![:print:]$'\t\n']* ]]
+}
+
+## Calculate the entire dirty suffix in bulk. The Bash loop handles
+## incremental updates with a reusable tail, relative movement and clusters.
+function ble/textmap#update/.native {
+  local span=${text:dbeg} size=$((iN-dbeg))
+  local -a widths=()
+  if ! ble/textmap#update/.is-native-ascii "$span"; then
+    [[ $_ble_util_locale_encoding == UTF-8 ]] && ((_ble_unicode_GraphemeCluster_ucs4len==1)) || return 1
+    # Only independent graphemes can be positioned from individual widths.
+    # Query the shell's configured width once per distinct non-ASCII scalar.
+    local -a codes
+    ble/util/assign-array codes '
+      builtin printf %s "$span" | "$_ble_base/bin/ble-native" layout alphabet 2>/dev/null' || return 1
+    local code ret
+    for code in "${codes[@]}"; do
+      [[ $code && $code != *[!0-9]* ]] || return 1
+      ble/unicode/GraphemeCluster/c2break "$code"
+      ((ret==_ble_unicode_GraphemeClusterBreak_Other)) || return 1
+      ble/util/c2w "$code"
+      [[ $ret == [12] ]] || return 1
+      ble/array#push widths "$code:$ret"
+    done
+  fi
+  local erase1=${_ble_term_ech//'%d'/1}
+  local -a records
+  ble/util/assign-array0 records '
+    builtin printf %s "$span" |
+      "$_ble_base/bin/ble-native" layout "$cols" "$x" "$y" "$((xenl!=0))" "$it" "$dbeg" \
+        "$_ble_term_el$_ble_term_nl" "$_ble_term_cr" "${erase1:- }" "${widths[@]}" 2>/dev/null' || return 1
+  local count=${#records[@]}
+  ((count>=3*size+1&&count<=4*size+1)) && [[ ${records[count-1]} == "layout-v1:$size" ]] || return 1
+  local rex='^([0-9]+) ([0-9]+) [01]$'
+  [[ ${records[size-1]} =~ $rex ]] || return 1
+  x=${BASH_REMATCH[1]} y=${BASH_REMATCH[2]}
+  _ble_textmap_pos=("${_ble_textmap_pos[@]::dbeg+1}" "${records[@]::size}")
+  _ble_textmap_glyph=("${_ble_textmap_glyph[@]::dbeg}" "${records[@]:size:size}")
+  _ble_textmap_ichg=("${records[@]:3*size:count-3*size-1}")
+  # The plain layer clears LC_ALL for its ASCII range comparisons. Keep its
+  # original character indexing if that would switch multibyte encodings.
+  if [[ ${ble_textarea_native_plain_beg+set} ]] &&
+      { [[ ! $LC_ALL || $LC_ALL == "${LC_CTYPE:-${LANG:-C}}" ]] ||
+        ble/textmap#update/.is-native-ascii "$text"; }; then
+    ble_textarea_native_plain_beg=$dbeg
+    ble_textarea_native_plain_text=$text
+    ble_textarea_native_plain=("${records[@]:2*size:size}")
+  fi
+}
+
 ## @fn ble/textmap#update text [opts]
 ##   @param[in]     text
 ##   @param[in,opt] opts
@@ -2718,8 +2770,13 @@ function ble/textmap#update {
 
   ble/urange#shift --prefix=_ble_textmap_ "$dbeg" "$dend" "$dend0"
 
-  local i extend chunk chunk_beg=0 chunk_end=0
-  for ((i=dbeg;i<iN;)); do
+  local i=$dbeg extend chunk chunk_beg=0 chunk_end=0
+  if ((dend==iN&&iN-dbeg>=1024&&_ble_bash>=40400)) &&
+      [[ $bleopt_native_backend == auto && :$opts: != *:relative:* && -x $_ble_base/bin/ble-native ]] &&
+      ble/textmap#update/.native; then
+    i=$iN
+  fi
+  for ((;i<iN;)); do
     # Bash seeks from the start for character offsets in multibyte locales.
     # Keep the repeated substring operations on a short window.
     if ((i>=chunk_end)); then

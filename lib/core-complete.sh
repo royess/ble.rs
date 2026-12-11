@@ -2332,6 +2332,25 @@ function ble/complete/cand/yield {
   cand_pack[icand]=$ACTION:${#CAND},${#INSERT},$PREFIX_LEN:$CAND$INSERT$DATA
 }
 
+## Run a native completion batch. INPUT is an internal printf command emitting
+## NUL-delimited fields. The return value distinguishes failure from cancel.
+function ble/complete/.native-batch {
+  local dest=$1 op=$2 size=$3 input=$4
+  local encoding=ascii wchar=$'\360\237\230\200'
+  if ble/util/is-unicode-output && ((${#wchar}==1)); then
+    encoding=utf8
+  fi
+  local command='"$_ble_base/bin/ble-native" complete "$op" "$encoding" 2>/dev/null < <('"$input"')'
+  ble/complete/check-cancel && return 148
+  if ((size<=2048)) || [[ :$comp_type: == *:sync:* ]]; then
+    ble/util/assign-array0 "$dest" "$command" || return 1
+  else
+    ble/util/assign-array0 "$dest" 'ble/util/conditional-sync "$command" "! ble/complete/check-cancel" "" progressive-weight' || return "$?"
+  fi
+  ble/complete/check-cancel && return 148
+  return 0
+}
+
 ## @fn ble/complete/cand/yield.batch action data
 ##   @arr[in] cands
 function ble/complete/cand/yield.batch {
@@ -2341,6 +2360,21 @@ function ble/complete/cand/yield.batch {
   [[ $OSTYPE == cygwin* || $OSTYPE == msys* ]] && threshold=2000
   if ((${#cands[@]}>=threshold)) && ble/function#try ble/complete/action:"$ACTION"/initialize.batch; then
     local i n=${#cands[@]}
+    if ((_ble_bash>=40400&&cand_count==0&&${#inserts[@]}==n)) &&
+         [[ $bleopt_native_backend == auto && -x $_ble_base/bin/ble-native &&
+            $flag_source_filter && ! $flag_force_fignore ]] &&
+         { [[ ! $COMP_PREFIX ]] || ! shopt -q nocasematch; } &&
+         ! ble/array#is-sparse cands && ! ble/array#is-sparse inserts; then
+      local -a packs=()
+      ble/complete/.native-batch packs pack "$n" 'printf "%s\0" "$ACTION" "$DATA" "$COMP_PREFIX" "${cands[@]}" "${inserts[@]}"'
+      local status=$?
+      ((status==148)) && return 148
+      if ((status==0&&${#packs[@]}==n)); then
+        cand_cand=("${cands[@]}") cand_word=("${inserts[@]}") cand_pack=("${packs[@]}")
+        ((cand_count=n,cand_iloop+=n))
+        return 0
+      fi
+    fi
     for ((i=0;i<n;i++)); do
       ((cand_iloop++%bleopt_complete_polling_cycle==0)) && ble/complete/check-cancel && return 148
       local CAND=${cands[i]} INSERT=${inserts[i]}
@@ -7389,7 +7423,19 @@ function ble/complete/candidates/determine-common-prefix {
   # 共通部分
   local common=${cand_word[0]}
   local clen=${#common}
-  if ((cand_count>1)); then
+  local -a native_prefix
+  native_prefix=()
+  if ((_ble_bash>=40400&&cand_count>=500)) &&
+       [[ $bleopt_native_backend == auto && -x $_ble_base/bin/ble-native && :$comp_type: != *:i:* && ${cand_word[0]+set} ]] &&
+       ! shopt -q nocasematch; then
+    ble/complete/.native-batch native_prefix prefix "$cand_count" 'printf "%s\0" "${cand_word[@]}"'
+    local status=$?
+    ((status==148)) && return 148
+    ((status==0)) || native_prefix=()
+  fi
+  if ((${#native_prefix[@]}==1)); then
+    common=$native_prefix
+  elif ((cand_count>1)); then
     # set up ignore case
     local unset_nocasematch= flag_tolower=
     if [[ :$comp_type: == *:i:* ]]; then

@@ -3769,6 +3769,8 @@ function ble/textarea#render {
 
   # 配置情報の更新
   local render_opts=
+  local ble_textarea_native_plain_beg=-1 ble_textarea_native_plain_text=
+  local -a ble_textarea_native_plain=()
   [[ $rps1_enabled ]] && render_opts=relative
   COLUMNS=$cols ble/textmap#update "$text" "$render_opts" # [ref] x y
   ble/urange#update "$_ble_textmap_umin" "$_ble_textmap_umax" # [ref] umin umax
@@ -5460,11 +5462,12 @@ function ble/widget/bracketed-paste {
 }
 function ble/widget/bracketed-paste.hook/check-end {
   local n=$_ble_edit_bracketed_paste_count
-  ((n>=5&&_ble_edit_bracketed_paste[n-2]==49&&
+  ((n>=5)) || return 1
+  ((_ble_edit_bracketed_paste[n-2]==49&&
     _ble_edit_bracketed_paste[n-3]==48&&_ble_edit_bracketed_paste[n-4]==50)) || return 1
   if ((_ble_edit_bracketed_paste[n-5]==155)); then # CSI 2 0 1 ~
     ((n-=5))
-  elif ((n>=6&&_ble_edit_bracketed_paste[n-5]==91&&_ble_edit_bracketed_paste[n-6]==27)); then # ESC [ 2 0 1 ~
+  elif ((n>=6)) && ((_ble_edit_bracketed_paste[n-5]==91&&_ble_edit_bracketed_paste[n-6]==27)); then # ESC [ 2 0 1 ~
     ((n-=6))
   else
     return 1
@@ -5481,6 +5484,22 @@ function ble/widget/bracketed-paste.hook/check-end {
 function ble/widget/bracketed-paste.hook {
   local char=$1 read_ahead=
   ((!_ble_debug_keylog_enabled)) && [[ ! $_ble_decode_keylog_chars_enabled ]] && read_ahead=1
+  # A complete, already-buffered paste can be normalized in one pass. Keep
+  # keymap dispatch, split markers and input after the terminator in Bash.
+  if [[ $read_ahead && $bleopt_native_backend == auto ]] &&
+       ((_ble_edit_bracketed_paste_count==0 && ble_decode_char_rest>=2048)) &&
+       [[ ${chars[ichar+ble_decode_char_rest-1]} == 126 && -x $_ble_base/bin/ble-native ]]; then
+    local normalized
+    if IFS=' ' ble/util/assign normalized '"$_ble_base/bin/ble-native" paste <<< "$char ${chars[*]:ichar:ble_decode_char_rest}"' 2>/dev/null &&
+         [[ " $normalized" == *' 27 91 50 48 49 126 ' || " $normalized" == *' 155 50 48 49 126 ' ]]; then
+      ble/string#split-words _ble_edit_bracketed_paste "$normalized"
+      _ble_edit_bracketed_paste_count=${#_ble_edit_bracketed_paste[@]}
+      ((iloop+=ble_decode_char_rest,ichar+=ble_decode_char_rest,ble_decode_char_rest=0))
+      _ble_edit_bracketed_paste_last=126
+      ble/widget/bracketed-paste.hook/check-end
+      return 0
+    fi
+  fi
   while :; do
     # Fold CR LF even when it straddles two decoder batches.
     if ((char!=10||_ble_edit_bracketed_paste_last!=13)); then

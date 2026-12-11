@@ -21,6 +21,11 @@
 ##-----------------------------------------------------------------------------
 ## Basic settings
 
+## Use the bundled Rust helper when available. Set to bash to use the
+## shell implementation for all operations.
+
+#bleopt native_backend=auto
+
 
 ## The following setting specifies the input encoding. Currently only "UTF-8"
 ## and "C" is available.

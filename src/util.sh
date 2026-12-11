@@ -4394,6 +4394,14 @@ function ble/variable#for-global-variables {
   ) 2>/dev/null
 }
 
+bleopt/declare -v native_backend auto
+function bleopt/check:native_backend {
+  case $value in
+  (auto|bash) return 0 ;;
+  (*) ble/util/print "bleopt: native_backend: expected 'auto' or 'bash'." >&2; return 1 ;;
+  esac
+}
+
 bleopt/declare -v slow_path ''
 _ble_util_slow_path=()
 _ble_util_slow_root=()

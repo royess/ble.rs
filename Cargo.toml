@@ -1,0 +1,11 @@
+[package]
+name = "ble-native"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.74"
+license = "BSD-3-Clause"
+publish = false
+
+[[bin]]
+name = "ble-native"
+path = "native/src/main.rs"

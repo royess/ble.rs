@@ -28,7 +28,9 @@ fn pack(input: &[u8], utf8: bool, out: &mut impl Write) -> io::Result<()> {
         .ok_or_else(|| invalid("truncated input"))?;
     let mut fields = input.split(|&b| b == 0);
     let action = fields.next().ok_or_else(|| invalid("missing action"))?;
-    let data = fields.next().ok_or_else(|| invalid("missing action data"))?;
+    let data = fields
+        .next()
+        .ok_or_else(|| invalid("missing action data"))?;
     let prefix = fields.next().ok_or_else(|| invalid("missing prefix"))?;
     let prefix_len = char_count(prefix, utf8)?;
     let records: Vec<_> = fields.collect();
@@ -78,6 +80,40 @@ fn common_prefix(input: &[u8], utf8: bool, out: &mut impl Write) -> io::Result<(
     out.flush()
 }
 
+// Bash can join a dense array in one expansion. Only convert the joined
+// rows when the separator count agrees with the shell's element count.
+// A filename containing the separator can use the NUL-record protocol.
+fn expand_rows(input: &[u8], headers: usize, rows: usize) -> io::Result<Vec<u8>> {
+    let mut fields = input
+        .strip_suffix(&[0])
+        .ok_or_else(|| invalid("truncated completion rows"))?
+        .split(|&byte| byte == 0);
+    let count = fields
+        .next()
+        .and_then(|s| std::str::from_utf8(s).ok()?.parse::<usize>().ok())
+        .filter(|&n| n > 0)
+        .ok_or_else(|| invalid("invalid row length"))?;
+    let mut records = Vec::with_capacity(input.len());
+    for _ in 0..headers {
+        records.extend_from_slice(fields.next().ok_or_else(|| invalid("missing header"))?);
+        records.push(0);
+    }
+    for _ in 0..rows {
+        let row = fields
+            .next()
+            .ok_or_else(|| invalid("missing completion row"))?;
+        if row.iter().filter(|&&byte| byte == 0x1c).count() != count - 1 {
+            return Err(invalid("ambiguous completion row"));
+        }
+        records.extend(row.iter().map(|&b| if b == 0x1c { 0 } else { b }));
+        records.push(0);
+    }
+    if fields.next().is_some() {
+        return Err(invalid("unexpected completion row"));
+    }
+    Ok(records)
+}
+
 pub fn run(args: &[OsString]) -> io::Result<()> {
     let [operation, mode] = args else {
         return Err(invalid("expected operation and encoding"));
@@ -92,6 +128,8 @@ pub fn run(args: &[OsString]) -> io::Result<()> {
     let mut out = BufWriter::new(io::stdout().lock());
     match operation.to_str() {
         Some("pack") => pack(&input, utf8, &mut out),
+        Some("pack-rows") => pack(&expand_rows(&input, 3, 2)?, utf8, &mut out),
+        Some("prefix-rows") => common_prefix(&expand_rows(&input, 0, 1)?, utf8, &mut out),
         Some("prefix") => common_prefix(&input, utf8, &mut out),
         _ => Err(invalid("unknown completion operation")),
     }
@@ -100,6 +138,18 @@ pub fn run(args: &[OsString]) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn joined_rows_keep_empty_and_multiline_records() {
+        let rows = b"3\0file\0tag\x1c\0\0a\nb\x1c\x1cz\0x\x1cy\x1c\0";
+        assert_eq!(
+            expand_rows(rows, 3, 2).unwrap(),
+            b"file\0tag\x1c\0\0a\nb\0\0z\0x\0y\0\0"
+        );
+        for bad in [&b"2\0a\x1cb\x1cc\0"[..], b"2\0a\0", b"1\0z", b"1\0a\0b\0"] {
+            assert!(expand_rows(bad, 0, 1).is_err());
+        }
+    }
 
     #[test]
     fn pack_keeps_real_character_lengths_and_empty_records() {

@@ -3,7 +3,7 @@
 ble-import lib/core-complete
 ble-import lib/core-test
 
-ble/test/start-section 'ble/complete' 18
+ble/test/start-section 'ble/complete' 21
 
 (
   ## @fn _collect
@@ -79,7 +79,7 @@ ble/test/start-section 'ble/complete' 18
   # common prefix. Include an embedded newline and multibyte characters.
   function render-batch {
     local bleopt_native_backend=$1 comp_type=sync comps_flags=v
-    local flag_source_filter=1 flag_force_fignore= COMPS= COMPV= COMP_PREFIX=dir/
+    local flag_source_filter=1 flag_force_fignore= COMPS=${2-} COMPV=${3-} COMP_PREFIX=dir/
     local cand_count=0 cand_iloop=0
     local -a cand_cand cand_word cand_pack
     cand_cand=() cand_word=() cand_pack=()
@@ -94,6 +94,17 @@ ble/test/start-section 'ble/complete' 18
     cands[i]=$'dir/路 a\n'"$i"
   done
   ble/test 'expected=$(render-batch bash) && actual=$(render-batch auto) && [[ $expected == "$actual" ]]'
+
+  for ((i=0;i<510;i++)); do cands[i]=dir/plain-$i; done
+  ble/test 'expected=$(render-batch bash) && actual=$(render-batch auto) && [[ $expected == "$actual" ]]'
+  # A literal FS inside a filename must retry NUL-delimited packing.
+  cands[17]=$'dir/field\034separator'
+  ble/test 'expected=$(render-batch bash) && actual=$(render-batch auto) && [[ $expected == "$actual" ]]'
+  # Quote text in the prefix is preserved even when every suffix is plain.
+  cands[17]=dir/original
+  quoted_prefix="'dir'/"
+  ble/test 'expected=$(render-batch bash "$quoted_prefix" dir/) && actual=$(render-batch auto "$quoted_prefix" dir/) && [[ $expected == "$actual" ]]'
+
 )
 
 ble/test/end-section

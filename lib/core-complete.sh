@@ -1696,11 +1696,30 @@ function ble/complete/action/quote-insert.batch/proc {
   ble/util/assign/rmtmp
   return "$ext"
 }
+## Unquoted plain filenames already have their exact insertion text when the
+## user's typed and expanded prefixes agree, including the saved components.
+function ble/complete/action/quote-insert.batch/.literal-files {
+  local LC_ALL=C IFS=/ i
+  ! shopt -q nocasematch && [[ $quote_action == file && $comps_flags == v && $COMPS == "$COMPV" &&
+      ! $quote_trav_prefix && ! $quote_cont_cutbackslash && $_ble_syntax_bash_histc12 == '!^' ]] || return 1
+  for i in "${!quote_fixed_comps[@]}"; do
+    [[ ${quote_fixed_comps[i]} == "${quote_fixed_compv[i]}" ]] || return 1
+  done
+  [[ ${cands[*]} != *[!a-zA-Z0-9_./-]* ]]
+}
+
 ## @fn ble/complete/action/quote-insert.batch
 ##   @arr[in] cands
 ##   @arr[out] inserts
 function ble/complete/action/quote-insert.batch {
   local opts=$1
+
+  if ((_ble_bash>=40400)) && [[ $bleopt_native_backend == auto && -x $_ble_base/bin/ble-native ]] &&
+      ble/complete/action/quote-insert.batch/.literal-files; then
+    ble/complete/check-cancel && return 148
+    inserts=("${cands[@]}")
+    return 0
+  fi
 
   local quote_batch_nulsep=
   local quote_batch_awk=ble/bin/awk
@@ -2336,6 +2355,12 @@ function ble/complete/cand/yield {
 ## NUL-delimited fields. The return value distinguishes failure from cancel.
 function ble/complete/.native-batch {
   local dest=$1 op=$2 size=$3 input=$4
+  if [[ ${5-} ]]; then
+    # The NUL form also works with earlier helpers and names containing FS.
+    local _ble_local_fs=$'\034'
+    ble/complete/.native-batch "$dest" "$op-rows" "$size" "IFS=\$_ble_local_fs; $5"; local status=$?
+    ((status==0||status==148)) && return "$status"
+  fi
   local encoding=ascii wchar=$'\360\237\230\200'
   if ble/util/is-unicode-output && ((${#wchar}==1)); then
     encoding=utf8
@@ -2366,7 +2391,8 @@ function ble/complete/cand/yield.batch {
          { [[ ! $COMP_PREFIX ]] || ! shopt -q nocasematch; } &&
          ! ble/array#is-sparse cands && ! ble/array#is-sparse inserts; then
       local -a packs=()
-      ble/complete/.native-batch packs pack "$n" 'printf "%s\0" "$ACTION" "$DATA" "$COMP_PREFIX" "${cands[@]}" "${inserts[@]}"'
+      ble/complete/.native-batch packs pack "$n" 'printf "%s\0" "$ACTION" "$DATA" "$COMP_PREFIX" "${cands[@]}" "${inserts[@]}"' \
+        'builtin printf "%s\0" "$n" "$ACTION" "$DATA" "$COMP_PREFIX" "${cands[*]}" "${inserts[*]}"'
       local status=$?
       ((status==148)) && return 148
       if ((status==0&&${#packs[@]}==n)); then
@@ -7428,7 +7454,8 @@ function ble/complete/candidates/determine-common-prefix {
   if ((_ble_bash>=40400&&cand_count>=500)) &&
        [[ $bleopt_native_backend == auto && -x $_ble_base/bin/ble-native && :$comp_type: != *:i:* && ${cand_word[0]+set} ]] &&
        ! shopt -q nocasematch; then
-    ble/complete/.native-batch native_prefix prefix "$cand_count" 'printf "%s\0" "${cand_word[@]}"'
+    ble/complete/.native-batch native_prefix prefix "$cand_count" 'printf "%s\0" "${cand_word[@]}"' \
+      'builtin printf "%s\0" "${#cand_word[@]}" "${cand_word[*]}"'
     local status=$?
     ((status==148)) && return 148
     ((status==0)) || native_prefix=()

@@ -261,6 +261,10 @@ function ble/color/g2sgr {
   ret=${_ble_color_g2sgr[$1]}
   [[ $ret ]] || ble/color/g2sgr/.impl "$1"
 }
+if ((_ble_bash>=40400)); then
+  ble/util/assign _ble_color_stock_g2sgr 'builtin declare -pf -- ble/color/g2sgr'
+fi
+
 function ble/color/g2sgr-ansi/.impl {
   local g=$(($1))
 
@@ -1681,6 +1685,12 @@ function ble/highlight/layer/update/shift {
   fi
   if ((DMIN>=0)); then
     ble/array#reserve-prototype "$((DMAX-DMIN))"
+    if ((DMIN>=4096)) && [[ $_ble_local_srcarr == "$_ble_local_dstarr" &&
+          $bleopt_native_backend == auto && ${_ble_syntax_scope_status-} == ready && $- != *[Tx]* ]] &&
+        ! shopt -q extdebug && builtin ble/builtin/visible-global --splice-cells \
+          "$DMIN" "$DMAX0" "$DMAX" "$_ble_local_dstarr" 2>/dev/null; then
+      return 0
+    fi
     builtin eval "
     $_ble_local_dstarr=(
       \"\${$_ble_local_srcarr[@]::DMIN}\"

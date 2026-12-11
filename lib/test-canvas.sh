@@ -643,7 +643,7 @@ ble/test/end-section
 
 #------------------------------------------------------------------------------
 
-ble/test/start-section 'ble/canvas/textmap' 32
+ble/test/start-section 'ble/canvas/textmap' 34
 
 function ble/test:canvas/textmap {
   local text=$1
@@ -803,6 +803,30 @@ function ble/test:canvas/textmap {
     after-replacement bash "$old"; expected=$result
     after-replacement auto "$old"
     ble/test '[[ $result == "$expected" ]] && { ((_ble_bash<40400)) || [[ ! -x $_ble_base/bin/ble-native || $attempted ]]; }'
+  done
+)
+
+(
+  function splice-near-end {
+    local bleopt_native_backend=auto x=0 y=0
+    local old=$prefix$'\ntail' insert=$'a\tb\n'
+    ble/test:canvas/textmap "$old"
+    # A stale trailing cell rejects one table. The other table can still
+    # shift independently, and both must preserve the original suffix.
+    builtin printf -v "$2" '%s' stale
+    _ble_textmap_dbeg=${#prefix} _ble_textmap_dend0=${#prefix}
+    _ble_textmap_dend=$(("${#prefix}"+"${#insert}"))
+    bleopt_native_backend=$1 x=0 y=0
+    ble/textmap#update "$prefix$insert${old:${#prefix}}"
+    result=$(declare -p _ble_textmap_pos _ble_textmap_glyph _ble_textmap_ichg x y)
+  }
+  ble-import lib/core-syntax && { [[ ${_ble_syntax_scope_status-} == ready ]] || ble/syntax/.enable-native-scope; } || :
+  ble/string#repeat abcdefgh 520
+  prefix=$ret
+  for stale in '_ble_textmap_pos[${#old}+3]' '_ble_textmap_glyph[${#old}+3]'; do
+    splice-near-end bash "$stale"; expected=$result
+    splice-near-end auto "$stale"
+    ble/test '[[ $result == "$expected" ]]'
   done
 )
 

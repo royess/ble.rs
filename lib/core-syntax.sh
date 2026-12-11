@@ -6268,10 +6268,17 @@ function ble/syntax/parse {
   if ! ((_ble_bash>=40000&&iN-i1>=1024&&${#_ble_syntax_stat[@]}<=iN)) ||
       ! ble/array#fill-empty-batch "$i1" "$((iN-i1))" _ble_syntax_stat _ble_syntax_tree _ble_syntax_nest _ble_syntax_attr; then
     ble/array#reserve-prototype "$iN"
-    _ble_syntax_stat=("${_ble_syntax_stat[@]::i1}" "${_ble_array_prototype[@]:i1:iN-i1}") # 再開用データ
-    _ble_syntax_tree=("${_ble_syntax_tree[@]::i1}" "${_ble_array_prototype[@]:i1:iN-i1}") # 単語
-    _ble_syntax_nest=("${_ble_syntax_nest[@]::i1}" "${_ble_array_prototype[@]:i1:iN-i1}") # 入れ子の親
-    _ble_syntax_attr=("${_ble_syntax_attr[@]::i1}" "${_ble_array_prototype[@]:i1:iN-i1}") # 文脈・色とか
+    if ! { ((i1>=4096 && iN-i1<1024)) &&
+        [[ $bleopt_native_backend == auto && ${_ble_syntax_scope_status-} == ready && $- != *[Tx]* ]] && ! shopt -q extdebug &&
+        builtin ble/builtin/visible-global --splice-cells "$i1" suffix "$iN" _ble_syntax_stat 2>/dev/null &&
+        builtin ble/builtin/visible-global --splice-cells "$i1" suffix "$iN" _ble_syntax_tree 2>/dev/null &&
+        builtin ble/builtin/visible-global --splice-cells "$i1" suffix "$iN" _ble_syntax_nest 2>/dev/null &&
+        builtin ble/builtin/visible-global --splice-cells "$i1" suffix "$iN" _ble_syntax_attr 2>/dev/null; }; then
+      _ble_syntax_stat=("${_ble_syntax_stat[@]::i1}" "${_ble_array_prototype[@]:i1:iN-i1}") # 再開用データ
+      _ble_syntax_tree=("${_ble_syntax_tree[@]::i1}" "${_ble_array_prototype[@]:i1:iN-i1}") # 単語
+      _ble_syntax_nest=("${_ble_syntax_nest[@]::i1}" "${_ble_array_prototype[@]:i1:iN-i1}") # 入れ子の親
+      _ble_syntax_attr=("${_ble_syntax_attr[@]::i1}" "${_ble_array_prototype[@]:i1:iN-i1}") # 文脈・色とか
+    fi
   fi
 
   ble/syntax:"$_ble_syntax_lang"/initialize-vars
@@ -9547,6 +9554,37 @@ function ble/highlight/layer:syntax/.paint-glyphs {
   return 0
 }
 
+# A short edit can invalidate the color of an entire multiline argument.
+# Only skip the individual lookups when they read ordinary arrays and the
+# terminal already has an escape sequence for every requested color.
+function ble/highlight/layer:syntax/.stock-compose {
+  local defs
+  [[ $bleopt_highlight_syntax && ${gprev:-0} != *[!0-9]* && ${gprev:-0} != 0?* && ${#gprev} -le 18 &&
+     ! ${i@a}${g@a}${gprev@a}${ch@a}${ret@a} ]] || return 1
+  builtin test "${_ble_highlight_layer_syntax1_table@a}${_ble_highlight_layer_syntax2_table@a}${_ble_highlight_layer_syntax3_table@a}${_ble_highlight_layer_syntax_buff@a}${_ble_highlight_layer_plain_buff@a}${_ble_color_g2sgr@a}" = aaaaaa &&
+    ((${#_ble_highlight_layer_syntax1_table[@]}==iN&&${#_ble_highlight_layer_syntax2_table[@]}==iN&&
+      ${#_ble_highlight_layer_syntax3_table[@]}==iN&&${#_ble_highlight_layer_plain_buff[@]}==iN&&
+      ${#_ble_highlight_layer_syntax_buff[@]}==iN+1)) || return 1
+  local -a excess=("${_ble_highlight_layer_syntax1_table[@]:iN:1}" "${_ble_highlight_layer_syntax2_table[@]:iN:1}"
+    "${_ble_highlight_layer_syntax3_table[@]:iN:1}" "${_ble_highlight_layer_plain_buff[@]:iN:1}"
+    "${_ble_highlight_layer_syntax_buff[@]:iN+1:1}")
+  ((${#excess[@]}==0)) && [[ ${_ble_highlight_layer_syntax3_table[umin]:-${_ble_highlight_layer_syntax2_table[umin]:-${_ble_highlight_layer_syntax1_table[umin]}}} ]] &&
+    ble/util/assign defs 'builtin declare -pf -- ble/color/g2sgr ble/highlight/layer:syntax/getg' &&
+    builtin test "$defs" = "$_ble_color_stock_g2sgr"$'\n'"$_ble_highlight_stock_getg"
+}
+function ble/highlight/layer:syntax/.cached-styles {
+  local count=${#changes[@]} line offset style prev=-1
+  ((count>0)) && [[ ${changes[count-1]} == "end $len" ]] || return 1
+  builtin unset -v 'changes[count-1]'
+  for line in "${changes[@]}"; do
+    offset=${line%% *} style=${line#* }
+    [[ $line == "$offset $style" && $offset && $style && ${#offset} -le 9 && ${#style} -le 18 &&
+       $offset != *[!0-9]* && $style != *[!0-9]* && $offset != 0?* && $style != 0?* ]] &&
+      ((prev<offset&&offset<len)) && [[ ${_ble_color_g2sgr[style]} ]] || return 1
+    prev=$offset
+  done
+}
+
 ## Compose the plain glyphs with the transitions produced by the three syntax
 ## tables. Bash supplies the terminal-specific SGR only at a style change.
 function ble/highlight/layer:syntax/.native-compose {
@@ -9555,7 +9593,11 @@ function ble/highlight/layer:syntax/.native-compose {
   ((umin>=0&&len>=1024&&end<=iN&&${#_ble_highlight_layer_plain_buff[@]}==iN)) || return 1
   local IFS=' ' line idx g=0 ret
   local -a changes
-  ((umin>0)) && ble/highlight/layer:syntax/getg "$((umin-1))"
+  if [[ ${1-} == cached ]]; then
+    g=${gprev:-0}
+  elif ((umin>0)); then
+    ble/highlight/layer:syntax/getg "$((umin-1))"
+  fi
   if [[ $ble_highlight_native_full ]] && ((umin==0&&end==iN)); then
     local -a mode=(packed)
     local query='builtin printf "%s\n" "${_ble_highlight_layer_syntax1_table[*]}" \
@@ -9572,9 +9614,12 @@ function ble/highlight/layer:syntax/.native-compose {
     done
     _ble_highlight_layer_syntax_buff=("${_ble_highlight_layer_plain_buff[@]}")
   else
+    local -a check=()
+    [[ ${1-} == cached ]] && check=(checked)
     ble/util/assign-array changes 'builtin printf "%s\n" "${_ble_highlight_layer_syntax1_table[*]:umin:len}" \
       "${_ble_highlight_layer_syntax2_table[*]:umin:len}" "${_ble_highlight_layer_syntax3_table[*]:umin:len}" |
-      "$_ble_base/bin/ble-native" highlight transitions "$len" "${g:-0}" 2>/dev/null' || return 1
+      "$_ble_base/bin/ble-native" highlight transitions "$len" "${g:-0}" "${check[@]}" 2>/dev/null' || return 1
+    ((${#check[@]}==0)) || ble/highlight/layer:syntax/.cached-styles || return 1
     _ble_highlight_layer_syntax_buff=("${_ble_highlight_layer_syntax_buff[@]::umin}" \
       "${_ble_highlight_layer_plain_buff[@]:umin:len}" "${_ble_highlight_layer_syntax_buff[@]:end}")
   fi
@@ -9660,6 +9705,15 @@ function ble/highlight/layer:syntax/update {
 
   if [[ $ble_highlight_native_batch ]] && ble/highlight/layer:syntax/.native-compose; then
     :
+  elif ((umin>=0&&umax<=iN&&umax-umin>=16384&&_ble_bash>=40400)) &&
+      [[ ! $ble_highlight_native_batch && $bleopt_native_backend == auto && ${_ble_syntax_scope_status-} == ready &&
+        $player == plain && $_ble_syntax_lang == bash && ! $bleopt_syntax_debug && $- != *[uTx]* ]] &&
+      ! shopt -q extdebug && ! shopt -q localvar_inherit 2>/dev/null &&
+      builtin ble/builtin/visible-global --passive-reads _ble_highlight_layer_syntax1_table _ble_highlight_layer_syntax2_table \
+        _ble_highlight_layer_syntax3_table _ble_highlight_layer_syntax_buff _ble_highlight_layer_plain_buff \
+        _ble_color_g2sgr _ble_color_stock_g2sgr _ble_highlight_stock_getg bleopt_highlight_syntax g i gprev ch ret 2>/dev/null &&
+      ble/highlight/layer:syntax/.stock-compose && ble/highlight/layer:syntax/.native-compose cached; then
+    :
   elif ((umin>=0)); then
     local ret
     for ((i=umin;i<=umax;i++)); do
@@ -9724,6 +9778,9 @@ function ble/highlight/layer:syntax/getg {
     g=${_ble_highlight_layer_syntax1_table[i]}
   fi
 }
+if ((_ble_bash>=40400)); then
+  ble/util/assign _ble_highlight_stock_getg 'builtin declare -pf -- ble/highlight/layer:syntax/getg'
+fi
 
 function ble/highlight/layer:syntax/textarea_render_defer.hook {
   ble/syntax/wrange#update _ble_syntax_word_ "$_ble_syntax_word_defer_umin" "$_ble_syntax_word_defer_umax"

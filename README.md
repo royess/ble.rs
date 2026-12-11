@@ -8,7 +8,7 @@
 
 - On supported Linux terminals, Rust reads a bracketed paste in batches and normalizes line endings. The active Vi or Emacs keymap handles insertion, undo and repeat.
 - Rust parses ordinary shell words, separators and literal heredoc bodies into the editor's incremental syntax tables. It also handles common arithmetic, parameter expansions, brace lists and ANSI-C quoting. With the matching Bash adapter, it can parse longer sections of mixed shell source, including arithmetic `for` headers and bracket patterns such as `${name%%[a-z]*}`. Bash checks the live grammar and aliases and resumes parsing at unsupported tokens.
-- For highlighting, Rust groups words from the syntax tree and combines colors with the displayed text. Bash resolves shell variables, checks filenames and runs custom highlighters.
+- For highlighting, Rust groups words from the syntax tree and combines colors with the displayed text. A short edit inside a long quoted argument can also use Rust to recompute color transitions across the argument. Bash resolves shell variables, checks filenames and runs custom highlighters.
 - Rust lays out long spans of text using ble.sh's character widths, tab stops, wrapping and emoji settings. It handles supported combining marks and ZWJ emoji sequences. Other grapheme clusters use the Bash layout engine. Complete multiline ASCII pastes of 256–1,023 characters, including tab-indented code, can also use the Rust layout helper with the stock rendering callbacks.
 - When Tab completion produces many candidates, Rust packs their names and quoted insertions and computes their common prefix. Bash still generates the candidates and runs the selected command.
 
@@ -62,6 +62,8 @@ Three cases paste the full `memo/benchmark/test_paste.py` script, including Unic
 For a larger paste, compare `--scenario python-dataclasses-c-double` and `--scenario python-dataclasses-heredoc`. Both use the installed Python standard library's entire `dataclasses` module. The first passes the source to `python3 -c` in a double-quoted argument. The second feeds it to `python3 -` through a quoted heredoc. Use the same Python interpreter for both builds so the source bytes match. The benchmark verifies the buffer and cursor after the next keypress, before executing the command.
 
 `--scenario python-mock-c-double` uses the full `unittest.mock` module in a single double-quoted argument. On CPython 3.14 the program exceeds 100 KB.
+
+Two cases time a second paste after the editor has displayed the full `dataclasses` command. `python-c-after-dataclasses` appends a new 13-line Python command. `python-c-in-dataclasses` inserts that snippet just before the existing argument's closing quote. Both verify the complete buffer and cursor after each paste.
 
 ```bash
 python3 memo/benchmark/interactive.py out --rounds 5 \

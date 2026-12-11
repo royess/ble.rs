@@ -174,6 +174,52 @@ static int list_functions(const char *prefix) {
 }
 
 #if defined(BLE_RUST_TEXT) && defined(HANDLE_MULTIBYTE) && (OPTIMIZE_SEQUENTIAL_ARRAY_ASSIGNMENT || defined(ALT_ARRAY_IMPLEMENTATION))
+/* A small change near the end of a dense editor array need not expand its
+   whole prefix into shell words. Work only on ordinary, directly bound
+   arrays. An older adapter or a sparse array keeps the shell assignment. */
+static int splice_cells(WORD_LIST *args) {
+  long bounds[3], expected = -1;
+  int suffix = 0;
+  for (int i = 0; i < 3; ++i) {
+    if (!args || !args->word) return 1;
+    if (i == 1 && !strcmp(args->word->word, "suffix")) {
+      suffix = 1;
+      bounds[i] = 0;
+    } else if (!decimal_offset(args->word->word, &bounds[i])) return 1;
+    args = args->next;
+  }
+  if (!args || !args->word || (!suffix && bounds[0] > bounds[1]) || bounds[0] > bounds[2]) return 1;
+  SHELL_VAR *target = var_lookup(args->word->word, shell_variables);
+  args = args->next;
+  if (args && (args->next || !args->word || !decimal_offset(args->word->word, &expected))) return 1;
+  SHELL_VAR *prototype = var_lookup("_ble_array_prototype", shell_variables);
+  if (!target || !prototype || target == prototype ||
+      target->attributes != att_array || prototype->attributes != att_array ||
+      !target->value || !prototype->value || target->dynamic_value || target->assign_func ||
+      prototype->dynamic_value || prototype->assign_func) return 1;
+  ARRAY *dst = array_cell(target), *src = array_cell(prototype);
+  long begin = bounds[0], old_end = bounds[1], new_end = bounds[2];
+  long count = array_num_elements(dst), blanks = new_end - begin;
+  if (array_max_index(dst) != count - 1 || array_max_index(src) != array_num_elements(src) - 1 ||
+      (expected >= 0 && count != expected) || begin > count ||
+      (suffix ? new_end : blanks) > array_num_elements(src) || new_end > INT_MAX) return 1;
+  if (suffix || old_end > count) old_end = count;
+  long tail = count - old_end;
+  if (tail > 64 || new_end > INT_MAX - tail) return 1;
+  /* Shift away from the source cells before writing the new placeholders. */
+  if (new_end > old_end) {
+    for (long i = tail; i-- > 0;)
+      array_insert(dst, new_end + i, array_reference(dst, old_end + i));
+  } else if (new_end < old_end) {
+    for (long i = 0; i < tail; ++i)
+      array_insert(dst, new_end + i, array_reference(dst, old_end + i));
+    for (long i = count; i-- > new_end + tail;)
+      array_dispose_element(array_remove(dst, i));
+  }
+  for (long i = 0; i < blanks; ++i) array_insert(dst, begin + i, array_reference(src, (suffix ? begin : 0) + i));
+  return 0;
+}
+
 /* Bash matches the last table itself to retain BASH_REMATCH. Check the other
    three grammars and every count before writing any ordinary indexed array.
    Sparse frames can then keep the empty cells already present in the parser. */
@@ -260,6 +306,7 @@ static int visible_global(WORD_LIST *args) {
 
 #if defined(BLE_RUST_TEXT) && defined(HANDLE_MULTIBYTE)
 #if OPTIMIZE_SEQUENTIAL_ARRAY_ASSIGNMENT || defined(ALT_ARRAY_IMPLEMENTATION)
+  if (!strcmp(args->word->word, "--splice-cells")) return splice_cells(args->next);
   if (!strcmp(args->word->word, "--import-rows")) return import_rows(args->next);
 #endif
   if (!strcmp(args->word->word, "--word-slice")) return word_slice(args->next);
@@ -280,10 +327,12 @@ static char *doc[] = {"Succeed when NAME is a directly visible, ordinary global 
                       "--passive-reads accepts parameter names with no dynamic or indirect bindings.",
                       "--function-prefix prints matching visible functions as sorted NUL records.",
                       "--word-slice bounds|node copies a UTF-8 word for the active syntax highlighter.",
+                      "--splice-cells BEGIN OLD_END NEW_END ARRAY [LENGTH] shifts a dense editor array near its end.",
+                      "Use suffix for OLD_END to refill from the corresponding prototype positions.",
                       "--import-rows verifies and installs large syntax parser tables.",
                       "--parse-tail OFFSET copies the UTF-8 parser suffix into its local tail when supported.", 0};
 /* The loader requests a symbol tagged with the digest of its own executable. */
 struct builtin BLE_SCOPE_STRUCT = {
   "ble/builtin/visible-global", visible_global, BUILTIN_ENABLED, doc,
-  "ble/builtin/visible-global [--hidden-unset] NAME | --passive-reads [NAME ...] | --function-prefix PREFIX | --parse-tail OFFSET | --word-slice bounds|node | --import-rows [OFFSET COUNT REGEX REGEX REGEX]", 0
+  "ble/builtin/visible-global [--hidden-unset] NAME | --passive-reads [NAME ...] | --function-prefix PREFIX | --parse-tail OFFSET | --word-slice bounds|node | --splice-cells BEGIN OLD_END NEW_END ARRAY [LENGTH] | --import-rows [OFFSET COUNT REGEX REGEX REGEX]", 0
 };

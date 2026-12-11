@@ -3,7 +3,7 @@
 ble-import lib/core-syntax
 ble-import lib/core-test
 
-ble/test/start-section 'ble/syntax' 39
+ble/test/start-section 'ble/syntax' 40
 
 (
   bletest_hidden_name=outer
@@ -155,6 +155,39 @@ ble/test/start-section 'ble/syntax' 39
   ble/test "$func 'a{{b,'       " exit=0 stdout='argument 0'
   ble/test "$func 'a{{{b,'      " exit=0 stdout='argument 0'
   ble/test "$func 'a{b,{c,{d,'  " exit=0 stdout='argument 0'
+)
+
+(
+  # The suffix uses the prototype at the same logical index. A parser hook
+  # can observe those values before the parser replaces them with new rows.
+  ble/function#copy ble/array#reserve-prototype ble/test/reserve
+  function ble/array#reserve-prototype {
+    ble/test/reserve "$@" || return
+    if [[ $capture && ${FUNCNAME[1]} == ble/syntax/parse ]]; then
+      _ble_array_prototype[0]=from-zero
+      _ble_array_prototype[i1]=from-splice
+    fi
+    return 0
+  }
+  ble/function#copy ble/syntax:bash/initialize-vars ble/test/initialize
+  function ble/syntax:bash/initialize-vars {
+    if [[ $capture ]] && ((i1>=4096)); then
+      observed=${_ble_syntax_stat[i1]}:${_ble_syntax_tree[i1]}:${_ble_syntax_nest[i1]}:${_ble_syntax_attr[i1]}
+      _ble_syntax_stat[i1]= _ble_syntax_tree[i1]= _ble_syntax_nest[i1]= _ble_syntax_attr[i1]=
+    fi
+    ble/test/initialize "$@"
+  }
+  bleopt native_backend=auto
+  [[ ${_ble_syntax_scope_status-} == ready ]] || ble/syntax/.enable-native-scope || :
+  ble/string#repeat x 4200
+  before="echo '$ret'"$'\n# seed '
+  at=${#before}
+  ble/syntax/initialize-vars
+  ble/syntax/parse "$before" ''
+  capture=1
+  after=$before$'\necho new'
+  ble/syntax/parse "$after" '' "$at" "${#after}" "$at"
+  ble/test '[[ $observed == from-splice:from-splice:from-splice:from-splice ]]'
 )
 
 ble/test/end-section
@@ -713,7 +746,19 @@ if ((_ble_bash>=40400)); then
   ble/test/end-section
 fi
 
-ble/test/start-section 'ble/syntax/highlight' 32
+ble/test/start-section 'ble/syntax/highlight' 34
+
+(
+  function cached-styles {
+    local len=8
+    local -a changes=("$@") _ble_color_g2sgr=([0]=reset [4]=style)
+    ble/highlight/layer:syntax/.cached-styles
+  }
+  ble/test 'cached-styles "0 4" "7 0" "end 8" && cached-styles "end 8"'
+  ble/test '! cached-styles "0 4" && ! cached-styles "8 4" "end 8" &&
+    ! cached-styles "1 4" "1 0" "end 8" && ! cached-styles "1 7" "end 8" &&
+    ! cached-styles "1+1 4" "end 8" && ! cached-styles "01 4" "end 8"'
+)
 
 (
   function snapshot {

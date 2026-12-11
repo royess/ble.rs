@@ -864,6 +864,11 @@ pub fn run(args: &[OsString]) -> io::Result<()> {
         ["transitions", size, previous] => {
             transitions(&input, number(size)?, previous, false, &mut output)?
         }
+        ["transitions", size, previous, "checked"] => {
+            let size = number(size)?;
+            transitions(&input, size, previous, false, &mut output)?;
+            writeln!(output, "end {size}")?;
+        }
         ["transitions", size, previous, "packed"] => {
             transitions(&input, number(size)?, previous, true, &mut output)?
         }

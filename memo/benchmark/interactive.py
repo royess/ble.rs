@@ -68,6 +68,8 @@ def bash_double_quote(source):
 
 PYTHON_SHORT_PASTE = multiline(b"python3 -c '" + PYTHON_SHORT + b"'", comment_marker=True)
 PYTHON_SHORT_TABS = re.sub(rb"(?m)^(?:    )+", lambda m: b"\t" * (len(m[0]) // 4), PYTHON_SHORT)
+PYTHON_PREFILLS = {}
+PREFILL_MARKER = b"PYTHONPREFILLREADY"
 
 SCENARIOS = {
     "paste": (b"\x1b[200~" + b"echo word value\n" * 512 + b"TAILENDPASTE \x1b[201~", b"TAILENDPASTE"),
@@ -192,6 +194,11 @@ function {fn} {{
     return init
 
 
+def write_all(fd, data):
+    while data:
+        data = data[os.write(fd, data):]
+
+
 def measure(work, home, build, scenario, backend=None, *, phases=None):
     init = f"PS1='START>'\nsource {shlex.quote(str(build))} --norc || exit 1\n"
     if backend is not None:
@@ -241,6 +248,15 @@ ble-bind -m emacs -f 'C-x C-g' benchmark-ready || exit 1
             wait_for(fd, b"BENCH-PASTE-READY")
             assert (home / "received").read_bytes() == prefix + suffix
             assert int((home / "cursor").read_text()) == len(prefix)
+        if scenario in PYTHON_PREFILLS:
+            prefix, suffix = PYTHON_PREFILLS[scenario]
+            write_all(fd, PASTE_START + prefix + suffix + PASTE_END)
+            wait_for(fd, PREFILL_MARKER)
+            # For an insertion inside the argument, step back over its closing quote.
+            os.write(fd, b"\x02" * len(suffix) + b"\x18\x07")
+            wait_for(fd, b"BENCH-PASTE-READY")
+            assert (home / "received").read_bytes() == prefix + suffix
+            assert int((home / "cursor").read_text()) == len(prefix.decode())
         following = b"z" if scenario == "queued" else b""
         chunks = [payload + following]
         if scenario == "paced":
@@ -249,11 +265,10 @@ ble-bind -m emacs -f 'C-x C-g' benchmark-ready || exit 1
         if phases is not None:
             wall_start = time.time()
         start = time.monotonic()
-        for index, remaining in enumerate(chunks):
+        for index, chunk in enumerate(chunks):
             if index:
                 time.sleep(0.060)
-            while remaining:
-                remaining = remaining[os.write(fd, remaining):]
+            write_all(fd, chunk)
         if phases is not None:
             sent = time.monotonic()
         wait_for(fd, marker, timeout=240 if scenario == "source-stress" else 60)
@@ -290,6 +305,8 @@ def main():
     library_cases = {
         "python-dataclasses-c-double": "dataclasses",
         "python-dataclasses-heredoc": "dataclasses",
+        "python-c-after-dataclasses": "dataclasses",
+        "python-c-in-dataclasses": "dataclasses",
         "python-mock-c-double": "unittest.mock",
     }
     parser.add_argument("--scenario", choices=(*SCENARIOS, *library_cases), action="append")
@@ -311,6 +328,18 @@ def main():
             source = inspect.getsource(importlib.import_module(module)).encode("utf-8")
         except (ImportError, OSError, TypeError) as error:
             parser.error(f"{name} requires the installed {module} source ({error})")
+        if name == "python-c-after-dataclasses":
+            prefix = b"python3 -c " + bash_double_quote(source) + b"\n# " + PREFILL_MARKER + b" "
+            PYTHON_PREFILLS[name] = (prefix, b"")
+            SCENARIOS[name] = multiline(b"\npython3 -c '" + PYTHON_SHORT + b"'", comment_marker=True)
+            continue
+        if name == "python-c-in-dataclasses":
+            command = b"python3 -c " + bash_double_quote(source + b"\n# " + PREFILL_MARKER + b" ")
+            PYTHON_PREFILLS[name] = (command[:-1], command[-1:])
+            marker = b"TAILENDPASTE"
+            body = bash_double_quote(b"\n" + PYTHON_SHORT + b"\n# " + marker + b" ")[1:-1]
+            SCENARIOS[name] = (PASTE_START + body + PASTE_END, marker)
+            continue
         if name.endswith("-heredoc"):
             delimiter = b"BLE_BENCH_PYTHON"
             while delimiter in source.splitlines():

@@ -746,7 +746,7 @@ if ((_ble_bash>=40400)); then
   ble/test/end-section
 fi
 
-ble/test/start-section 'ble/syntax/highlight' 34
+ble/test/start-section 'ble/syntax/highlight' 37
 
 (
   function cached-styles {
@@ -758,6 +758,26 @@ ble/test/start-section 'ble/syntax/highlight' 34
   ble/test '! cached-styles "0 4" && ! cached-styles "8 4" "end 8" &&
     ! cached-styles "1 4" "1 0" "end 8" && ! cached-styles "1 7" "end 8" &&
     ! cached-styles "1+1 4" "end 8" && ! cached-styles "01 4" "end 8"'
+  shopt -s nocasematch
+  ble/test '! cached-styles "0 4" "END 8"'
+)
+
+(
+  shopt -s nocasematch
+  bleopt native_backend=auto
+  [[ ${_ble_syntax_scope_status-} == ready ]] || ble/syntax/.enable-native-scope || :
+  # Distinct Bash array names can differ only in case.
+  BLE_TEST_COLORS=(tail)
+  ble_test_colors=()
+  ble_highlight_native_full=1 DMIN=0 DMAX=1024 DMAX0=0
+  ble/highlight/layer/update/shift ble_test_colors BLE_TEST_COLORS
+  ble/test '((${#ble_test_colors[@]}==1025)) && [[ ${ble_test_colors[1024]} == tail ]]'
+  ble/array#reserve-prototype 4097
+  BLE_TEST_COLORS=("${_ble_array_prototype[@]::4097}") BLE_TEST_COLORS[0]=source
+  ble_test_colors=("${_ble_array_prototype[@]::4097}") ble_test_colors[0]=target
+  ble_highlight_native_full= DMIN=4096 DMAX=4097 DMAX0=4096
+  ble/highlight/layer/update/shift ble_test_colors BLE_TEST_COLORS
+  ble/test '((${#ble_test_colors[@]}==4098)) && [[ ${ble_test_colors[0]} == source ]]'
 )
 
 (

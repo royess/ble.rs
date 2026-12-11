@@ -9574,7 +9574,7 @@ function ble/highlight/layer:syntax/.stock-compose {
 }
 function ble/highlight/layer:syntax/.cached-styles {
   local count=${#changes[@]} line offset style prev=-1
-  ((count>0)) && [[ ${changes[count-1]} == "end $len" ]] || return 1
+  ((count>0)) && builtin test "${changes[count-1]}" = "end $len" || return 1
   builtin unset -v 'changes[count-1]'
   for line in "${changes[@]}"; do
     offset=${line%% *} style=${line#* }

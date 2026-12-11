@@ -5657,6 +5657,21 @@ function ble/syntax/parse/.quote-series-ended {
   _ble_local_quote_series=
 }
 
+# Nominate a multiline argument before asking Rust to parse the entire word.
+function ble/syntax/parse/.long-quoted-argument {
+  case ${text:i:1} in
+  ("'")
+    # shlex.quote closes the single quote to insert a double-quoted
+    # apostrophe, then reopens it. The first such join can occur early.
+    local _ble_local_quote_prefix=${text:i+1:260}
+    [[ ${_ble_local_quote_prefix::256} != *\'* || ${_ble_local_quote_prefix#*\'} == \"\'\"\'* ]] ;;
+  ('"')
+    [[ $inest == -1 && $tprev == -1 && $((iN-i)) -le 65536 &&
+       ( $((iN-i)) -le 8192 || $text == *\"[\"\'\$]* ) ]] ;;
+  (*) return 1 ;;
+  esac
+}
+
 # Restore one complete, top-level literal argument with nested double quotes.
 function ble/syntax/parse/.native-quoted-frame {
   # Bash uses locale-dependent ranges for hex digits in ANSI-C escapes.
@@ -6284,10 +6299,8 @@ function ble/syntax/parse {
         fi
         ((inest<0?(simple_retry=i+1024):(nested_retry=i+1024)))
       elif ((ctx==CTX_ARGX)) && [[ ! $_ble_local_lex_active && ! $nparam &&
-             ${text:i:128} == *$'\n'* && ( ${text:i:1} == \' && ${text:i+1:256} != *\'* ||
-             ${text:i:1} == \" && $inest == -1 && $tprev == -1 && $((iN-i)) -le 65536 &&
-               ( $((iN-i)) -le 8192 || $text == *\"[\"\'\$]* ) ) &&
-             $_ble_local_quoted_arg_tried != *"${text:i:1}"* ]]; then
+             ${text:i:128} == *$'\n'* && $_ble_local_quoted_arg_tried != *"${text:i:1}"* ]] &&
+             ble/syntax/parse/.long-quoted-argument; then
         # A long argument may follow an assignment that ended the simple batch.
         # Adjacent quoted pieces still form one word, with a restart at each quote.
         # Above 8 Ki characters, a single double-quoted span already batches

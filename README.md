@@ -55,12 +55,12 @@ Three larger cases paste the same 391-line Python program in one shell command. 
 
 Three cases paste the full `memo/benchmark/test_paste.py` script, including Unicode text and embedded shell snippets. `python-source` uses a quoted heredoc. `python-source-c` uses `shlex.quote` to pass the script as one `python3 -c` argument. `python-source-c-double` passes the same bytes in a double-quoted argument with shell metacharacters escaped and exclamation marks quoted separately for interactive Bash. All three use the same terminal and buffer checks as the generated cases.
 
-`python-driver-c-double` pastes the benchmark driver itself with the same double-quote escaping. The argument exceeds 15 KB and contains several joins between quoted strings. A leading Python assignment supplies the script path normally provided by `__file__`.
+`python-driver-c` and `python-driver-c-double` paste the benchmark driver itself as a single argument exceeding 15 KB. A leading Python assignment supplies the script path normally provided by `__file__`. Its apostrophes exercise an early join in the `shlex.quote` version.
 
 ```bash
 python3 memo/benchmark/interactive.py out --rounds 5 \
   --scenario python-c-short --scenario python-c-short-first --scenario python-c --scenario python-c-double --scenario python-heredoc \
-  --scenario python-source --scenario python-source-c --scenario python-source-c-double --scenario python-driver-c-double
+  --scenario python-source --scenario python-source-c --scenario python-source-c-double --scenario python-driver-c --scenario python-driver-c-double
 ```
 
 The tab-separated output reports the baseline, control and modified times in seconds for the paired comparison used by [fast-anything](https://github.com/EL4CTEO/fast-anything).

@@ -24,7 +24,7 @@ PASTE_END = b"\x1b[201~"
 REPO_ROOT = Path(__file__).resolve().parents[2]
 PYTHON_SOURCE = (REPO_ROOT / "memo/benchmark/test_paste.py").read_bytes()
 # Python -c supplies no __file__. Let the pasted driver locate its fixtures.
-PYTHON_DRIVER = b'__file__ = "memo/benchmark/interactive.py"\n' + Path(__file__).read_bytes()
+PYTHON_DRIVER = b"__file__ = 'memo/benchmark/interactive.py'\n" + Path(__file__).read_bytes()
 
 # A complete clipboard-sized command with one literal Python argument.
 PYTHON_SHORT = b"""from collections import Counter
@@ -89,6 +89,9 @@ SCENARIOS = {
         + b" out", comment_marker=True),
     "python-source-c-double": multiline(
         b"PYTHONPATH=memo/benchmark python3 -c " + bash_double_quote(PYTHON_SOURCE) + b" out", comment_marker=True),
+    "python-driver-c": multiline(
+        b"python3 -c " + shlex.quote(PYTHON_DRIVER.decode("utf-8")).encode("utf-8") + b" --help", comment_marker=True,
+        marker=f"DRIVER-PASTE-{len(PYTHON_DRIVER)}".encode()),
     "python-driver-c-double": multiline(
         b"python3 -c " + bash_double_quote(PYTHON_DRIVER) + b" --help", comment_marker=True,
         marker=f"DRIVER-PASTE-{len(PYTHON_DRIVER)}".encode()),

@@ -256,7 +256,7 @@ fi
 # Escapes in a double quote create restart points even when the entire
 # embedded program is one shell word. Insert a quote inside the parsed span.
 if ((_ble_bash>=40400)); then
-  ble/test/start-section 'ble/syntax/quoted-escapes' 10
+  ble/test/start-section 'ble/syntax/quoted-escapes' 11
   (
     function quoted-tables {
       local bleopt_native_backend=$1
@@ -297,6 +297,17 @@ if ((_ble_bash>=40400)); then
     before=$prefix'"$HOME" out'
     after=${before::at}"'"${before:at}
     ble/test 'expected=$(quoted-tables bash) && actual=$(quoted-tables auto) && [[ $actual == "$expected" ]]'
+    (
+      # The apostrophe in an early Python string ends and reopens the
+      # shell quote. Edit the join after parsing the whole word in Rust.
+      ble/string#repeat $'print(label) # 界\n' 100
+      join="'\"'\"'"
+      prefix="python3 -c 'label = "
+      before=$prefix$join"row"$join$'\n'$ret"'"
+      at=${#prefix}
+      after=${before::at}\\${before:at}
+      ble/test 'expected=$(quoted-tables bash) && actual=$(quoted-tables auto) && [[ $actual == "$expected" ]]'
+    )
     (
       # A long embedded program can contain several adjacent quoted pieces.
       # Change the boundary before the final piece and compare every restart.

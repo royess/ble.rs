@@ -55,6 +55,13 @@ python3 memo/benchmark/interactive.py out --rounds 5 \
 
 The tab-separated output reports the baseline, control and modified times in seconds for the paired comparison used by [fast-anything](https://github.com/EL4CTEO/fast-anything).
 
+To see where a paste spends its time on Bash 5 or later, profile one build in its default configuration. This times calls to the parser, syntax highlighting layer and text layout during the same paste-to-ready interval. The elapsed time also includes terminal I/O and other editor work. Use the regular benchmark for speedup comparisons, since the probes add overhead.
+
+```bash
+python3 memo/benchmark/interactive.py out --profile-paste --rounds 3 \
+  --scenario source --scenario python-c --scenario python-c-double --scenario python-heredoc
+```
+
 For configuration and inherited behavior, see the [upstream README](https://github.com/akinomyoga/ble.sh#readme) and [manual](https://github.com/akinomyoga/ble.sh/wiki/Manual-%C2%A71-Introduction).
 
 ## Credits and license

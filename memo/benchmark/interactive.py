@@ -12,6 +12,7 @@ import select
 import shlex
 import signal
 import struct
+import subprocess
 import tempfile
 import termios
 import time
@@ -105,10 +106,34 @@ def bash_session(work, home, init):
         os.waitpid(pid, 0)
 
 
-def measure(work, home, build, scenario, backend=None):
+PASTE_PHASES = {
+    "parser": "ble/syntax/parse",
+    "highlight": "ble/highlight/layer:syntax/update",
+    "layout": "ble/textmap#update",
+}
+
+
+def phase_probes():
+    init = 'ble-import lib/core-syntax || exit 1\nexec {benchmark_fd}> "$HOME/phases"\n'
+    for label, fn in PASTE_PHASES.items():
+        init += f"""ble/function#copy {fn} benchmark/{label} || exit 1
+function {fn} {{
+  local benchmark_started=$EPOCHREALTIME
+  benchmark/{label} "$@"
+  local benchmark_status=$?
+  builtin printf '%s %s %s\\n' {label} "$benchmark_started" "$EPOCHREALTIME" >&"$benchmark_fd"
+  return "$benchmark_status"
+}}
+"""
+    return init
+
+
+def measure(work, home, build, scenario, backend=None, *, phases=None):
     init = f"PS1='START>'\nsource {shlex.quote(str(build))} --norc || exit 1\n"
     if backend is not None:
         init += f"bleopt native_backend={backend} || exit 1\n"
+    if phases is not None:
+        init += phase_probes()
     payload, marker = SCENARIOS[scenario]
     is_paste = payload.startswith(PASTE_START)
     if is_paste:
@@ -144,6 +169,8 @@ ble-bind -m emacs -f 'C-x C-g' benchmark-ready || exit 1
         if scenario == "paced":
             mid = len(payload) // 2
             chunks = [payload[:mid], payload[mid:]]
+        if phases is not None:
+            wall_start = time.time()
         start = time.monotonic()
         for index, remaining in enumerate(chunks):
             if index:
@@ -155,6 +182,11 @@ ble-bind -m emacs -f 'C-x C-g' benchmark-ready || exit 1
             os.write(fd, b"\x18\x07")
             wait_for(fd, b"BENCH-PASTE-READY")
         elapsed = time.monotonic() - start
+        if phases is not None:
+            wall_end = time.time()
+            for sample in (home / "phases").read_text().splitlines():
+                label, entered, exited = sample.split()
+                phases[label] += max(0.0, min(float(exited), wall_end) - max(float(entered), wall_start))
         if is_paste:
             expected = payload[len(PASTE_START):-len(PASTE_END)].replace(b"\r\n", b"\n").replace(b"\r", b"\n")
             cursor = int((home / "cursor").read_text())
@@ -171,10 +203,20 @@ def main():
                         help="second build (omit to compare Bash and Rust in the same build)")
     parser.add_argument("--rounds", type=int, default=3)
     parser.add_argument("--scenario", choices=SCENARIOS, action="append")
+    parser.add_argument("--profile-paste", action="store_true",
+                        help="time parser, syntax highlighting and layout in one build (Bash 5+)")
     args = parser.parse_args()
     builds = [(path.resolve() / "ble.sh") for path in (args.baseline, args.baseline, args.modified or args.baseline)]
     backends = (None, None, None) if args.modified else ("bash", "bash", "auto")
-    if not args.modified and not os.access(args.baseline / "bin/ble-native", os.X_OK):
+    scenarios = args.scenario or SCENARIOS
+    if args.profile_paste:
+        paste_cases = [name for name, (data, _) in SCENARIOS.items() if data.startswith(PASTE_START)]
+        scenarios = args.scenario or paste_cases
+        if args.modified or any(name not in paste_cases for name in scenarios):
+            parser.error("--profile-paste takes one build directory and paste scenarios")
+        if subprocess.run(["bash", "--noprofile", "--norc", "-c", '[[ ${EPOCHREALTIME-} == *.* ]]']).returncode:
+            parser.error("--profile-paste needs a Bash with EPOCHREALTIME (5.0 or later)")
+    elif not args.modified and not os.access(args.baseline / "bin/ble-native", os.X_OK):
         parser.error("same-build comparison requires the executable from 'make native'")
     if args.rounds < 1 or not all(path.is_file() for path in builds):
         parser.error("supply built directories containing ble.sh and a positive number of rounds")
@@ -188,9 +230,16 @@ def main():
             (wide / f"dir{i:05}").mkdir()
         # Without a distinct prefix the first cd Tab can just insert "dir0".
         (wide / "other").mkdir()
-        print("scenario\tround\tbaseline_s\tcontrol_s\tmodified_s", flush=True)
-        for scenario in args.scenario or SCENARIOS:
+        columns = ["elapsed", *PASTE_PHASES] if args.profile_paste else ["baseline", "control", "modified"]
+        print("scenario", "round", *(f"{name}_s" for name in columns), sep="\t", flush=True)
+        for scenario in scenarios:
             for r in range(args.rounds):
+                if args.profile_paste:
+                    phases = dict.fromkeys(PASTE_PHASES, 0.0)
+                    with tempfile.TemporaryDirectory(dir=tmp) as home:
+                        elapsed = measure(work, Path(home), builds[0], scenario, phases=phases)
+                    print(scenario, r + 1, *(f"{s:.6f}" for s in (elapsed, *phases.values())), sep="\t", flush=True)
+                    continue
                 row = [0.0] * 3
                 for j in range(3):
                     side = (j + r) % 3

@@ -21,6 +21,7 @@ import time
 PROMPT = b"BENCH-work>"
 PASTE_START = b"\x1b[200~"
 PASTE_END = b"\x1b[201~"
+REPO_ROOT = Path(__file__).resolve().parents[2]
 
 # All three shell quoting forms pass the same program to Python.
 PYTHON_PROGRAM = (
@@ -55,8 +56,9 @@ SCENARIOS = {
     "queued": multiline(b"echo word value\n" * 512),
     "paced": multiline(b"echo word value\n" * 512),
     "graphemes": multiline("请检查界面宽度，混合 e\u0301 和 👩‍💻 以及 UTF-8。\n".encode() * 160),
-    "source": multiline(b"".join((Path(__file__).resolve().parents[2] / "lib/keymap.emacs.sh")
+    "source": multiline(b"".join((REPO_ROOT / "lib/keymap.emacs.sh")
                                  .read_bytes().splitlines(keepends=True)[:160])),
+    "source-array": multiline((REPO_ROOT / "src/canvas.emoji.sh").read_bytes(), comment_marker=True),
     "cd-tab": (b"cd wide/\t", b"dir00001"),
     "ls-tab": (b"ls wide/\t", b"dir00001"),
     "cd": (b"cd wide\r", b"BENCH-wide>"),

@@ -214,7 +214,7 @@ fi
 # Compare a reusable function-body template, including a dirty insertion
 # in front of an existing command and a callback that changes later syntax.
 if ((_ble_bash>=40400)); then
-  ble/test/start-section 'ble/syntax/templates' 11
+  ble/test/start-section 'ble/syntax/templates' 17
   (
     function template-edit {
       local bleopt_native_backend=$1 prefix=$'echo before\n' suffix='() { echo after; }'
@@ -236,6 +236,48 @@ if ((_ble_bash>=40400)); then
     ble/string#repeat $'function example#inner() {\n  local t=$((sample_expr+(sample_integer*16#A)))\n  ((t>=0&&t++)) && echo prefix:$t*end "${sample_values[sample_integer]}"\n}\n' 16
     input=$ret'func '
     ble/test 'expected=$(template-edit bash) && actual=$(template-edit auto) && [[ $actual == "$expected" ]]'
+
+    # Paste a run of numeric indexes into an existing array. Arithmetic
+    # expressions, substitutions, positional entries and adjacent quotes
+    # can end the native run; all their original handlers must resume.
+    function indexed-edit {
+      local bleopt_native_backend=$1 prefix='f() { a=( [0]=prev ' suffix=' [12+3]=tail ); }'
+      ble/syntax/initialize-vars
+      ble/syntax/parse "$prefix$suffix" ''
+      ble/syntax/parse "$prefix$input$suffix" '' "${#prefix}" "$((${#prefix}+${#input}))" "${#prefix}"
+      declare -p "${_ble_syntax_VARNAMES[@]}"
+    }
+    ble/string#repeat $'[01]=one [2]= [3]+=42 [4]=\'a $x\' [5]=\'\'\n' 32
+    input=$ret' [2+4]=$x [$(echo 2)]=v 17 [3]=a"b" '$ret
+    ble/test 'expected=$(indexed-edit bash) && actual=$(indexed-edit auto) && [[ $actual == "$expected" ]]'
+
+    # The canonical parser tries an argument-class match before quotes;
+    # arithmetic and whitespace use separate regular expressions.
+    local indexed_quote="'"
+    ble/test '(local k=$_ble_ctx_ARGI; _ble_syntax_bash_chars[k]=${_ble_syntax_bash_chars[k]//"$indexed_quote"}
+               ! ble/syntax/parse/.indexed-grammar)'
+    ble/test '(_ble_syntax_bash_chars[_ble_ctx_EXPR]+=a-z; ! ble/syntax/parse/.indexed-grammar)'
+    ble/test '(_ble_syntax_bash_RexIFSs="[ ]+"; ! ble/syntax/parse/.indexed-grammar)'
+
+    function indexed-trace {
+      local bleopt_native_backend=$2 observed=no prefix='values=( [0]=before ' input
+      ble/string#repeat '[123]=word ' 120
+      input=$prefix$ret')'
+      local point=$((${#prefix}+7*11))
+      if [[ $1 == debug ]]; then
+        # Only the parse function inherits this trap.
+        builtin declare -ft ble/syntax/parse
+        builtin trap 'if [[ ${FUNCNAME[0]-} == ble/syntax/parse && ${i-} == "$point" ]]; then observed=yes; fi' DEBUG
+      else
+        builtin trap 'case " ${FUNCNAME[*]} " in (*" ble/syntax/parse/.native-indexed "*) observed=yes ;; esac' CHLD
+      fi
+      ble/syntax/initialize-vars
+      ble/syntax/parse "$input" ''
+      builtin trap - DEBUG CHLD
+      printf '%s' "$observed"
+    }
+    ble/test '[[ $(indexed-trace debug bash) == yes && $(indexed-trace debug auto) == yes ]]'
+    ble/test '[[ $(indexed-trace child bash) == no && $(indexed-trace child auto) == no ]]'
 
     # Alternate values include one more character of lookahead for an
     # empty or missing variable. Check both the restored parse state and
@@ -298,7 +340,7 @@ if ((_ble_bash>=40400)); then
   ble/test/end-section
 fi
 
-ble/test/start-section 'ble/syntax/highlight' 22
+ble/test/start-section 'ble/syntax/highlight' 23
 
 (
   function snapshot {
@@ -325,6 +367,13 @@ ble/test/start-section 'ble/syntax/highlight' 22
   ble/test '[[ $(snapshot auto "$input") == "$expected" ]]'
 
   existing=$'echo before\necho after'
+  expected=$(snapshot bash "$input" "$existing" 12)
+  ble/test '[[ $(snapshot auto "$input" "$existing" 12) == "$expected" ]]'
+
+  # A closing bracket inside a nested or quoted subscript must not start
+  # filename highlighting on the wrong side of an array assignment.
+  ble/string#repeat $'values=([3]+=README.md [a[2]]=src ["x]y"]=lib [1]="out")\n' 24
+  input=$ret
   expected=$(snapshot bash "$input" "$existing" 12)
   ble/test '[[ $(snapshot auto "$input" "$existing" 12) == "$expected" ]]'
 

@@ -1066,6 +1066,8 @@ function ble/syntax:bash/cclass/initialize {
 }
 
 ble/syntax:bash/cclass/initialize
+_ble_syntax_indexed_stock_argi=${_ble_syntax_bash_charsDef[CTX_ARGI]}
+_ble_syntax_indexed_stock_expr=${_ble_syntax_bash_charsDef[CTX_EXPR]}
 
 #------------------------------------------------------------------------------
 # ble/syntax:bash/simple-word
@@ -5215,10 +5217,17 @@ function ble/syntax:bash/find-rhs {
       # wtype==ATTR_VAR: arr[0]=x@ arr[1]+=x@
       # wtype==ATTR_VAR: declare arr[0]=x@ arr[1]+=x@
       # wtype==CTX_VALI: arr=([0]=x@ [1]+=x@)
-      local p1=$((wbeg+${#BASH_REMATCH}-1))
-      if ble/syntax:bash/find-end-of-array-index "$p1" "$wend"; then
-        local p2=$ret
-        case ${text:p2:wend-p2} in
+      local p1=$((wbeg+${#BASH_REMATCH}-1)) p2=
+      if [[ ${ble_highlight_native_tree-} && $wtype == "$CTX_VALI" ]]; then
+        # A closed array subscript records its full width at the closing
+        # bracket. A bracket inside a nested expression has a different span.
+        local head=${word%%']'*}
+        p2=$((wbeg+${#head}))
+        ((p2<wend)) && [[ ${_ble_syntax_nest[p1]-} &&
+          " ${_ble_syntax_tree[p2]-}" == *" nd[ $((p2-p1+1)) "* ]] || p2=
+      fi
+      if [[ $p2 ]] || { ble/syntax:bash/find-end-of-array-index "$p1" "$wend" && p2=$ret; }; then
+        case ${word:p2-wbeg} in
         (']='*)  ((ret=p2+2)); return 0 ;;
         (']+='*) ((ret=p2+3)); return 0 ;;
         esac
@@ -5580,6 +5589,28 @@ function ble/syntax/parse/.read-native {
   i=$((i+len)) ctx=$next_ctx tchild=$child ilook=$look
 }
 
+# Extensions can change the regular expressions as well as the handlers.
+# An added range or a removed quote can split an otherwise literal word.
+function ble/syntax/parse/.indexed-grammar {
+  [[ ( ${_ble_syntax_bash_chars[CTX_ARGI]} == "$_ble_syntax_indexed_stock_argi" ||
+       ${_ble_syntax_bash_chars[CTX_ARGI]} == "$_ble_syntax_indexed_stock_argi"'@+!' ) &&
+     ${_ble_syntax_bash_chars[CTX_EXPR]} == "$_ble_syntax_indexed_stock_expr" &&
+     $_ble_term_IFS == $' \t\n' && $_ble_syntax_bash_RexIFSs == "[$_ble_term_IFS]+" ]]
+}
+
+# Runs in the live array context, including a paste into an existing array.
+# The frame contains only complete literal entries and their delimiters.
+function ble/syntax/parse/.native-indexed {
+  [[ $- != *T* && $_ble_syntax_bash_histc12 == '!^' ]] && ! shopt -q extdebug &&
+    ! shopt -q nocasematch && ble/syntax/parse/.indexed-grammar && ble/syntax/parse/.template-grammar check || return 1
+  local _ble_local_limit=$((i2-i<2048?i2-i:2048))
+  local _ble_local_plan_flags="$_ble_bash_set $SHELLOPTS $BASHOPTS ${histchars-} ${_ble_syntax_bash_chars[CTX_ARGI]} ${_ble_syntax_bash_chars[CTX_QUOT]} ${_ble_syntax_bash_chars[CTX_EXPR]} ${_ble_syntax_bash_chars[CTX_PWORD]} ${_ble_syntax_bash_chars[CTX_PWORDR]}"
+  builtin printf %s "${tail::_ble_local_limit+1}" |
+    "$_ble_base/bin/ble-native" syntax indexed "$i" "$_ble_local_limit" "$inest" "$tchild" "$tprev" "$ilook" \
+      "${_ble_syntax_nest[inest]}" >| "$_ble_local_tmpfile" 2>/dev/null &&
+    ble/syntax/parse/.template < "$_ble_local_tmpfile"
+}
+
 # Extensions can replace the command or end-of-word handlers independently
 # for any context. A static template describes the original Bash grammar.
 function ble/syntax/parse/.template-grammar {
@@ -5594,7 +5625,7 @@ ble/syntax/parse/.template-grammar initialize
 # shape produced by the Rust parser. Validate a whole table with one match.
 function ble/syntax/parse/.validate-template-rows {
   local LC_ALL=C number='(0|-?[1-9][0-9]{0,9})' unsigned='(0|[1-9][0-9]{0,9})'
-  local ntype='(none|cmd_brace|"?\$\{|\$?\(\(|expr-paren(-ax)?|v\[)'
+  local ntype='(none|cmd_brace|"?\$\{|\$?\(\(|expr-paren(-ax)?|[dv]\[)'
   local -a records=("$unsigned( $number){5} none $unsigned"
     "(($unsigned|n$ntype) $unsigned $number $number - )+" "$unsigned" "$unsigned( $number){5} none $ntype")
   local t data pattern trimmed
@@ -6009,10 +6040,13 @@ function ble/syntax/parse {
   local _ble_local_native_ctype=${LC_ALL:-${LC_CTYPE:-${LANG:-C}}} _ble_local_native_collate=${LC_ALL:-${LC_COLLATE:-${LANG:-C}}}
   local _ble_local_plan_dir= _ble_local_plan_flags= _ble_local_plan_nounset=0
   local _ble_local_lex_wait=0 _ble_local_lex_tried= _ble_local_lex_active= _ble_local_encoding=ascii _ble_local_uchar=$'\360\237\230\200'
-  local native= _ble_local_native_scope= simple_retry=$i1 nested_retry=$i1 here_retry=$i1 quote_retry=$i1
+  local _ble_local_tmpfile
+  local native= _ble_local_native_scope= simple_retry=$i1 nested_retry=$i1 here_retry=$i1 quote_retry=$i1 _ble_local_indexed_retry=$i1
   if ((_ble_bash>=40400&&i2-i1>=1024)) &&
        [[ $bleopt_native_backend == auto && $_ble_syntax_lang == bash && ! $bleopt_syntax_debug &&
-          -x $_ble_base/bin/ble-native ]] && ! shopt -q nocasematch && ble/syntax/parse/.template-grammar check; then
+          -x $_ble_base/bin/ble-native ]] && ! shopt -q nocasematch &&
+       { [[ $_ble_syntax_bash_histc12 != '!^' ]] || ble/syntax/parse/.indexed-grammar; } &&
+       ble/syntax/parse/.template-grammar check; then
     native=1 _ble_local_native_scope=1
   fi
 #%if !release
@@ -6110,6 +6144,22 @@ function ble/syntax/parse {
     [[ ${_ble_local_lex[i]-} ]] && ble/syntax/parse/.lex-step && continue
 
     tail=${text:i}
+    # Check traps in this frame: declare -ft can trace just ble/syntax/parse.
+    # The lexical pass has already handled positional words and whitespace.
+    if [[ $native && ! $nparam ]] && ((ctx==CTX_VALX&&i>=_ble_local_indexed_retry&&i2-i>=1024&&wbegin<0&&wtype<0&&inest>=0)) &&
+         [[ ${tail::1} != ["$_ble_term_IFS"] ]]; then
+      # A glob leaves BASH_REMATCH intact for a custom context handler.
+      if [[ ${tail::48} == '['[0-9]*']='* || ${tail::48} == '['[0-9]*']+='* ]]; then
+        ble/util/assign/mktmp
+        if builtin trap -p DEBUG RETURN ERR CHLD >| "$_ble_local_tmpfile" && [[ ! -s $_ble_local_tmpfile ]] &&
+             ble/syntax/parse/.native-indexed; then
+          ble/util/assign/rmtmp
+          continue
+        fi
+        ble/util/assign/rmtmp
+      fi
+      _ble_local_indexed_retry=$((i+512))
+    fi
     # 処理
     "${_ble_syntax_context_proc[ctx]}" || ((_ble_syntax_attr[i]=ATTR_ERR,i++))
 

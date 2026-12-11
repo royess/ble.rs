@@ -560,6 +560,9 @@ pub fn run(args: &[OsString]) -> io::Result<()> {
         .iter()
         .map(|s| s.to_str().ok_or_else(invalid))
         .collect::<io::Result<_>>()?;
+    if let ["indexed", rest @ ..] = args.as_slice() {
+        return templates::index_frame(rest);
+    }
     if let ["templates", rest @ ..] = args.as_slice() {
         return templates::plan(rest);
     }

@@ -6,6 +6,9 @@
 use super::{scan, write_hints};
 #[path = "expansions.rs"]
 mod expansions;
+#[path = "indexed.rs"]
+mod indexed;
+pub(super) use indexed::index_frame;
 use expansions::{ansi_quote, brace_list, dollar, parameter_operator, parameter_word, quoted_word};
 use std::collections::{BTreeMap, HashSet};
 use std::fs::File;
@@ -1214,6 +1217,60 @@ fn parent_seed(parent: Option<Parent>, base: usize) -> (i64, i64, String) {
         ),
     }
 }
+fn write_frame(
+    f: &mut impl Write,
+    db: &Store,
+    p: usize,
+    tail: State,
+    row: &str,
+    pending: bool,
+    [first, last]: [i64; 2],
+) -> io::Result<()> {
+    let n = tail.i - p;
+    let spill = db.rows[2].get(&tail.i).map(String::as_str).unwrap_or("-");
+    writeln!(
+        f,
+        "{} {} {} {} {} {} {} {} {} {} {} {} {} {} {}",
+        n,
+        tail.ctx,
+        tail.wb,
+        tail.wt,
+        tail.nest,
+        tail.child,
+        tail.prev,
+        tail.look,
+        usize::from(pending),
+        first,
+        last,
+        spill,
+        usize::from(db.used_comment),
+        db.resolved.len(),
+        db.observed_words.len()
+    )?;
+    writeln!(f, "{row}")?;
+    let mut names: Vec<_> = db.observed_words.iter().collect();
+    names.sort();
+    for name in names {
+        writeln!(f, "{name}")?;
+    }
+    for (pos, name, access) in &db.resolved {
+        writeln!(f, "{pos} {} {name}", *access as u8)?;
+    }
+    // A single NUL-terminated block per table preserves the validated
+    // bytes for Bash. Each tilde terminates one cell, including empties.
+    for tab in &db.rows {
+        for pos in p..tail.i {
+            if let Some(v) = tab.get(&pos) {
+                f.write_all(v.as_bytes())?;
+            }
+            f.write_all(b"~")?;
+        }
+        f.write_all(&[0])?;
+    }
+    f.write_all(b"end-rows-v1\0")?;
+    f.flush()
+}
+
 pub(super) fn plan(args: &[&str]) -> io::Result<()> {
     let [directory, enc, special, quoted, limit, base, version, nounset, expr_specials, parameter_specials, replacement_specials, flags, external_variables @ ..] =
         args
@@ -1397,52 +1454,10 @@ pub(super) fn plan(args: &[&str]) -> io::Result<()> {
             if db.rows[0].len() < 4 || tail.i - p < 12 {
                 continue;
             }
-            let n = tail.i - p;
             let id = p;
             let output_file = std::path::Path::new(directory).join(id.to_string());
             let mut f = io::BufWriter::new(File::create(output_file)?);
-            let spill = db.rows[2].get(&tail.i).map(String::as_str).unwrap_or("-");
-            writeln!(
-                f,
-                "{} {} {} {} {} {} {} {} {} {} {} {} {} {} {}",
-                n,
-                tail.ctx,
-                tail.wb,
-                tail.wt,
-                tail.nest,
-                tail.child,
-                tail.prev,
-                tail.look,
-                usize::from(pending),
-                first,
-                last,
-                spill,
-                usize::from(db.used_comment),
-                db.resolved.len(),
-                db.observed_words.len()
-            )?;
-            writeln!(f, "{row}")?;
-            let mut names: Vec<_> = db.observed_words.iter().collect();
-            names.sort();
-            for name in names {
-                writeln!(f, "{name}")?;
-            }
-            for (pos, name, access) in &db.resolved {
-                writeln!(f, "{pos} {} {name}", *access as u8)?;
-            }
-            // A single NUL-terminated block per table preserves the validated
-            // bytes for Bash. Each tilde terminates one cell, including empties.
-            for tab in &db.rows {
-                for pos in p..tail.i {
-                    if let Some(v) = tab.get(&pos) {
-                        f.write_all(v.as_bytes())?;
-                    }
-                    f.write_all(b"~")?;
-                }
-                f.write_all(&[0])?;
-            }
-            f.write_all(b"end-rows-v1\0")?;
-            f.flush()?;
+            write_frame(&mut f, &db, p, tail, &row, pending, [first, last])?;
             headers[start] = state.stat();
             previous_end = tail.i - base;
             frame_count += 1;

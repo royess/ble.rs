@@ -81,6 +81,15 @@ fn grapheme<'a>(
 pub fn run(args: &[OsString]) -> io::Result<()> {
     let mut text = String::new();
     io::stdin().read_to_string(&mut text)?;
+    let args = if args.first().is_some_and(|arg| arg == "--here-string") {
+        // Bash appends one LF to the input supplied by a here-string.
+        if text.pop() != Some('\n') {
+            return Err(invalid());
+        }
+        &args[1..]
+    } else {
+        args
+    };
     let mut output = io::BufWriter::new(io::stdout().lock());
     if args.len() == 1 && args[0] == "alphabet" {
         alphabet(&text, &mut output)?;

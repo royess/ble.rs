@@ -2634,6 +2634,37 @@ function ble/textmap#update/.wrap {
   ((y++,x=0))
 }
 
+function ble/textmap#update/.short-functions {
+  local -a _ble_local_names
+  case $1 in
+  (layout) _ble_local_names=(ble/util/isprint+ ble/function#suppress-stderr:ble/util/isprint+
+    ble/textmap#update/.wrap ble/array#push ble/array#reserve-prototype) ;;
+  (plain) _ble_local_names=(ble/highlight/layer:plain/update/.getch ble/highlight/layer/update/shift
+    ble/array#reserve-prototype) ;;
+  esac
+  ble/util/assign "$2" 'builtin declare -pf -- "${_ble_local_names[@]}"'
+}
+if ((_ble_bash>=40400)); then
+  ble/textmap#update/.short-functions layout _ble_textmap_short_layout
+  ble/textmap#update/.short-functions plain _ble_textmap_short_plain
+fi
+
+# At these sizes limit the native pass to a complete multiline ASCII insert.
+# A newline on a window boundary invokes the editor's grapheme extender.
+function ble/textmap#update/.can-use-short {
+  # trap -p runs in the caller to include selectively inherited traps.
+  if [[ -s $1 ]]; then : >| "$1"; return 1; fi
+  ((dbeg==0&&dend0==0&&dend==iN)) && [[ ${ble_textarea_short_locale+set} && $text == *$'\n'* && $text != *$'\t'* && $- != *[Tx]* ]] &&
+    ! shopt -q extdebug && builtin test "$_ble_util_rex_isprint" = '^[ -~]+' &&
+    ble/textmap#update/.is-native-ascii "$text" || return 1
+  local boundary _ble_local_defs
+  for ((boundary=256;boundary<iN;boundary+=256)); do
+    [[ ${text:boundary:1} != $'\n' ]] || return 1
+  done
+  ble/textmap#update/.short-functions layout _ble_local_defs &&
+    builtin test "$_ble_local_defs" = "$_ble_textmap_short_layout"
+}
+
 function ble/textmap#update/.is-native-ascii {
   local LC_ALL=C
   [[ $1 != *[![:print:]$'\t\n']* ]]
@@ -2723,11 +2754,13 @@ function ble/textmap#update/.native {
     done
   fi
   local erase1=${_ble_term_ech//'%d'/1} newline=$_ble_term_el$_ble_term_nl
-  ble/util/assign/consume '
-    builtin printf %s "$span" |
-      "$_ble_base/bin/ble-native" layout "$cols" "$x" "$y" "$((xenl!=0))" "$it" "$dbeg" \
-        "$newline" "$_ble_term_cr" "${erase1:- }" "${widths[@]}" 2>/dev/null' \
-    'ble/textmap#update/.read-native' || return 1
+  local -a _ble_local_layout_args=("$cols" "$x" "$y" "$((xenl!=0))" "$it" "$dbeg"
+    "$newline" "$_ble_term_cr" "${erase1:- }" "${widths[@]}")
+  local _ble_local_writer='builtin printf %s "$span" | "$_ble_base/bin/ble-native" layout "${_ble_local_layout_args[@]}"'
+  if ((size<1024)); then
+    _ble_local_writer='"$_ble_base/bin/ble-native" layout --here-string "${_ble_local_layout_args[@]}" <<< "$span"'
+  fi
+  ble/util/assign/consume "$_ble_local_writer"' 2>/dev/null' 'ble/textmap#update/.read-native' || return 1
   # The plain layer clears LC_ALL for its ASCII range comparisons. Keep its
   # original character indexing if that would switch multibyte encodings.
   if [[ ${ble_textarea_native_plain_beg+set} ]] &&
@@ -2811,10 +2844,20 @@ function ble/textmap#update {
   ble/urange#shift --prefix=_ble_textmap_ "$dbeg" "$dend" "$dend0"
 
   local i=$dbeg extend chunk chunk_beg=0 chunk_end=0 native_suffix=
-  if ((dend-dbeg>=1024&&iN-dend<=dend-dbeg&&_ble_bash>=40400)) &&
+  if ((dend-dbeg>=256&&iN-dend<=dend-dbeg&&_ble_bash>=40400)) &&
       [[ $bleopt_native_backend == auto && :$opts: != *:relative:* && -x $_ble_base/bin/ble-native ]] &&
-      ble/textmap#update/.native; then
+      { ((dend-dbeg>=1024)) || {
+        builtin trap -p DEBUG RETURN ERR CHLD >| "$_ble_base_run/$$.$BASHPID.layout-traps" &&
+          ble/textmap#update/.can-use-short "$_ble_base_run/$$.$BASHPID.layout-traps"
+      }; } && ble/textmap#update/.native; then
     i=$iN native_suffix=1
+    if ((dend-dbeg<1024)); then
+      ble/array#reserve-prototype "$iN"
+      ble_textarea_short_locale=${LC_ALL:-${LC_CTYPE:-${LANG:-C}}}
+      # The next render callback can inspect the last printable run.
+      local last_chunk=${text:(iN-1)/256*256}
+      ble/util/isprint+ "${last_chunk##*$'\n'}" || :
+    fi
   else
     # Only the incremental Bash loop needs placeholders and the reusable tail.
     ble/array#reserve-prototype "$iN"

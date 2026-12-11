@@ -643,7 +643,7 @@ ble/test/end-section
 
 #------------------------------------------------------------------------------
 
-ble/test/start-section 'ble/canvas/textmap' 18
+ble/test/start-section 'ble/canvas/textmap' 26
 
 function ble/test:canvas/textmap {
   local text=$1
@@ -707,6 +707,32 @@ function ble/test:canvas/textmap {
   )
   snapshot auto "$input"$'\001'
   ble/test '((ble_textarea_native_plain_beg<0))'
+  (
+    # Direct textmap callers may opt into the existing long plain cache.
+    # Only the textarea opts into the additional checks on short cache reuse.
+    ble/string#repeat a 254
+    input=$ret$'\nb'
+    unset ble_textarea_short_locale
+    snapshot auto "$input"
+    ble/test '((ble_textarea_native_plain_beg<0))'
+    ble_textarea_short_locale=
+    snapshot bash "$input"; expected=$result
+    snapshot auto "$input"
+    ble/test 'builtin test "$result" = "$expected"'
+    ble/test '((_ble_bash<40400)) || [[ ! -x $_ble_base/bin/ble-native ]] || ((ble_textarea_native_plain_beg==0))'
+    # A here-string adds one LF even when the pasted text already ends in LFs.
+    snapshot bash "$input"$'ab\n\n'; expected=$result
+    snapshot auto "$input"$'ab\n\n'
+    ble/test 'builtin test "$result" = "$expected"'
+    ble/test '((_ble_bash<40400)) || [[ ! -x $_ble_base/bin/ble-native ]] || ((ble_textarea_native_plain_beg==0))'
+    snapshot auto "${input%?}"
+    ble/test '((ble_textarea_native_plain_beg<0))'
+    snapshot auto "$input"$'\t'
+    ble/test '((ble_textarea_native_plain_beg<0))'
+    ble/string#repeat a 256
+    snapshot auto "$ret"$'\nb'
+    ble/test '((ble_textarea_native_plain_beg<0))'
+  )
   ble/string#repeat $'abcdefgh界中\t\n' 96
   input=$ret
   snapshot bash "$input"; expected=$result

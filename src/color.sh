@@ -1813,12 +1813,26 @@ function ble/highlight/layer:plain/update/.getch {
   fi
 }
 
+function ble/highlight/layer:plain/.can-use-short {
+  if [[ -s $1 ]]; then : >| "$1"; return 1; fi
+  local _ble_local_defs
+  [[ $bleopt_native_backend == auto && $- != *[Tx]* ]] && ! shopt -q extdebug &&
+    ((${#_ble_array_prototype[@]}>=DMAX-DMIN)) &&
+    builtin test "$ble_textarea_short_locale" = "${LC_ALL:-${LC_CTYPE:-${LANG:-C}}}" &&
+    ble/textmap#update/.short-functions plain _ble_local_defs &&
+    builtin test "$_ble_local_defs" = "$_ble_textmap_short_plain"
+}
+
 ## @fn ble/highlight/layer:<layerName>/update text pbuff
 function ble/highlight/layer:plain/update {
   if ((DMIN>=0&&${ble_textarea_native_plain_beg:--1}>=0&&DMIN>=ble_textarea_native_plain_beg)) &&
       builtin test "$1" = "$ble_textarea_native_plain_text" &&
       builtin test "${ble_textarea_native_plain_format-}" = "${bleopt_tab_width:-$_ble_term_it}:$_ble_term_el$_ble_term_nl" &&
-      ((DMAX-ble_textarea_native_plain_beg<=${#ble_textarea_native_plain[@]})); then
+      ((DMAX-ble_textarea_native_plain_beg<=${#ble_textarea_native_plain[@]})) &&
+      { [[ ! ${ble_textarea_short_locale-} ]] || {
+        builtin trap -p DEBUG RETURN ERR CHLD >| "$_ble_base_run/$$.$BASHPID.layout-traps" &&
+          ble/highlight/layer:plain/.can-use-short "$_ble_base_run/$$.$BASHPID.layout-traps"
+      }; }; then
     # A syntax callback between layout and painting can change the tab width.
     _ble_highlight_layer_plain_buff=(
       "${_ble_highlight_layer_plain_buff[@]::DMIN}"

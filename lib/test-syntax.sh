@@ -772,7 +772,12 @@ ble/test/start-section 'ble/syntax/highlight' 41
   ble/test 'clear-word-colors dense && ((${#_ble_highlight_layer_syntax2_table[@]}==4105))'
   ble/test 'clear-word-colors sparse && [[ ! ${_ble_highlight_layer_syntax2_table[4101]+set} ]]'
   (
-    builtin declare -ft ble/highlight/layer:syntax/word/.apply-attribute ble/array#fill-range
+    if ((_ble_bash>=40000)); then
+      builtin declare -ft clear-word-colors ble/highlight/layer:syntax/word/.apply-attribute ble/array#fill-range
+    else
+      # Bash 3.0 rejects these function names as operands to declare -ft.
+      set -T
+    fi
     function observed-clear {
       local observed=
       builtin trap 'if [[ ${FUNCNAME[0]-} == ble/array#fill-range &&
@@ -781,8 +786,6 @@ ble/test/start-section 'ble/syntax/highlight' 41
       builtin trap - DEBUG
       [[ $observed ]]
     }
-    # The trap needs to reach the traced color painter through this test helper.
-    builtin declare -ft clear-word-colors
     ble/test 'observed-clear'
   )
   ble/function#copy ble/array#fill-range bletest/word-color-fill

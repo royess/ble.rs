@@ -272,7 +272,7 @@ fi
 # Compare a reusable function-body template, including a dirty insertion
 # in front of an existing command and a callback that changes later syntax.
 if ((_ble_bash>=40400)); then
-  ble/test/start-section 'ble/syntax/templates' 28
+  ble/test/start-section 'ble/syntax/templates' 31
   (
     function template-edit {
       local bleopt_native_backend=$1 prefix=$'echo before\n' suffix='() { echo after; }'
@@ -293,6 +293,17 @@ if ((_ble_bash>=40400)); then
     input=$'python3 - <<"PY"\nbody'
     ble/test '(readonly header=keep word=keep; text=$input i=0 ctx=0
                ble/syntax/parse/.near-heredoc && ((_ble_local_lex_after==17)))'
+
+    # The simple helper rejects a leading assignment. A CHLD trap can
+    # observe the worker even when it rejects the input.
+    function simple-worker-called {
+      local text=$1 i=0 inest=-1 tprev=-1 called=
+      function ble/util/assign/consume { called=1; return 1; }
+      ! ble/syntax/parse/.native simple && [[ $called ]]
+    }
+    ble/test '(! simple-worker-called VAR=value)'
+    ble/test '(simple-worker-called "echo x=y")'
+    ble/test '(builtin trap : CHLD; simple-worker-called VAR+=value)'
 
     # Arithmetic identifiers use the active variable attributes and the expr
     # lookup mode. The function name, word fragments and nested index exercise

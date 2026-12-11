@@ -5582,6 +5582,19 @@ function ble/syntax/parse/.native {
         [[ $reserved == *" ${BASH_ALIASES[$name]} "* ]] && ble/array#push args "$name"
       done
     fi
+    # The native literal-word scanner always stops at an unquoted equals.
+    # Keep its original child invocation when a trap can observe the fork.
+    local _ble_local_simple_prefix=${text:i:96}
+    if [[ $_ble_local_simple_prefix == [a-zA-Z_]*=* && $- != *T* ]] && ! shopt -q extdebug; then
+      _ble_local_simple_prefix=${_ble_local_simple_prefix%%=*}
+      if [[ ${_ble_local_simple_prefix%+} != *[!_a-zA-Z0-9]* ]]; then
+        local _ble_local_tmpfile _ble_local_simple_skip=
+        ble/util/assign/mktmp
+        builtin trap -p DEBUG RETURN ERR CHLD >| "$_ble_local_tmpfile" && [[ ! -s $_ble_local_tmpfile ]] && _ble_local_simple_skip=1
+        ble/util/assign/rmtmp
+        [[ ! $_ble_local_simple_skip ]] || return 1
+      fi
+    fi
   elif [[ $op == quoted-argument ]]; then
     args=("$inest" "$tprev" "$CTX_ARGI" "$ATTR_QDEL" "$CTX_QUOT" "${_ble_syntax_bash_chars[CTX_QUOT]}")
   elif [[ $op == quoted ]]; then

@@ -255,6 +255,63 @@ pub(super) fn parameter_operator(
     Some(())
 }
 
+// A closed bracket expression in a parameter expansion inherits its parent's
+// word separators. Keep the whole expression speculative, so an incomplete
+// class or a delimiter can resume at the opening bracket in the Bash parser.
+fn parameter_bracket(db: &mut Store, m: &Model, base: usize, cur: &mut State) -> Option<()> {
+    let start = cur.i;
+    let enclosing = cur.ctx;
+    let special = if enclosing == CTX_PWORDR {
+        &m.replacement_specials
+    } else {
+        &m.parameter_specials
+    };
+    cur.push_nest(db, CTX_BRAX, &format!("glob_ctx={enclosing}"));
+    db.put(2, start, ATTR_GLOB);
+    cur.i += 1;
+    if m.chars.get(cur.i - base) == Some(&'!') {
+        cur.i += 1;
+    }
+    // Immediately after the opening bracket ']' is a literal. Nested POSIX
+    // classes and unfinished input remain with Bash.
+    if matches!(m.chars.get(cur.i - base), None | Some(']' | '[')) {
+        return None;
+    }
+    while cur.i - base < m.end && cur.i - start < 8192 {
+        let p = cur.i - base;
+        let c = m.chars[p];
+        cur.look = cur.look.max(cur.i as i64 + 1);
+        db.put(0, cur.i, cur.stat());
+        if c == '$' && m.hints[p].kind == b'v' {
+            dollar(db, m, base, cur, false)?;
+        } else if cur.ctx == CTX_QUOT {
+            if c == '$' {
+                return None;
+            }
+            super::quote_literal(db, m, base, cur)?;
+        } else if c == ']' {
+            db.put(2, cur.i, ATTR_GLOB);
+            cur.i += 1;
+            return cur.pop_nest(db);
+        } else if matches!(c, '\'' | '"') && matches!(m.hints[p].kind, b'j' | b'q' | b'o') {
+            quoted_word(db, cur, m.hints[p]);
+        } else {
+            let plain = |c: &char| {
+                (c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '-')) && !special.contains(c)
+            };
+            let len = m.chars[p..m.end].iter().take_while(|c| plain(c)).count();
+            // Bash consumes a complete plain run at once, including other
+            // ordinary letters not covered by our conservative alphabet.
+            if len == 0 || !matches!(m.chars.get(p + len), Some(']' | '\'' | '"' | '$')) {
+                return None;
+            }
+            db.put(2, cur.i, CTX_BRAX);
+            cur.i += len;
+        }
+    }
+    None
+}
+
 pub(super) fn parameter_word(
     db: &mut Store,
     m: &Model,
@@ -276,6 +333,7 @@ pub(super) fn parameter_word(
         return Some(());
     }
     match rest[0] {
+        '[' if m.mixed => parameter_bracket(db, m, base, cur),
         '$' => dollar(db, m, base, cur, nounset),
         '/' if cur.ctx == CTX_PWORDR => {
             db.put(2, cur.i, CTX_PARAM);

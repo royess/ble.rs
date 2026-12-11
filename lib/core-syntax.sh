@@ -1068,6 +1068,11 @@ function ble/syntax:bash/cclass/initialize {
 ble/syntax:bash/cclass/initialize
 _ble_syntax_indexed_stock_argi=${_ble_syntax_bash_charsDef[CTX_ARGI]}
 _ble_syntax_indexed_stock_expr=${_ble_syntax_bash_charsDef[CTX_EXPR]}
+_ble_syntax_plan_stock_pword=${_ble_syntax_bash_charsDef[CTX_PWORD]}
+_ble_syntax_plan_stock_pwordr=${_ble_syntax_bash_charsDef[CTX_PWORDR]}
+_ble_syntax_plan_stock_quote=${_ble_syntax_bash_charsDef[CTX_QUOT]}
+_ble_syntax_plan_stock_spaces=$_ble_syntax_bash_RexSpaces
+_ble_syntax_plan_stock_delimiter=$_ble_syntax_bash_RexDelimiter
 
 #------------------------------------------------------------------------------
 # ble/syntax:bash/simple-word
@@ -2005,7 +2010,7 @@ function ble/variable#load-user-state {
   __ble_var_set= __ble_var_val= __ble_var_att=
   # A loader may replace a handler under the same registered name, even
   # when the loader subsequently returns failure.
-  if [[ ${_ble_local_value_rules-} == stock || ${_ble_local_value_rules-} == custom ]] &&
+  if [[ ${_ble_local_value_rules-} == stock ]] &&
       builtin declare -F -- ble/variable#load-user-state/variable:"$1" &>/dev/null; then
     _ble_local_value_rules=check
   fi
@@ -5614,6 +5619,13 @@ function ble/syntax/parse/.indexed-grammar {
   [[ ( ${_ble_syntax_bash_chars[CTX_ARGI]} == "$_ble_syntax_indexed_stock_argi" ||
        ${_ble_syntax_bash_chars[CTX_ARGI]} == "$_ble_syntax_indexed_stock_argi"'@+!' ) &&
      ${_ble_syntax_bash_chars[CTX_EXPR]} == "$_ble_syntax_indexed_stock_expr" &&
+     ( ${_ble_syntax_bash_chars[CTX_PWORD]} == "$_ble_syntax_plan_stock_pword" ||
+       ${_ble_syntax_bash_chars[CTX_PWORD]} == "$_ble_syntax_plan_stock_pword"'@+!' ) &&
+     ( ${_ble_syntax_bash_chars[CTX_PWORDR]} == "$_ble_syntax_plan_stock_pwordr" ||
+       ${_ble_syntax_bash_chars[CTX_PWORDR]} == "$_ble_syntax_plan_stock_pwordr"'@+!' ) &&
+     ${_ble_syntax_bash_chars[CTX_QUOT]} == "$_ble_syntax_plan_stock_quote" &&
+     $_ble_syntax_bash_RexSpaces == "$_ble_syntax_plan_stock_spaces" &&
+     $_ble_syntax_bash_RexDelimiter == "$_ble_syntax_plan_stock_delimiter" &&
      $_ble_term_IFS == $' \t\n' && $_ble_syntax_bash_RexIFSs == "[$_ble_term_IFS]+" ]]
 }
 
@@ -5631,8 +5643,39 @@ function ble/syntax/parse/.native-indexed {
     ble/syntax/parse/.template < "$_ble_local_tmpfile"
 }
 
-# A replacement can keep the original function name in the registry.
-# Capture the declarations in this shell's format before user callbacks run.
+# Mixed frames can cross variable reads. Only the adapter matched to the
+# actual Bash executable can inspect a C getter without invoking it.
+function ble/syntax/parse/.mixed-ready {
+  if [[ ! $_ble_local_mixed_mode ]]; then
+    _ble_local_mixed_mode=legacy
+    if { [[ $_ble_syntax_scope_status == ready ]] || ble/syntax/.enable-native-scope; } &&
+         builtin ble/builtin/visible-global --passive-reads 2>/dev/null; then
+      _ble_local_mixed_mode=mixed
+    fi
+  fi
+  [[ $_ble_local_mixed_mode == mixed ]]
+}
+
+# A replacement can keep its registered name. Capture each entry point once
+# in the running Bash's declaration format, including word-end handlers.
+_ble_syntax_plan_handler_names=(ble/syntax/highlight/vartype ble/variable#load-user-state ble/alias#expand)
+if ((_ble_bash>=40400)); then
+  function ble/syntax/parse/.save-handlers {
+    local IFS=' ' fn
+    for fn in "${_ble_syntax_context_proc[@]}" "${_ble_syntax_context_end[@]}"; do
+      [[ $fn && " ${_ble_syntax_plan_handler_names[*]} " != *" $fn "* ]] &&
+        ble/array#push _ble_syntax_plan_handler_names "$fn"
+    done
+    ble/util/assign _ble_syntax_plan_handler_defs 'builtin declare -f -- "${_ble_syntax_plan_handler_names[@]}"'
+  }
+  ble/syntax/parse/.save-handlers
+fi
+function ble/syntax/parse/.stock-handlers {
+  local _ble_local_defs
+  ble/util/assign _ble_local_defs 'builtin declare -f -- "${_ble_syntax_plan_handler_names[@]}"' &&
+    [[ $_ble_local_defs == "$_ble_syntax_plan_handler_defs" ]]
+}
+
 if ((_ble_bash>=40400)); then
   ble/util/assign _ble_syntax_stock_value_handlers 'builtin declare -f ble/syntax:bash/ctx-values ble/syntax:bash/ctx-values/check-word-end'
 fi
@@ -5648,7 +5691,9 @@ function ble/syntax/parse/.template-grammar {
   local IFS=$'\034'
   local actual="${!_ble_syntax_context_proc[*]}|${_ble_syntax_context_proc[*]}|${!_ble_syntax_context_end[*]}|${_ble_syntax_context_end[*]}"
   if [[ $1 == initialize ]]; then _ble_syntax_template_grammar=$actual
-  else [[ $actual == "$_ble_syntax_template_grammar" ]] && ble/syntax/parse/.value-handlers; fi
+  elif [[ $actual != "$_ble_syntax_template_grammar" ]]; then return 1
+  elif [[ $1 == plan ]]; then ble/syntax/parse/.stock-handlers
+  else ble/syntax/parse/.value-handlers; fi
 }
 ble/syntax/parse/.template-grammar initialize
 
@@ -5656,7 +5701,7 @@ ble/syntax/parse/.template-grammar initialize
 # shape produced by the Rust parser. Validate a whole table with one match.
 function ble/syntax/parse/.validate-template-rows {
   local LC_ALL=C number='(0|-?[1-9][0-9]{0,9})' unsigned='(0|[1-9][0-9]{0,9})'
-  local ntype='(none|cmd_brace|"?\$\{|\$?\(\(|expr-paren(-ax)?|[dv]\[)'
+  local ntype='(none|cmd_brace|"?\$\{|\$?\(\(|expr-paren(-ax)?|[dv]\[|glob_ctx='"($CTX_PWORD|$CTX_PWORDR))"
   local -a records=("$unsigned( $number){5} none $unsigned"
     "(($unsigned|n$ntype) $unsigned $number $number - )+" "$unsigned" "$unsigned( $number){5} none $ntype")
   local t data pattern trimmed
@@ -5710,12 +5755,12 @@ function ble/syntax/parse/.template {
   [[ $_ble_local_plan_flags == "$_ble_bash_set $SHELLOPTS $BASHOPTS ${histchars-} ${_ble_syntax_bash_chars[CTX_ARGI]} ${_ble_syntax_bash_chars[CTX_QUOT]} ${_ble_syntax_bash_chars[CTX_EXPR]} ${_ble_syntax_bash_chars[CTX_PWORD]} ${_ble_syntax_bash_chars[CTX_PWORDR]}" ]] || return 1
 
   local name q off mode ret
-  local -a aliases=() queries=()
+  local -a aliases=() queries=() read_names=()
   # The count is bounded by the checked frame size. Read each section at
   # once. With read -r each metadata line would be read byte by byte.
   if ((na)); then
     builtin mapfile -t -n "$na" aliases && ((${#aliases[@]}==na)) || return 1
-    local name_pattern='([-_./#[:alnum:]:]+|!|\{|\}|\[\[|\]\])'
+    local name_pattern='([-_./#[:alnum:]:{}]+|!|\[\[|\]\])'
     ble/syntax/parse/.validate-template-list "$name_pattern" "${aliases[@]}" || return 1
     for name in "${aliases[@]}"; do
       [[ ! ${BASH_ALIASES[$name]+set} ]] || return 1
@@ -5733,6 +5778,13 @@ function ble/syntax/parse/.template {
       fi
       if builtin declare -F -- ble/variable#load-user-state/variable:"$name" &>/dev/null; then return 1; fi
     done
+    if [[ ${_ble_local_mixed_mode-} == mixed ]]; then
+      read_names=("${queries[@]##* }")
+      if ! builtin ble/builtin/visible-global --passive-reads "${read_names[@]}" 2>/dev/null; then
+        native= _ble_local_lex=() _ble_local_templates=()
+        return 1
+      fi
+    fi
   fi
 
   local -a payload=()
@@ -5779,13 +5831,6 @@ function ble/syntax/parse/.lex-step {
        ${_ble_syntax_context_end[CTX_VALR]-} == ble/syntax:bash/ctx-values/check-word-end &&
        ${_ble_syntax_context_end[CTX_VALQ]-} == ble/syntax:bash/ctx-values/check-word-end &&
        ! ${_ble_syntax_context_end[CTX_VALX]-} ]] || return 1
-    if [[ $_ble_local_value_rules == check ]]; then
-      if ble/syntax/parse/.indexed-grammar && ble/syntax/parse/.value-handlers; then
-        _ble_local_value_rules=stock
-      else
-        _ble_local_value_rules=custom
-      fi
-    fi
     [[ $_ble_local_value_rules == stock ]] || return 1
   fi
   local token=${_ble_local_lex[i]} kind=${_ble_local_lex[i]::1}
@@ -6087,7 +6132,7 @@ function ble/syntax/parse {
   local _ble_local_plan_dir= _ble_local_plan_flags= _ble_local_plan_nounset=0
   local _ble_local_lex_wait=0 _ble_local_lex_tried= _ble_local_lex_active= _ble_local_encoding=ascii _ble_local_uchar=$'\360\237\230\200'
   local _ble_local_tmpfile
-  local _ble_local_value_rules=
+  local _ble_local_value_rules= _ble_local_mixed_mode=
   local native= _ble_local_native_scope= simple_retry=$i1 nested_retry=$i1 here_retry=$i1 quote_retry=$i1 _ble_local_indexed_retry=$i1 _ble_local_indexed_nest=-1
   if ((_ble_bash>=40400&&i2-i1>=1024)) &&
        [[ $bleopt_native_backend == auto && $_ble_syntax_lang == bash && ! $bleopt_syntax_debug &&
@@ -6106,10 +6151,36 @@ function ble/syntax/parse {
                        $_ble_local_native_collate != "${LC_ALL:-${LC_COLLATE:-${LANG:-C}}}" ) ]]; then
       native= _ble_local_lex=() _ble_local_templates=()
     fi
+    if [[ $native && $_ble_local_value_rules == check ]]; then
+      # The callback may have installed a same-name handler or a trap.
+      # Inspect traps in the parse frame so selectively inherited traps count.
+      ble/util/assign/mktmp
+      if [[ $- == *T* ]] || shopt -q extdebug || shopt -q nocasematch ||
+           ! builtin trap -p DEBUG RETURN ERR CHLD >| "$_ble_local_tmpfile" || [[ -s $_ble_local_tmpfile ]] ||
+           ! ble/syntax/parse/.template-grammar plan ||
+           { [[ $_ble_syntax_bash_histc12 == '!^' ]] && ! ble/syntax/parse/.indexed-grammar; }; then
+        native= _ble_local_lex=() _ble_local_templates=()
+      fi
+      ble/util/assign/rmtmp
+      _ble_local_value_rules=stock
+    fi
     if [[ $native ]] && ((i2-i>=1024&&wbegin<0)); then
       if ((i>=(inest<0?simple_retry:nested_retry)&&(ctx==CTX_CMDX||ctx==CTX_CMDX1||ctx==CTX_ARGX))) &&
             [[ ! $nparam && ( ! $_ble_local_lex_active || ${_ble_local_lex[i]-} == [A-Z]* ) ]]; then
         ble/syntax/parse/.native simple && continue
+        # Start a bounded mixed-script plan at the known empty command state.
+        # A short heredoc preamble can still reach its specialized parser first.
+        if ((i==0&&iN<=65536)) && [[ $- != *T* && ${text::512} != *'<<'* ]] &&
+             ! shopt -q extdebug; then
+          case ${text::512} in
+          ('#!'*|*'function '*|*'[['*|*'(('*)
+            ble/util/assign/mktmp
+            if builtin trap -p DEBUG RETURN ERR CHLD >| "$_ble_local_tmpfile" && [[ ! -s $_ble_local_tmpfile ]]; then
+              ble/syntax/parse/.mixed-ready && _ble_local_lex_wait=11
+            fi
+            ble/util/assign/rmtmp ;;
+          esac
+        fi
         ((inest<0?(simple_retry=i+1024):(nested_retry=i+1024)))
       elif ((i>=here_retry&&ctx==CTX_HERE0)); then
         ble/syntax/parse/.native heredoc && continue
@@ -6128,6 +6199,11 @@ function ble/syntax/parse {
     # here-document. Wait for several Bash steps before scanning the buffer.
     if [[ $native && ! $_ble_local_lex_tried && $_ble_syntax_bash_histc12 == '!^' ]] && ((i2-i>=512 && ++_ble_local_lex_wait==12)); then
       _ble_local_lex_tried=1
+      ble/syntax/parse/.mixed-ready || :
+      if ! ble/syntax/parse/.template-grammar plan; then
+        native=
+        continue
+      fi
       # Bash ranges such as [a-fA-F] can include accented letters in other
       # collations. The helper's ASCII mode still accepts ASCII-only input.
       case $_ble_local_native_collate in
@@ -6137,10 +6213,9 @@ function ble/syntax/parse {
       _ble_local_plan_flags="$_ble_bash_set $SHELLOPTS $BASHOPTS ${histchars-} ${_ble_syntax_bash_chars[CTX_ARGI]} ${_ble_syntax_bash_chars[CTX_QUOT]} ${_ble_syntax_bash_chars[CTX_EXPR]} ${_ble_syntax_bash_chars[CTX_PWORD]} ${_ble_syntax_bash_chars[CTX_PWORDR]}"
       [[ $_ble_bash_set == *u* ]] && _ble_local_plan_nounset=1
       if ((iN-i<=65536)) && [[ $- != *T* ]] && ! shopt -q extdebug &&
-         ble/syntax/parse/.template-grammar check &&
          _ble_local_plan_dir=$(command mktemp -d "$_ble_base_run/$$.syntax.templates.XXXXXXXX" 2>/dev/null) &&
          [[ ${_ble_local_plan_dir%/*} == "$_ble_base_run" && $_ble_local_plan_dir == "$_ble_base_run/$$.syntax.templates."???????? ]] &&
-         builtin trap -p DEBUG RETURN >| "$_ble_local_plan_dir/trace" && [[ ! -s $_ble_local_plan_dir/trace ]] &&
+         builtin trap -p DEBUG RETURN ERR CHLD >| "$_ble_local_plan_dir/trace" && [[ ! -s $_ble_local_plan_dir/trace ]] &&
          # A known custom loader is a useful place to stop a static span.
          # The per-frame check still handles any loader installed later.
          { ble/util/compgen _ble_local_plan_loaders -A function -- ble/variable#load-user-state/variable:
@@ -6148,7 +6223,7 @@ function ble/syntax/parse {
          ble/util/assign/consume '
           builtin printf %s "${text:i}" |
             "$_ble_base/bin/ble-native" syntax templates "$_ble_local_plan_dir" "$_ble_local_encoding" \
-              "${_ble_syntax_bash_chars[CTX_ARGI]}" "${_ble_syntax_bash_chars[CTX_QUOT]}" "$((i2-i))" "$i" "$_ble_bash" "$_ble_local_plan_nounset" "${_ble_syntax_bash_chars[CTX_EXPR]}" "${_ble_syntax_bash_chars[CTX_PWORD]}" "${_ble_syntax_bash_chars[CTX_PWORDR]}" "$-" "${_ble_local_plan_loaders[@]##*:}" 2>/dev/null' \
+              "${_ble_syntax_bash_chars[CTX_ARGI]}" "${_ble_syntax_bash_chars[CTX_QUOT]}" "$((i2-i))" "$i" "$_ble_bash" "$_ble_local_plan_nounset" "${_ble_syntax_bash_chars[CTX_EXPR]}" "${_ble_syntax_bash_chars[CTX_PWORD]}" "${_ble_syntax_bash_chars[CTX_PWORDR]}" "$-:$_ble_local_mixed_mode" "${_ble_local_plan_loaders[@]##*:}" 2>/dev/null' \
           'builtin mapfile -d "" -t -n "$((i2-i+1))" -O "$i" _ble_local_lex &&
            builtin mapfile -d "" -t -n "$((i2-i+2))" -O "$i" _ble_local_templates' &&
          [[ ${_ble_local_lex[i2]-} == end-lex-v1 && ${_ble_local_templates[i2]-} == done-templates-v2 ]]; then
@@ -6185,7 +6260,7 @@ function ble/syntax/parse {
 #%end
     if [[ ! $nparam && ${_ble_local_templates[i]-} == "$sstat" && -r $_ble_local_plan_dir/$i ]] &&
          [[ $- != *T* ]] && ! shopt -q extdebug && ! shopt -q nocasematch &&
-         ble/syntax/parse/.template-grammar check && builtin trap -p DEBUG RETURN >| "$_ble_local_plan_dir/trace" && [[ ! -s $_ble_local_plan_dir/trace ]]; then
+         ble/syntax/parse/.template-grammar plan && builtin trap -p DEBUG RETURN ERR CHLD >| "$_ble_local_plan_dir/trace" && [[ ! -s $_ble_local_plan_dir/trace ]]; then
       ble/syntax/parse/.template < "$_ble_local_plan_dir/$i" && continue
     fi
     # The array grammar can span either positional or designated entries.

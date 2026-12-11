@@ -8,8 +8,8 @@ use super::{scan, write_hints};
 mod expansions;
 #[path = "indexed.rs"]
 mod indexed;
-pub(super) use indexed::index_frame;
 use expansions::{ansi_quote, brace_list, dollar, parameter_operator, parameter_word, quoted_word};
+pub(super) use indexed::index_frame;
 use std::collections::{BTreeMap, HashSet};
 use std::fs::File;
 use std::io::{self, Read, Write};
@@ -26,7 +26,7 @@ fn err() -> io::Error {
 }
 const MODES: &[i64] = &[
     CTX_CMDX, CTX_CMDX1, CTX_ARGX, CTX_CONDX, CTX_ARGVX, CTX_CMDXE, CTX_VALX, CTX_FNAMEX,
-    CTX_CMDXT, CTX_ARGEX, CTX_CMDXV,
+    CTX_CMDXT, CTX_ARGEX, CTX_CMDXV, CTX_FARGX1, CTX_CMDXD0, CTX_CMDXD,
 ];
 #[derive(Clone, Copy, Default)]
 struct Hint {
@@ -35,6 +35,7 @@ struct Hint {
     look: usize,
 }
 struct Model {
+    mixed: bool,
     chars: Vec<char>,
     hints: Vec<Hint>,
     word_specials: HashSet<char>,
@@ -83,7 +84,7 @@ impl Model {
         };
         match h.kind {
             b's' | b'n' => {
-                if ctx == CTX_FNAMEX && h.kind == b'n' {
+                if matches!(ctx, CTX_FNAMEX | CTX_FARGX1) && h.kind == b'n' {
                     return None;
                 }
                 if h.kind == b'n'
@@ -94,13 +95,20 @@ impl Model {
                 {
                     e.ctx = CTX_CMDX
                 }
+                if ctx == CTX_CMDXD0 && h.kind == b'n' {
+                    e.ctx = CTX_CMDXD;
+                }
                 e.color = e.ctx;
             }
             b'c' => {
-                if ctx == CTX_FNAMEX {
+                if matches!(ctx, CTX_FNAMEX | CTX_FARGX1 | CTX_CMDXD | CTX_CMDXD0) {
                     return None;
                 }
                 e.color = ATTR_COMMENT;
+            }
+            b'e' if ctx == CTX_CMDXD0 && self.chars[i] == ';' && h.len == 1 => {
+                e.color = ATTR_DEL;
+                e.ctx = CTX_CMDXD;
             }
             b'e' | b'p' => {
                 if !matches!(
@@ -123,6 +131,14 @@ impl Model {
                     e.quoted = true;
                 }
                 match ctx {
+                    CTX_CMDXD | CTX_CMDXD0
+                        if self.chars[i..e.next] == ['d', 'o'] && h.kind == b'w' =>
+                    {
+                        e.ctx = CTX_CMDX1;
+                        e.word = CTX_CMDI;
+                        e.color = ATTR_KEYWORD_MID;
+                        return Some(e);
+                    }
                     CTX_ARGX => e.word = CTX_ARGI,
                     CTX_ARGVX => e.word = CTX_ARGVI,
                     CTX_ARGEX => e.word = CTX_ARGEI,
@@ -135,6 +151,18 @@ impl Model {
                         let name: String = self.chars[i..e.next].iter().collect();
                         e.word = CTX_CMDI;
                         match name.as_str() {
+                            "for"
+                                if self.mixed
+                                    && matches!(ctx, CTX_CMDX | CTX_CMDX1 | CTX_CMDXT) =>
+                            {
+                                let begin = skip_horizontal(&self.chars, e.next, self.end);
+                                if self.chars.get(begin..begin + 2) != Some(&['(', '(']) {
+                                    return None;
+                                }
+                                e.ctx = CTX_FARGX1;
+                                e.color = ATTR_KEYWORD_BEGIN;
+                                return Some(e);
+                            }
                             "time" | "for" | "select" | "case" | "coproc" => return None,
                             "if" | "while" | "until" | "function"
                                 if ctx != CTX_CMDXE && ctx != CTX_CMDXV =>
@@ -619,8 +647,27 @@ fn extended_command(
             while end < m.end && (plain(chars[end]) || chars[end] == ':') {
                 end += 1;
             }
+            // In a command such as tool-{arch}/run a plain identifier in
+            // braces opens Bash's tentative brace context. A list or range
+            // has different token boundaries and is left to the live parser.
+            let mut group = None;
+            if m.mixed && end > p && chars.get(end) == Some(&'{') {
+                let opening = end;
+                end += 1;
+                while end < m.end && chars[end].is_ascii_alphanumeric() {
+                    end += 1;
+                }
+                if end == opening + 1 || chars.get(end) != Some(&'}') || end >= m.end {
+                    return None;
+                }
+                end += 1;
+                group = Some((opening, end));
+                while end < m.end && plain(chars[end]) {
+                    end += 1;
+                }
+            }
             if end > p
-                && chars[p..end].iter().any(|c| matches!(c, ':' | '#'))
+                && (group.is_some() || chars[p..end].iter().any(|c| matches!(c, ':' | '#')))
                 && delimiter(chars.get(end))
             {
                 let mut k = end;
@@ -639,15 +686,29 @@ fn extended_command(
                         cur.look = cur.look.max(cur.i as i64 + 1);
                         db.put(0, cur.i, cur.stat());
                     }
-                    db.put(2, cur.i, CTX_CMDI);
-                    if chars[pos] == ':' {
-                        pos += 1;
+                    if let Some((_, after)) = group.filter(|(opening, _)| *opening == pos) {
+                        if m.brace_expansion {
+                            cur.push_nest(db, CTX_BRACE1, "none");
+                            db.put(2, cur.i, ATTR_BRACE);
+                            db.put(2, cur.i + 1, CTX_BRACE1);
+                        } else {
+                            db.put(2, cur.i, cur.ctx);
+                        }
+                        pos = after;
                     } else {
-                        while pos < end && plain(chars[pos]) {
+                        db.put(2, cur.i, cur.ctx);
+                        if chars[pos] == ':' {
                             pos += 1;
+                        } else {
+                            while pos < end && plain(chars[pos]) {
+                                pos += 1;
+                            }
                         }
                     }
                     cur.i = base + pos;
+                }
+                if cur.ctx == CTX_BRACE1 {
+                    cur.pop_nest(db)?;
                 }
                 cur.tree(db, CTX_CMDI, i as i64);
                 cur.wb = -1;
@@ -1048,12 +1109,17 @@ fn token(
         return arithmetic(db, m, base, cur);
     }
     if cur.wb < 0
-        && matches!(cur.ctx, CTX_CMDX | CTX_CMDX1 | CTX_CMDXT | CTX_CMDXC)
+        && matches!(
+            cur.ctx,
+            CTX_CMDX | CTX_CMDX1 | CTX_CMDXT | CTX_CMDXC | CTX_FARGX1
+        )
         && chars.get(p..p + 2) == Some(&['(', '('])
         && p + 2 <= m.end
     {
         db.put(2, i, ATTR_DEL);
-        cur.ctx = if db.version >= 50200 {
+        cur.ctx = if cur.ctx == CTX_FARGX1 {
+            CTX_CMDXD0
+        } else if db.version >= 50200 {
             CTX_CMDXE
         } else {
             CTX_ARGX0
@@ -1084,7 +1150,14 @@ fn token(
     }
     if matches!(
         cur.ctx,
-        CTX_CMDX | CTX_CMDX1 | CTX_CMDXT | CTX_CMDXE | CTX_CMDXC | CTX_CMDXV
+        CTX_CMDX
+            | CTX_CMDX1
+            | CTX_CMDXT
+            | CTX_CMDXE
+            | CTX_CMDXC
+            | CTX_CMDXV
+            | CTX_CMDXD
+            | CTX_CMDXD0
     ) {
         if matches!(h.kind, b'w' | b'b' | b'd') {
             db.observed_words.insert(chars[p..end].iter().collect());
@@ -1301,7 +1374,9 @@ pub(super) fn plan(args: &[&str]) -> io::Result<()> {
             look,
         };
     }
+    let mixed = flags.ends_with(":mixed");
     let m = Model {
+        mixed,
         chars,
         hints,
         word_specials: special.chars().collect(),
@@ -1339,6 +1414,11 @@ pub(super) fn plan(args: &[&str]) -> io::Result<()> {
         if m.chars.get(i) == Some(&'}') && i == line {
             next_parent = None;
         }
+        // At the start of the complete editor buffer, the command state and
+        // empty sibling list are known without inferring a preceding line.
+        if mixed && base == 0 && line == 0 {
+            seeds.push((0, CTX_CMDX, None, 1, None));
+        }
         if first == "function" && end < eol && matches!(m.chars[end], ' ' | '\t') {
             let mut n = end;
             while n < eol && matches!(m.chars[n], ' ' | '\t') {
@@ -1353,7 +1433,7 @@ pub(super) fn plan(args: &[&str]) -> io::Result<()> {
                     });
                 }
             }
-            seeds.push((end, CTX_FNAMEX, end, 1, parent));
+            seeds.push((end, CTX_FNAMEX, Some(end), 1, parent));
         } else if eol > line
             && i < end
             && end < limit
@@ -1372,7 +1452,7 @@ pub(super) fn plan(args: &[&str]) -> io::Result<()> {
                 _ => None,
             };
             if let Some((ctx, look)) = ctx {
-                seeds.push((end, ctx, end, look, parent));
+                seeds.push((end, ctx, Some(end), look, parent));
             }
         }
         if !first.is_empty() && first != "function" && !m.chars[i..eol].contains(&'}') {
@@ -1390,7 +1470,7 @@ pub(super) fn plan(args: &[&str]) -> io::Result<()> {
         // command name; unclosed commands or a different sibling never match.
         if seeds.is_empty() && i < eol {
             if let Some((child, ctx)) = previous_word {
-                seeds.push((i, ctx, child, 1, parent));
+                seeds.push((i, ctx, Some(child), 1, parent));
             }
         }
         if i < eol && m.chars[i] != '#' {
@@ -1414,7 +1494,7 @@ pub(super) fn plan(args: &[&str]) -> io::Result<()> {
         }
         if let Some(p) = next_parent {
             if i <= p.brace && p.brace < eol {
-                seeds.push((p.brace + 1, CTX_CMDX1, p.brace + 1, 1, Some(p)));
+                seeds.push((p.brace + 1, CTX_CMDX1, Some(p.brace + 1), 1, Some(p)));
             }
         }
         parent = next_parent;
@@ -1434,7 +1514,7 @@ pub(super) fn plan(args: &[&str]) -> io::Result<()> {
                 wb: -1,
                 wt: -1,
                 nest,
-                child: (base + child) as i64,
+                child: child.map_or(-1, |at| (base + at) as i64),
                 prev,
                 look: (p + look) as i64,
             };

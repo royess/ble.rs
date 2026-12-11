@@ -46,13 +46,35 @@ static int hidden_unset(const char *name) {
   return scope == global_variables && shadows > 0;
 }
 
+/* Classification may inspect both the visible value and a hidden global.
+   A lookup with a user-supplied getter or a nameref must run in its actual
+   parser frame. Inspect binding descriptors without evaluating their values. */
+static int passive_reads(WORD_LIST *names) {
+  if (!shell_variables || !global_variables) return 0;
+  for (; names; names = names->next) {
+    if (!names->word) return 0;
+    const char *name = names->word->word;
+    if (name[0] && !name[1] && strchr("0123456789@*#?$!-", name[0])) continue;
+    if (!name[0] || strspn(name, "_abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789") != strlen(name))
+      return 0;
+    int global_seen = 0;
+    for (VAR_CONTEXT *scope = shell_variables; scope; scope = scope->down) {
+      if (scope == global_variables) global_seen = 1;
+      BUCKET_CONTENTS *entry = scope->table ? hash_search(name, scope->table, 0) : 0;
+      if (!entry) continue;
+      SHELL_VAR *binding = entry->data;
+      if (!binding || nameref_p(binding) || binding->dynamic_value || binding->assign_func)
+        return 0;
+    }
+    if (!global_seen) return 0;
+  }
+  return 1;
+}
+
 static int visible_global(WORD_LIST *args) {
   static int signals[4];
   static int initialized;
   if (!args || !args->word || temporary_env) return 1;
-  int missing = !strcmp(args->word->word, "--hidden-unset");
-  if (missing) args = args->next;
-  if (!args || !args->word || args->next || !ordinary_name(args->word->word)) return 1;
   if (!initialized) {
     signals[0] = decode_signal("DEBUG", 0);
     signals[1] = decode_signal("RETURN", 0);
@@ -65,13 +87,18 @@ static int visible_global(WORD_LIST *args) {
   for (unsigned i = 0; i < sizeof(signals) / sizeof(signals[0]); ++i)
     if (signals[i] < 0 || signal_is_trapped(signals[i])) return 1;
 
+  if (!strcmp(args->word->word, "--passive-reads")) return !passive_reads(args->next);
+  int missing = !strcmp(args->word->word, "--hidden-unset");
+  if (missing) args = args->next;
+  if (!args || !args->word || args->next || !ordinary_name(args->word->word)) return 1;
   return !(missing ? hidden_unset(args->word->word) : ordinary_global(args->word->word));
 }
 
 static char *doc[] = {"Succeed when NAME is a directly visible, ordinary global binding.",
-                      "--hidden-unset succeeds for an absent global hidden by ordinary locals.", 0};
+                      "--hidden-unset succeeds for an absent global hidden by ordinary locals.",
+                      "--passive-reads accepts parameter names with no dynamic or indirect bindings.", 0};
 /* The loader requests a symbol tagged with the digest of its own executable. */
 struct builtin BLE_SCOPE_STRUCT = {
   "ble/builtin/visible-global", visible_global, BUILTIN_ENABLED, doc,
-  "ble/builtin/visible-global [--hidden-unset] NAME", 0
+  "ble/builtin/visible-global [--hidden-unset] NAME | --passive-reads [NAME ...]", 0
 };

@@ -153,7 +153,7 @@ fi
 (
   if (( _ble_bash >= 40400 )) &&
       { [[ $_ble_syntax_scope_status == ready ]] || ble/syntax/.enable-native-scope; }; then
-    ble/test/start-section 'ble/syntax/visible-global' 9
+    ble/test/start-section 'ble/syntax/visible-global' 11
     declare -g bletest_scope_value=global
     function scope-shadow {
       local bletest_scope_value
@@ -181,6 +181,12 @@ fi
     if [[ $bletest_scope_help == *--hidden-unset* ]]; then
       ble/test 'scope-missing && scope-readonly && ! builtin ble/builtin/visible-global --hidden-unset bletest_scope_value'
       ble/test 'scope-depth 19 && ! scope-depth 20'
+    fi
+    if [[ $bletest_scope_help == *--passive-reads* ]]; then
+      ble/test 'builtin ble/builtin/visible-global --passive-reads bletest_scope_value bletest_absent 1 "?"'
+      ble/test '(local -n bletest_indirect=bletest_scope_value
+                 ! builtin ble/builtin/visible-global --passive-reads bletest_scope_value bletest_indirect &&
+                 ! builtin ble/builtin/visible-global --passive-reads SECONDS)'
     fi
     ble/test '(builtin trap : CHLD; ! scope-missing)'
     function scope-nounset {
@@ -246,7 +252,7 @@ fi
 # Compare a reusable function-body template, including a dirty insertion
 # in front of an existing command and a callback that changes later syntax.
 if ((_ble_bash>=40400)); then
-  ble/test/start-section 'ble/syntax/templates' 21
+  ble/test/start-section 'ble/syntax/templates' 26
   (
     function template-edit {
       local bleopt_native_backend=$1 prefix=$'echo before\n' suffix='() { echo after; }'
@@ -326,6 +332,43 @@ if ((_ble_bash>=40400)); then
       input='$bletest_registration '$ret
       ble/test 'expected=$(indexed-edit bash) && actual=$(indexed-edit auto) &&
                 [[ $expected == *"registered "* && $actual == "$expected" ]]'
+    )
+
+    ble/test '(_ble_syntax_bash_chars[_ble_ctx_PWORD]+=a-z; ! ble/syntax/parse/.indexed-grammar)'
+    # Paste a mixed function, including an insertion before an existing suffix. Exercise partial updates inside a
+    # parameter pattern, a literal brace in a command, and an arithmetic loop.
+    ble/string#repeat $'function demo() {\n  local s=${s%%["$trim"]*}; bin-{arch} "$s"\n  for ((n=0;n<10;n++)); do echo ${s%[a-z0-9]*}; done\n}\n' 16
+    input=$ret
+    ble/test 'expected=$(template-edit bash) && actual=$(template-edit auto) && [[ $expected == "$actual" ]]'
+    ble/test '(set +B; shopt -s expand_aliases; alias "bin-{arch}=[[" &&
+               expected=$(template-edit bash) && actual=$(template-edit auto) && [[ $expected == "$actual" ]])'
+    (
+      # The loader installs a wrapper under the registered name mid-parse.
+      # Subsequent character classes must still call it at the canonical offsets.
+      ble/function#copy ble/syntax:bash/ctx-bracket-expression bletest/stock-bracket
+      function ble/variable#load-user-state/variable:bletest_install_bracket {
+        function ble/syntax:bash/ctx-bracket-expression {
+          printf 'bracket %s\n' "$i"
+          bletest/stock-bracket "$@"
+        }
+        __ble_var_set=set __ble_var_val=ok __ble_var_att=
+      }
+      input=$'echo "$bletest_install_bracket"\n'$input
+      ble/test 'expected=$(template-edit bash) && actual=$(template-edit auto) &&
+                [[ $expected == *"bracket "* && $actual == "$expected" ]]'
+    )
+    (
+      # Each accepted frame checks its alias list before applying variable
+      # attributes. An alternate classifier can change an alias while running.
+      ble/function#copy ble/syntax/highlight/vartype bletest/stock-vartype
+      function ble/syntax/highlight/vartype {
+        if [[ $1 == bletest_mark ]]; then alias tool=if; fi
+        bletest/stock-vartype "$@"
+      }
+      shopt -s expand_aliases
+      ble/string#repeat $'tool args; echo "$x"\n' 80
+      input=$'#!/bin/bash\necho "$bletest_mark"\n'$ret
+      ble/test 'expected=$(template-edit bash) && actual=$(template-edit auto) && [[ $expected == "$actual" ]]'
     )
 
     # The canonical parser tries an argument-class match before quotes;

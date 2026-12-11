@@ -39,6 +39,7 @@ enum Metric {
     Regional(usize),
     Extend,
     Joiner,
+    Variation(Option<usize>),
 }
 
 // The Bash textmap treats an ASCII base separately from its combining marks.
@@ -55,10 +56,11 @@ fn grapheme<'a>(
     } else {
         *metrics.get(&base).ok_or_else(invalid)?
     };
-    let width = match metric {
+    let base_width = match metric {
         Metric::Base(w) | Metric::Pictograph(w) | Metric::Regional(w) => w,
         _ => return Err(invalid()), // a leading mark may need a dotted-circle glyph
     };
+    let mut width = base_width;
     let mut bytes = base.len_utf8();
     // GB12/13 pair immediate regional indicators from the start of a run.
     let mut adjacent_regional = matches!(metric, Metric::Regional(_));
@@ -67,6 +69,13 @@ fn grapheme<'a>(
         for next in text[bytes..].chars() {
             match metrics.get(&next) {
                 Some(Metric::Regional(_)) if adjacent_regional => (),
+                Some(Metric::Variation(presentation)) => {
+                    // The ASCII fast path only extends the glyph; its width stays one.
+                    if !base.is_ascii() {
+                        width = presentation.unwrap_or(base_width);
+                    }
+                    after_joiner = false;
+                }
                 Some(Metric::Extend) => after_joiner = false,
                 Some(Metric::Joiner) if !base.is_ascii() => after_joiner = true,
                 Some(Metric::Pictograph(_))
@@ -143,6 +152,9 @@ pub fn run(args: &[OsString]) -> io::Result<()> {
             "r2" => Metric::Regional(2),
             "e" => Metric::Extend,
             "j" => Metric::Joiner,
+            "v" => Metric::Variation(None),
+            "v1" => Metric::Variation(Some(1)),
+            "v2" => Metric::Variation(Some(2)),
             _ => return Err(invalid()),
         };
         widths.insert(c, width);

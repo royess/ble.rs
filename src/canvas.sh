@@ -2639,7 +2639,7 @@ function ble/textmap#update/.short-functions {
   case $1 in
   (layout) _ble_local_names=(ble/util/isprint+ ble/function#suppress-stderr:ble/util/isprint+
     ble/textmap#update/.wrap ble/array#push ble/array#reserve-prototype) ;;
-  (regional) _ble_local_names=(ble/util/is-unicode-output ble/util/s2c ble/util/c2w ble/util/c2w:auto ble/util/c2w:east ble/util/c2w:west ble/util/c2w:musl ble/util/c2w:emacs ble/util/c2w/is-emoji
+  (graphemes) _ble_local_names=(ble/util/is-unicode-output ble/util/s2c ble/util/c2w ble/util/c2w:auto ble/util/c2w:east ble/util/c2w:west ble/util/c2w:musl ble/util/c2w:emacs ble/util/c2w/is-emoji
     ble/unicode/c2w ble/unicode/EmojiStatus ble/unicode/GraphemeCluster/match ble/unicode/GraphemeCluster/extend-ascii
     ble/unicode/GraphemeCluster/s2break-right ble/unicode/GraphemeCluster/c2break
     ble/unicode/GraphemeCluster/s2break/.wa-bash43bug-uFFFF ble/unicode/GraphemeCluster/s2break/.wa-cygwin-LSG
@@ -2657,16 +2657,16 @@ function ble/textmap#update/.short-functions {
 }
 if ((_ble_bash>=40400)); then
   ble/textmap#update/.short-functions layout _ble_textmap_short_layout
-  ble/textmap#update/.short-functions regional _ble_textmap_regional_functions
+  ble/textmap#update/.short-functions graphemes _ble_textmap_grapheme_functions
   ble/textmap#update/.short-functions plain _ble_textmap_short_plain
 fi
 
-# Regional indicators previously used the scalar Bash layout, including its
-# user width and grapheme hooks. Admit only an ordinary, complete repaint.
-function ble/textmap#update/.can-use-regional {
+# Regional indicators and variation selectors use the scalar width and
+# grapheme hooks. Admit only an ordinary, complete repaint.
+function ble/textmap#update/.can-use-graphemes {
   if [[ -s $1 ]]; then : >| "$1"; return 1; fi
   ((dbeg==0&&dend0==0&&dend==iN)) &&
-    [[ $bleopt_grapheme_cluster && :$bleopt_emoji_opts: == *:ri:* && $- != *[Tx]* && $_ble_term_el$_ble_term_nl ]] &&
+    [[ $bleopt_grapheme_cluster && $- != *[Tx]* && $_ble_term_el$_ble_term_nl ]] &&
     ! shopt -q extdebug && ! shopt -q nocasematch && builtin test "$_ble_util_rex_isprint" = '^[ -~]+' &&
     ble/textmap#update/.check-tab-padding "$text" "$it" || return 1
   case $bleopt_char_width_mode in (auto|east|west|musl|emacs) ;; (*) return 1 ;; esac
@@ -2675,8 +2675,8 @@ function ble/textmap#update/.can-use-regional {
     [[ $_ble_local_defs == 'declare -f ble/textmap#update' ]] &&
     ble/textmap#update/.short-functions layout _ble_local_defs &&
     builtin test "$_ble_local_defs" = "$_ble_textmap_short_layout" &&
-    ble/textmap#update/.short-functions regional _ble_local_defs &&
-    builtin test "$_ble_local_defs" = "$_ble_textmap_regional_functions" || return 1
+    ble/textmap#update/.short-functions graphemes _ble_local_defs &&
+    builtin test "$_ble_local_defs" = "$_ble_textmap_grapheme_functions" || return 1
   if ! ble/textmap#update/.is-native-ascii "$last"; then
     ble/util/s2c "$last"; ble/unicode/GraphemeCluster/c2break "$ret"
     case $ret in
@@ -2689,7 +2689,7 @@ function ble/textmap#update/.can-use-regional {
 
 # Shell geometry advances in 256-character windows. A grapheme extending
 # past the boundary has empty continuation glyphs and delays the next window.
-function ble/textmap#update/.regional-final-match {
+function ble/textmap#update/.grapheme-final-match {
   local j=0
   while ((j+256<iN)); do
     ((j+=256))
@@ -2778,7 +2778,7 @@ function ble/textmap#update/.read-native-records {
 ## Calculate the entire dirty suffix in bulk. The Bash loop handles
 ## incremental updates with a reusable tail, relative movement and clusters.
 function ble/textmap#update/.native {
-  local span=${text:dbeg} size=$((iN-dbeg)) _ble_local_regional=
+  local span=${text:dbeg} size=$((iN-dbeg)) _ble_local_stock_clusters=
   local -a widths=()
   if ! ble/textmap#update/.is-native-ascii "$span"; then
     [[ $_ble_util_locale_encoding == UTF-8 ]] && ((_ble_unicode_GraphemeCluster_ucs4len==1)) || return 1
@@ -2797,19 +2797,30 @@ function ble/textmap#update/.native {
       ("$_ble_unicode_GraphemeClusterBreak_Other") ;;
       ("$_ble_unicode_GraphemeClusterBreak_Pictographic") kind=p ;;
       ("$_ble_unicode_GraphemeClusterBreak_Regional_Indicator")
-        if [[ ! $_ble_local_regional ]]; then
-          builtin trap -p DEBUG RETURN ERR CHLD >| "$_ble_base_run/$$.$BASHPID.layout-traps" &&
-            ble/textmap#update/.can-use-regional "$_ble_base_run/$$.$BASHPID.layout-traps" || return 1
-          _ble_local_regional=1
-        fi
+        [[ :$bleopt_emoji_opts: == *:ri:* ]] || return 1
         kind=r ;;
       ("$_ble_unicode_GraphemeClusterBreak_ZWJ") kind=j ;;
       ("$_ble_unicode_GraphemeClusterBreak_Extend"|"$_ble_unicode_GraphemeClusterBreak_InCB_Extend"|"$_ble_unicode_GraphemeClusterBreak_InCB_Linker")
-        ((code!=65038&&code!=65039)) || return 1 # variation selectors affect the base width
-        kind=e ;;
+        kind=e
+        if ((code==65038||code==65039)); then
+          # The alphabet is sorted. At the first selector the scalar fallback
+          # has already cached every preceding base width. Later bases could
+          # instead acquire their text width on first use in a cluster.
+          [[ ${codes[${#codes[@]}-1]} == 6503[89] ]] || return 1
+          kind=v
+          if ((code==65039)) && [[ :$bleopt_emoji_opts: == *:epvs:* ]]; then
+            kind=v${bleopt_emoji_width:-2}
+            [[ $kind == v[12] ]] || return 1
+          fi
+        fi ;;
       (*) return 1 ;;
       esac
-      if [[ $kind == [je] ]]; then
+      if [[ ! $_ble_local_stock_clusters && ( $kind == r || $kind == v* ) ]]; then
+        builtin trap -p DEBUG RETURN ERR CHLD >| "$_ble_base_run/$$.$BASHPID.layout-traps" &&
+          ble/textmap#update/.can-use-graphemes "$_ble_base_run/$$.$BASHPID.layout-traps" || return 1
+        _ble_local_stock_clusters=1
+      fi
+      if [[ $kind == [je] || $kind == v* ]]; then
         [[ $bleopt_grapheme_cluster ]] || return 1
         ble/array#push widths "$code:$kind"
         continue
@@ -2827,9 +2838,9 @@ function ble/textmap#update/.native {
     _ble_local_writer='"$_ble_base/bin/ble-native" layout --here-string "${_ble_local_layout_args[@]}" <<< "$span"'
   fi
   ble/util/assign/consume "$_ble_local_writer"' 2>/dev/null' 'ble/textmap#update/.read-native' || return 1
-  if [[ $_ble_local_regional ]]; then
+  if [[ $_ble_local_stock_clusters ]]; then
     ble/array#reserve-prototype "$iN"
-    ble/textmap#update/.regional-final-match
+    ble/textmap#update/.grapheme-final-match
     return 0
   fi
   # The plain layer clears LC_ALL for its ASCII range comparisons. Keep its

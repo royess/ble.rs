@@ -643,7 +643,7 @@ ble/test/end-section
 
 #------------------------------------------------------------------------------
 
-ble/test/start-section 'ble/canvas/textmap' 38
+ble/test/start-section 'ble/canvas/textmap' 41
 
 function ble/test:canvas/textmap {
   local text=$1
@@ -782,6 +782,31 @@ function ble/test:canvas/textmap {
   snapshot bash "$input"; expected=$result expected_match=$layout_match
   snapshot auto "$input"
   ble/test '[[ $result == "$expected" && $layout_match == "$expected_match" ]]'
+  (
+    bleopt emoji_opts=epvs:tpvs char_width_mode=west char_width_version=14.0
+    ble/string#repeat $'A\uFE0F ⚠\uFE0F\uFE0E ✈\uFE0E\uFE0F 界\uFE0F\uFE0E ❤\uFE0E\u0301\t\n' 90
+    sample=$ret'tail'
+    for width in 1 2; do
+      bleopt emoji_width="$width"
+      snapshot bash "$sample"; expected=$result expected_match=$layout_match
+      snapshot auto "$sample"
+      ble/test '[[ $result == "$expected" && $layout_match == "$expected_match" ]]'
+    done
+
+    # The first emoji selector can supply a width without caching the base.
+    # A subsequent text selector on that base must still see its text width.
+    function two-presentations {
+      ble/util/c2w/clear-cache
+      snapshot "$1" "$prefix"$'🙂\uFE0Fend'
+      builtin printf '%s\n' "$result" "$layout_match" "${_ble_util_c2w_cache[128578]-}"
+      snapshot "$1" "$prefix"$'🙂\uFE0Eend'
+      builtin printf '%s\n' "$result" "$layout_match" "${_ble_util_c2w_cache[128578]-}"
+    }
+    bleopt emoji_width=1
+    ble/string#repeat x 1200; prefix=$ret
+    expected=$(two-presentations bash)
+    ble/test 'actual=$(two-presentations auto) && [[ $actual == "$expected" ]]'
+  )
   (
     # A tailored break table and a case-folded ASCII range both require the
     # Bash character loop. U+017F case-folds to the ASCII letter s.

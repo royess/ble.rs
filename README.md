@@ -29,6 +29,8 @@ source ./out/ble.sh
 
 The submodule override points the fork's relative `contrib` URL back to the upstream repository. The build puts the helper at `out/bin/ble-native`. A plain `make` detects Cargo automatically. The resulting installation runs without a Rust toolchain.
 
+On Linux, a C compiler and matching Bash development headers discoverable through `pkg-config bash` also build `ble-native-scope.so`. This small adapter lets the editor check Bash's live variable table during a large paste. It loads only in the exact Bash executable used for the build. Other Bash builds use the shell's usual scope check.
+
 In the trial session, use `bleopt native_backend=bash` to select Bash and `bleopt native_backend=auto` to re-enable the helper. Run `exit` to leave the session.
 
 ## Reproduce the measurements

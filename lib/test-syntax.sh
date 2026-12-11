@@ -148,6 +148,34 @@ if ((_ble_bash>=40400)); then
 fi
 
 
+# A matching optional adapter must decline ambiguous bindings so the caller
+# can run the original readonly/local probe, including any trap effects.
+(
+  if (( _ble_bash >= 40400 )) &&
+      { [[ $_ble_syntax_scope_status == ready ]] || ble/syntax/.enable-native-scope; }; then
+    ble/test/start-section 'ble/syntax/visible-global' 4
+    declare -g bletest_scope_value=global
+    function scope-shadow {
+      local bletest_scope_value
+      ! builtin ble/builtin/visible-global bletest_scope_value
+    }
+    ble/test 'builtin ble/builtin/visible-global bletest_scope_value && scope-shadow'
+    ble/test 'declare -gn bletest_scope_ref=bletest_scope_value && ! builtin ble/builtin/visible-global bletest_scope_ref'
+    ble/test '! bletest_scope_value=temporary builtin ble/builtin/visible-global bletest_scope_value'
+    function observe-scope {
+      local bleopt_native_backend=$1 _ble_local_native_scope=1
+      bletest_scope_value=before
+      builtin trap 'bletest_scope_value=after' CHLD
+      ble/variable#is-global bletest_scope_value
+      builtin trap - CHLD
+      ret=$bletest_scope_value
+    }
+    # Some Bash releases deliver CHLD immediately after the scope probe.
+    ble/test 'observe-scope bash && expected=$ret && observe-scope auto && [[ $ret == "$expected" ]]'
+    ble/test/end-section
+  fi
+)
+
 # Escapes in a double quote create restart points even when the entire
 # embedded program is one shell word. Insert a quote inside the parsed span.
 if ((_ble_bash>=40400)); then

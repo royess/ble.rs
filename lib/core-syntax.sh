@@ -5484,6 +5484,37 @@ function ble/syntax/parse/check-end {
   [[ ${_ble_syntax_context_end[ctx]} ]] && "${_ble_syntax_context_end[ctx]}"
 }
 
+# Try the optional scope adapter once. Its exported symbol identifies the
+# Bash executable it was built for, including vendor patches and build flags.
+_ble_syntax_scope_status=
+function ble/syntax/.enable-native-scope {
+  [[ ! $_ble_syntax_scope_status ]] || return 1
+  _ble_syntax_scope_status=unavailable
+  local module=$_ble_base/bin/ble-native-scope.so image=/proc/${BASHPID:-$$}/exe
+  [[ -s $module && -r $image && $- != *T* ]] && ! shopt -q extdebug &&
+    ! builtin type -t ble/builtin/visible-global &>/dev/null || return 1
+  local traps=$_ble_base_run/$$.$BASHPID.scope-traps
+  builtin trap -p DEBUG RETURN ERR CHLD >| "$traps" || return 1
+  if [[ -s $traps ]]; then
+    : >| "$traps"
+    return 1
+  fi
+  local digest
+  digest=$(command -p sha256sum "$image" 2>/dev/null) || return 1
+  digest=${digest%% *}
+  [[ ${#digest} == 64 && $digest != *[!0-9a-f]* ]] || return 1
+  if (builtin enable -f "$module" "ble_scope_$digest" &&
+      builtin ble/builtin/visible-global _ble_syntax_scope_status &&
+      local _ble_syntax_scope_status=shadow &&
+      ! builtin ble/builtin/visible-global _ble_syntax_scope_status) &>/dev/null &&
+      builtin enable -f "$module" "ble_scope_$digest" 2>/dev/null; then
+    _ble_syntax_scope_status=ready
+    blehook unload!='builtin enable -d ble/builtin/visible-global &>/dev/null'
+    return 0
+  fi
+  return 1
+}
+
 # Parse a supported run into the same character-indexed tables the Bash
 # parser uses. All indices and boundaries refer to the original text.
 function ble/syntax/parse/.native {
@@ -5943,11 +5974,11 @@ function ble/syntax/parse {
   local -a _ble_local_templates=()
   local _ble_local_plan_dir= _ble_local_plan_flags= _ble_local_plan_nounset=0
   local _ble_local_lex_wait=0 _ble_local_lex_tried= _ble_local_lex_active= _ble_local_encoding=ascii _ble_local_uchar=$'\360\237\230\200'
-  local native= simple_retry=$i1 nested_retry=$i1 here_retry=$i1 quote_retry=$i1
+  local native= _ble_local_native_scope= simple_retry=$i1 nested_retry=$i1 here_retry=$i1 quote_retry=$i1
   if ((_ble_bash>=40400&&i2-i1>=1024)) &&
        [[ $bleopt_native_backend == auto && $_ble_syntax_lang == bash && ! $bleopt_syntax_debug &&
           -x $_ble_base/bin/ble-native ]] && ! shopt -q nocasematch && ble/syntax/parse/.template-grammar check; then
-    native=1
+    native=1 _ble_local_native_scope=1
   fi
 #%if !release
   local debug_p1
@@ -8850,10 +8881,10 @@ function ble/highlight/layer:syntax/update {
   fi
 #%end
 
-  local ble_highlight_native_batch= ble_highlight_native_full=
+  local ble_highlight_native_batch= ble_highlight_native_full= _ble_local_native_scope=
   if ((_ble_bash>=40400&&DMIN>=0&&DMAX-DMIN>=1024)) &&
       [[ $player == plain && $_ble_syntax_lang == bash && $bleopt_native_backend == auto && -x $_ble_base/bin/ble-native ]]; then
-    ble_highlight_native_batch=1
+    ble_highlight_native_batch=1 _ble_local_native_scope=1
     ((DMIN==0&&DMAX0==0&&DMAX==iN)) && ble_highlight_native_full=1
   fi
   ble/cmdspec/initialize # load chroma

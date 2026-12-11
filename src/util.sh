@@ -502,6 +502,12 @@ function ble/is-transformed { ble/variable#has-attr "$1" luc; }
 function ble/variable#is-declared { [[ ${!1+set} ]] || declare -p "$1" &>/dev/null; }
 function ble/variable#is-global/.test { ! local "$1"; }
 function ble/variable#is-global {
+  if [[ ${_ble_local_native_scope-} && $bleopt_native_backend == auto &&
+        $_ble_syntax_scope_status != unavailable && $1 == [a-z_]* ]] &&
+      { [[ $_ble_syntax_scope_status == ready ]] || ble/syntax/.enable-native-scope; } &&
+      builtin ble/builtin/visible-global "$1" 2>/dev/null; then
+    return 0
+  fi
   (builtin readonly "$1"; ble/variable#is-global/.test "$1") 2>/dev/null
 }
 function ble/variable#copy-state {

@@ -69,12 +69,17 @@ NATIVE ?= auto
 cargo_available := $(shell command -v "$(CARGO)" 2>/dev/null)
 native_suffix := $(if $(filter Windows_NT,$(OS)),.exe)
 native_binary := $(OUTDIR)/bin/ble-native$(native_suffix)
+native_scope := $(OUTDIR)/bin/ble-native-scope.so
 native_enabled := $(NATIVE)
 ifeq ($(NATIVE),auto)
   native_enabled := $(if $(or $(wildcard $(native_binary)),$(cargo_available)),yes,no)
 endif
 ifeq ($(native_enabled),yes)
   native_outputs := $(native_binary)
+  scope_inputs := $(shell bash make/bash-scope.sh inputs "$(CC)" 2>/dev/null)
+  ifneq ($(strip $(scope_inputs) $(wildcard $(native_scope))),)
+    native_outputs += $(native_scope)
+  endif
 endif
 
 outdirs += $(OUTDIR)/bin
@@ -87,6 +92,11 @@ $(native_binary): $(native_sources) | $(OUTDIR)/bin
 
 .PHONY: native
 native: $(native_binary)
+ifneq ($(scope_inputs),)
+$(native_scope): native/bash-scope.c make/bash-scope.sh $(scope_inputs) | $(OUTDIR)/bin
+	bash make/bash-scope.sh build "$(CC)" "$@"
+native: $(native_scope)
+endif
 
 outfiles+=$(OUTDIR)/ble.sh
 -include $(OUTDIR)/ble.dep
@@ -305,7 +315,7 @@ install-files := \
   $(INSDIR)/cache.d $(INSDIR)/run
 install: $(install-files)
 uninstall:
-	bash make_command.sh uninstall $(sort $(install-files) $(INSDIR)/bin/ble-native$(native_suffix))
+	bash make_command.sh uninstall $(sort $(install-files) $(INSDIR)/bin/ble-native$(native_suffix) $(INSDIR)/bin/ble-native-scope.so)
 .PHONY: install uninstall
 
 $(insfiles): $(INSDIR)/%: $(OUTDIR)/%
@@ -318,7 +328,7 @@ $(INSDIR)/cache.d $(INSDIR)/run:
 	mkdir -p $@ && chmod a+rwxt $@
 
 clean:
-	-rm -rf $(outfiles) $(outfiles-doc) $(outfiles-license) $(OUTDIR)/ble.dep $(native_binary)
+	-rm -rf $(outfiles) $(outfiles-doc) $(outfiles-license) $(OUTDIR)/ble.dep $(native_binary) $(native_scope)
 .PHONY: clean
 
 dist: $(outfiles) $(outfiles-doc) $(outfiles-license)

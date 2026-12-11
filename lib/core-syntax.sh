@@ -8664,6 +8664,8 @@ function ble/highlight/layer:syntax/word/.indexed-run {
   local definition
   ble/util/assign definition 'builtin declare -f -- "${_ble_syntax_indexed_painters[@]}"' &&
     builtin test "$definition" = "$_ble_syntax_indexed_painter_defs" || return 1
+  # ti already points past the current tree cell. Keep the iterator at the
+  # first unhandled cell so its ordinary callback sees the original state.
   local j=$((ti-1)) first=$wend low= last= item e cell word n prefix operator span rhs value attr
   local quote_ok= cache_ok= width previous
   for ((;j<${#ble_highlight_tree_ends[@]};j++)); do
@@ -8682,6 +8684,7 @@ function ble/highlight/layer:syntax/word/.indexed-run {
     rhs=${word:prefix}
     operator='='; [[ ${word:prefix-2:2} == '+=' ]] && operator='+='
     span=$((prefix-${#operator}))
+    ((span>=3)) || break
     [[ ${word::1} == '[' && ${word:1:span-2} != *[!0123456789]* &&
        ${word:span-1:${#operator}+1} == "]$operator" &&
        ${text:e-n:n} == "$word" && ${_ble_syntax_nest[e-n]-} &&

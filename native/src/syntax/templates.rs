@@ -1464,19 +1464,11 @@ pub(super) fn plan(args: &[&str]) -> io::Result<()> {
             && m.hints[i].kind == b'w'
             && m.hints[i].len == end - i
         {
-            let h = m.hints[i];
-            let ctx = match first.as_str() {
-                "if" | "while" | "until" | "then" | "else" | "elif" | "do" => Some((CTX_CMDX1, 1)),
-                "fi" | "done" | "esac" => Some((CTX_CMDXE, 1)),
-                "local" | "declare" | "typeset" | "export" | "readonly" | "alias" => {
-                    Some((CTX_ARGVX, h.look.max(1)))
-                }
-                "eval" => Some((CTX_ARGEX, h.look.max(1))),
-                _ if h.look > 0 => Some((CTX_ARGX, h.look)),
-                _ => None,
-            };
-            if let Some((ctx, look)) = ctx {
-                seeds.push((end, ctx, Some(end), look, parent));
+            // Use the same command transition as the frame parser. A seed in
+            // an impossible state can mask later usable starts in its range.
+            if let Some(edge) = m.edge(i, CTX_CMDX) {
+                let look = edge.look.saturating_sub(end).max(1);
+                seeds.push((end, edge.ctx, Some(end), look, parent));
             }
         }
         if !first.is_empty() && first != "function" && !m.chars[i..eol].contains(&'}') {
@@ -1514,7 +1506,11 @@ pub(super) fn plan(args: &[&str]) -> io::Result<()> {
             } else {
                 CTX_CMDX
             };
-            previous_word = Some((last, ctx));
+            // A trailing control operator leaves the last word farther back.
+            previous_word = match &m.chars[i..last] {
+                [.., '&', '&'] | [.., '|', '|'] => None,
+                _ => Some((last, ctx)),
+            };
         }
         if let Some(p) = next_parent {
             if i <= p.brace && p.brace < eol {

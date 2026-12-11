@@ -403,7 +403,7 @@ fi
 # Compare a reusable function-body template, including a dirty insertion
 # in front of an existing command and a callback that changes later syntax.
 if ((_ble_bash>=40400)); then
-  ble/test/start-section 'ble/syntax/templates' 37
+  ble/test/start-section 'ble/syntax/templates' 38
   (
     function template-edit {
       local bleopt_native_backend=$1 prefix=$'echo before\n' suffix='() { echo after; }'
@@ -413,6 +413,12 @@ if ((_ble_bash>=40400)); then
       declare -p "${_ble_syntax_VARNAMES[@]}"
     }
     ble/string#repeat $'function f:one { if [[ "$x" == ok ]]; then echo "$x"; fi; }\nfunction ns/f { return 0; }\n' 23
+    input=$ret'func '
+    ble/test 'expected=$(template-edit bash) && actual=$(template-edit auto) && [[ $actual == "$expected" ]]'
+
+    # The planner resumes inside a loop or after a multiline control
+    # operator. Both the new interior frame and the old suffix need exact links.
+    ble/string#repeat $'function seed {\n  for item in a b; do\n    echo "$item"\n  done\n  [[ -n $item ]] &&\n    ((n++))\n  [[ -z $item ]] ||\n    echo done\n}\n' 10
     input=$ret'func '
     ble/test 'expected=$(template-edit bash) && actual=$(template-edit auto) && [[ $actual == "$expected" ]]'
 

@@ -514,9 +514,35 @@ function ble/variable#copy-state {
 }
 
 _ble_array_prototype=()
+## Set COUNT consecutive array cells to empty strings starting at BEG.
+## mapfile buffers regular files, including on Bash releases that read
+## here-strings byte by byte. Use one block of newlines for all the arrays.
+function ble/array#fill-empty-batch {
+  local _ble_local_beg=$1 _ble_local_count=$2 _ble_local_array
+  shift 2
+  local _ble_local_lines=$'\n' _ble_local_tmpfile _ble_local_status=1
+  while ((${#_ble_local_lines}<_ble_local_count)); do
+    _ble_local_lines=$_ble_local_lines$_ble_local_lines
+  done
+  ble/util/assign/mktmp
+  if builtin printf '%.*s' "$_ble_local_count" "$_ble_local_lines" >| "$_ble_local_tmpfile"; then
+    _ble_local_status=0
+    for _ble_local_array; do
+      builtin mapfile -t -O "$_ble_local_beg" -n "$_ble_local_count" "$_ble_local_array" < "$_ble_local_tmpfile" ||
+        { _ble_local_status=1; break; }
+    done
+  fi
+  ble/util/assign/rmtmp
+  return "$_ble_local_status"
+}
+
 function ble/array#reserve-prototype {
-  local n=$1 i
-  for ((i=${#_ble_array_prototype[@]};i<n;i++)); do
+  local n=$1 i=${#_ble_array_prototype[@]}
+  if ((_ble_bash>=40000&&n-i>=1024)) && [[ $_ble_util_assign_base ]] &&
+      ble/array#fill-empty-batch "$i" "$((n-i))" _ble_array_prototype; then
+    return 0
+  fi
+  for ((;i<n;i++)); do
     _ble_array_prototype[i]=
   done
 }
@@ -2692,6 +2718,17 @@ function ble/util/assign/rmtmp {
 #%else
   >| "$_ble_local_tmpfile"
 #%end
+}
+## Run the reader only after its producer succeeds. A regular file lets
+## successive mapfile -n calls consume separate sections of a batch.
+function ble/util/assign/consume {
+  local _ble_local_tmpfile _ble_local_status
+  ble/util/assign/mktmp
+  builtin eval -- "$1" >| "$_ble_local_tmpfile" &&
+    builtin eval -- "$2" < "$_ble_local_tmpfile"
+  _ble_local_status=$?
+  ble/util/assign/rmtmp
+  return "$_ble_local_status"
 }
 if ((_ble_bash>=50300)); then
   function ble/util/assign {

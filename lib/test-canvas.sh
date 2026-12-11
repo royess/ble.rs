@@ -643,7 +643,7 @@ ble/test/end-section
 
 #------------------------------------------------------------------------------
 
-ble/test/start-section 'ble/canvas/textmap' 10
+ble/test/start-section 'ble/canvas/textmap' 14
 
 function ble/test:canvas/textmap {
   local text=$1
@@ -694,6 +694,48 @@ function ble/test:canvas/textmap {
   snapshot bash "$input"$'e\u0301'; expected=$result
   snapshot auto "$input"$'e\u0301'
   ble/test '[[ $result == "$expected" ]]'
+  ble/string#repeat $'👩‍💻\t文\u0301e\u0301\n' 180
+  input=$ret
+  snapshot bash "$input"; expected=$result
+  snapshot auto "$input"
+  ble/test '[[ $result == "$expected" ]]'
+  bleopt emoji_opts=''
+  snapshot bash "$input"; expected=$result
+  snapshot auto "$input"
+  ble/test '[[ $result == "$expected" ]]'
+)
+
+(
+  # The process exits successfully with a malformed frame. Its positions
+  # match the new cursor column at the splice, so Bash will reuse the old
+  # tail, including its glyphs, after rejecting the footer.
+  function ble/textmap#update/.native {
+    attempted=1
+    local size=$((iN-dbeg)) j
+    ble/textmap#update/.read-native < <(
+      for ((j=0;j<size;j++)); do builtin printf '0 0 0\0'; done
+      for ((j=0;j<size;j++)); do builtin printf '!\0'; done)
+  }
+  function after-replacement {
+    local bleopt_native_backend=bash COLUMNS=11
+    local prefix=$'p\n' tail=$'tail\txyz\nline'
+    ble/test:canvas/textmap "$prefix$2$tail"
+    local x=0 y=0
+    _ble_textmap_dbeg=${#prefix}
+    _ble_textmap_dend0=$((${#prefix}+${#2}))
+    _ble_textmap_dend=$((${#prefix}+${#inserted}))
+    bleopt_native_backend=$1
+    attempted=
+    ble/textmap#update "$prefix$inserted$tail"
+    result=$(declare -p _ble_textmap_pos _ble_textmap_glyph _ble_textmap_ichg x y)
+  }
+  ble/string#repeat $'x\n' 600
+  inserted=$ret
+  for old in '' "$inserted$inserted"; do
+    after-replacement bash "$old"; expected=$result
+    after-replacement auto "$old"
+    ble/test '[[ $result == "$expected" ]] && { ((_ble_bash<40400)) || [[ ! -x $_ble_base/bin/ble-native || $attempted ]]; }'
+  done
 )
 
 #------------------------------------------------------------------------------

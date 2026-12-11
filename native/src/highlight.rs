@@ -1,0 +1,397 @@
+use std::collections::BTreeMap;
+use std::ffi::OsString;
+use std::io::{self, Read, Write};
+use std::ops::RangeInclusive;
+
+fn unsupported() -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, "unsupported highlight table")
+}
+
+fn number(s: &str) -> io::Result<usize> {
+    s.parse().map_err(|_| unsupported())
+}
+
+// Group literal basenames by their actual parsed context. The caller runs the
+// normal shell classifier on one representative per group, after checking the
+// active aliases and command-specific highlighters.
+fn literal_word(word: &str) -> bool {
+    !word.is_empty()
+        && !word.starts_with('-')
+        && word.chars().all(|c| {
+            c.is_ascii_alphanumeric()
+                || matches!(c, '_' | '.' | '-' | '+' | '@' | '/')
+                || (!c.is_ascii() && !c.is_control())
+        })
+}
+
+fn literal_groups(
+    input: &str,
+    command: &str,
+    argument: &str,
+    check_missing: bool,
+    out: &mut impl Write,
+) -> io::Result<()> {
+    let mut fields = input.split_terminator('\0');
+    let text = fields.next().ok_or_else(unsupported)?;
+    let tree = fields.next().ok_or_else(unsupported)?;
+    let attrs: Vec<_> = fields.next().ok_or_else(unsupported)?.split('\n').collect();
+    let mut offsets: Vec<_> = text.char_indices().map(|(index, _)| index).collect();
+    if fields.next().is_some() || attrs.len() != offsets.len() {
+        return Err(unsupported());
+    }
+    offsets.push(text.len());
+    let mut groups = BTreeMap::new();
+    let mut commands = vec![None; attrs.len() + 1];
+    let mut remaining = false;
+    let mut words = 0;
+    let mut end = 0usize;
+    for entry in tree.split('\n') {
+        end += 1;
+        if entry.is_empty() {
+            continue;
+        }
+        let mut fields = entry.split_ascii_whitespace();
+        let kind = fields.next().ok_or_else(unsupported)?;
+        let len = number(fields.next().ok_or_else(unsupported)?)?;
+        let begin = end.checked_sub(len).ok_or_else(unsupported)?;
+        let byte_end = *offsets.get(end).ok_or_else(unsupported)?;
+        let word = &text[offsets[begin]..byte_end];
+        let child = fields.next();
+        let prev = fields.next().ok_or_else(unsupported)?;
+        let attr = fields.next().ok_or_else(unsupported)?;
+        // Follow the very same previous-sibling offsets that Bash uses to
+        // recover the command for an argument. Unknown contexts stay in Bash.
+        commands[end] = if kind == command {
+            literal_word(word).then_some(word)
+        } else {
+            prev.parse::<usize>()
+                .ok()
+                .and_then(|distance| end.checked_sub(distance))
+                .and_then(|previous| commands[previous])
+        };
+        if fields.next().is_some()
+            || !matches!(child, Some("-1"))
+            || (kind != command && kind != argument)
+            || attr != "-"
+            || !literal_word(word)
+        {
+            remaining = true;
+            continue;
+        }
+        if let Some(cmd) = commands[end] {
+            groups
+                .entry((cmd, kind, word, attrs[begin]))
+                .or_insert_with(Vec::new)
+                .push(end);
+            words += 1;
+        } else {
+            remaining = true;
+        }
+    }
+    if end != attrs.len() || words < 16 {
+        return Err(unsupported());
+    }
+    writeln!(out, "{}", if remaining { "partial" } else { "full" })?;
+    // Absent basename arguments all receive the default word color. lstat
+    // keeps dangling symlinks in the group that Bash will resolve normally.
+    let mut missing = BTreeMap::<_, Vec<_>>::new();
+    for ((cmd, kind, word, _), ends) in groups {
+        if check_missing
+            && kind == argument
+            && !word.contains('/')
+            && std::fs::symlink_metadata(word)
+                .is_err_and(|error| error.kind() == io::ErrorKind::NotFound)
+        {
+            missing.entry(cmd).or_default().extend(ends);
+            continue;
+        }
+        write!(out, "{cmd} {kind} {word}")?;
+        for end in ends {
+            write!(out, " {end}")?;
+        }
+        writeln!(out)?;
+    }
+    for (cmd, mut missing) in missing {
+        missing.sort_unstable();
+        write!(out, "{cmd} {argument} -")?;
+        for end in missing {
+            write!(out, " {end}")?;
+        }
+        writeln!(out)?;
+    }
+    Ok(())
+}
+
+fn attributes(input: &str, size: usize, out: &mut impl Write) -> io::Result<()> {
+    let mut lines = input.split_terminator('\n');
+    let attrs = lines.next().ok_or_else(unsupported)?;
+    let default = lines.next().ok_or_else(unsupported)?;
+    let initial = lines.next().ok_or_else(unsupported)?;
+    let mut faces = BTreeMap::new();
+    for line in lines {
+        let (key, value) = line.split_once(' ').ok_or_else(unsupported)?;
+        faces.insert(key, value);
+    }
+    let mut color = initial;
+    let mut count = 0;
+    for attr in attrs.split(' ') {
+        if !attr.is_empty() {
+            color = faces.get(attr).copied().unwrap_or(default);
+        }
+        writeln!(out, "{color}")?;
+        count += 1;
+    }
+    if count != size {
+        return Err(unsupported());
+    }
+    Ok(())
+}
+
+// The shell's word color is either a number, default ("d"), or a series of
+// length:color runs prefixed with "m". "$" extends the final run to word end.
+fn paint_word<'a>(colors: &mut [&'a str], attr: &'a str) -> io::Result<()> {
+    if let Some(parts) = attr.strip_prefix('m') {
+        let mut pos = 0usize;
+        for part in parts.split(',') {
+            if pos == colors.len() {
+                break;
+            }
+            let (span, color) = part.split_once(':').ok_or_else(unsupported)?;
+            let to = if span == "$" {
+                colors.len()
+            } else {
+                pos.saturating_add(number(span)?).min(colors.len())
+            };
+            let run = &mut colors[pos..to];
+            if color == "d" {
+                run.fill("");
+            } else if color.bytes().all(|b| b.is_ascii_digit()) {
+                run.fill(color);
+            } else {
+                return Err(unsupported());
+            }
+            pos = to;
+        }
+    } else if attr == "d" {
+        colors.fill("");
+    } else if attr.bytes().all(|b| b.is_ascii_digit()) {
+        colors.fill(attr);
+    }
+    Ok(())
+}
+
+struct Node<'a> {
+    kind: &'a str,
+    len: usize,
+    child: isize,
+    previous: isize,
+    attr: &'a str,
+}
+
+fn node_at<'a>(cells: &[&'a str], end: usize, offset: usize) -> io::Result<Node<'a>> {
+    let cell = cells
+        .get(end.checked_sub(1).ok_or_else(unsupported)?)
+        .ok_or_else(unsupported)?;
+    let mut fields = cell.split_ascii_whitespace().skip(offset);
+    Ok(Node {
+        kind: fields.next().ok_or_else(unsupported)?,
+        len: number(fields.next().ok_or_else(unsupported)?)?,
+        child: fields
+            .next()
+            .ok_or_else(unsupported)?
+            .parse()
+            .map_err(|_| unsupported())?,
+        previous: fields
+            .next()
+            .ok_or_else(unsupported)?
+            .parse()
+            .map_err(|_| unsupported())?,
+        attr: fields.next().ok_or_else(unsupported)?,
+    })
+}
+
+fn word_table(
+    input: &str,
+    size: usize,
+    words: RangeInclusive<usize>,
+    dirty: RangeInclusive<usize>,
+    out: &mut impl Write,
+) -> io::Result<()> {
+    let cells: Vec<_> = input.split('\n').collect();
+    if cells.len() != size || *words.end() > size {
+        return Err(unsupported());
+    }
+    let mut colors = vec![""; size];
+    let mut scan = *words.end();
+    // Visit parents before children. A child's sibling link points to the
+    // preceding node; the parent loop instead skips the whole word span.
+    let mut pending = Vec::new();
+    let mut visits = 0;
+    while scan > 0 && scan >= *words.start() || !pending.is_empty() {
+        let (end, offset, child) = if let Some((end, offset)) = pending.pop() {
+            (end, offset, true)
+        } else if cells[scan - 1].is_empty() {
+            scan -= 1;
+            continue;
+        } else {
+            (scan, 0, false)
+        };
+        let node = node_at(&cells, end, offset)?;
+        let begin = end.checked_sub(node.len).ok_or_else(unsupported)?;
+        if !child {
+            if begin == scan {
+                return Err(unsupported());
+            }
+            scan = begin;
+        }
+        if node.kind.bytes().all(|b| b.is_ascii_digit()) {
+            let first = begin.max(*dirty.start());
+            let last = end.min(*dirty.end());
+            if first < last {
+                paint_word(&mut colors[first..last], node.attr)?;
+            }
+        }
+        if child && node.previous >= 0 {
+            let sibling = end
+                .checked_sub(node.previous as usize)
+                .ok_or_else(unsupported)?;
+            if sibling >= end {
+                return Err(unsupported());
+            } else if sibling > 0 {
+                pending.push((sibling, 0));
+            }
+        }
+        if node.child >= 0 {
+            let next = end
+                .checked_sub(node.child as usize)
+                .ok_or_else(unsupported)?;
+            if next > 0 {
+                pending.push((next, if next == end { offset + 5 } else { 0 }));
+            }
+        }
+        visits += 1;
+        if visits > input.len() {
+            return Err(unsupported());
+        }
+    }
+    let changed = colors
+        .get(*dirty.start()..*dirty.end())
+        .ok_or_else(unsupported)?;
+    for color in changed {
+        writeln!(out, "{color}")?;
+    }
+    Ok(())
+}
+
+// Only color transitions require changes to the glyphs from the plain layer.
+fn transitions<'a>(
+    input: &'a str,
+    size: usize,
+    mut previous: &'a str,
+    out: &mut impl Write,
+) -> io::Result<()> {
+    let mut rows = input.split_terminator('\n');
+    let mut attr = rows.next().ok_or_else(unsupported)?.split(' ');
+    let mut word = rows.next().ok_or_else(unsupported)?.split(' ');
+    let mut error = rows.next().ok_or_else(unsupported)?.split(' ');
+    for i in 0..size {
+        let a = attr.next().ok_or_else(unsupported)?;
+        let w = word.next().ok_or_else(unsupported)?;
+        let e = error.next().ok_or_else(unsupported)?;
+        let color = [e, w, a]
+            .into_iter()
+            .find(|s| !s.is_empty())
+            .unwrap_or(previous);
+        if color != previous {
+            if !color.bytes().all(|c| c.is_ascii_digit()) {
+                return Err(unsupported());
+            }
+            writeln!(out, "{i} {color}")?;
+            previous = color;
+        }
+    }
+    if attr.next().is_some()
+        || word.next().is_some()
+        || error.next().is_some()
+        || rows.next().is_some()
+    {
+        return Err(unsupported());
+    }
+    Ok(())
+}
+
+pub fn run(args: &[OsString]) -> io::Result<()> {
+    let mut input = String::new();
+    io::stdin().read_to_string(&mut input)?;
+    let mut output = io::BufWriter::new(io::stdout().lock());
+    let args: Vec<_> = args.iter().map(|arg| arg.to_str().unwrap_or("")).collect();
+    match args.as_slice() {
+        ["words", size, first, last, beg, end] => word_table(
+            &input,
+            number(size)?,
+            number(first)?..=number(last)?,
+            number(beg)?..=number(end)?,
+            &mut output,
+        )?,
+        ["nodes", size] => {
+            let cells = input.split('\n');
+            if cells.clone().count() != number(size)? {
+                return Err(unsupported());
+            }
+            let nodes: Vec<_> = cells
+                .enumerate()
+                .filter(|(_, cell)| !cell.is_empty())
+                .map(|(index, _)| index + 1)
+                .collect();
+            for end in nodes.into_iter().rev() {
+                writeln!(output, "{end}")?;
+            }
+        }
+        ["literal", command, argument, mode] => {
+            literal_groups(
+                &input,
+                command,
+                argument,
+                *mode == "check-missing",
+                &mut output,
+            )?;
+        }
+        ["attributes", size] => attributes(&input, number(size)?, &mut output)?,
+        ["transitions", size, previous] => {
+            transitions(&input, number(size)?, previous, &mut output)?
+        }
+        _ => return Err(unsupported()),
+    }
+    output.flush()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn paints_flat_word_runs_and_keeps_default_cells_empty() {
+        let mut output = Vec::new();
+        let tree = "\n\n2 3 -1 -1 m1:7,$:d\n\n4 1 -1 2 8";
+        word_table(tree, 5, 3..=5, 0..=5, &mut output).unwrap();
+        assert_eq!(output, b"7\n\n\n\n8\n");
+        let mut clipped = Vec::new();
+        word_table(tree, 5, 3..=5, 2..=5, &mut clipped).unwrap();
+        assert_eq!(clipped, b"7\n\n8\n");
+    }
+
+    #[test]
+    fn nested_words_clear_or_override_parent_color() {
+        let tree = "\n2 2 -1 -1 d\n\n2 4 0 -1 3 4 1 -1 2 8";
+        let mut output = Vec::new();
+        word_table(tree, 4, 2..=4, 0..=4, &mut output).unwrap();
+        assert_eq!(output, b"\n\n3\n8\n");
+    }
+
+    #[test]
+    fn error_colors_override_words_then_lexical_attributes() {
+        let mut output = Vec::new();
+        transitions("0 3 3 0\n 7 7 \n  9 \n", 4, "0", &mut output).unwrap();
+        assert_eq!(output, b"1 7\n2 9\n3 0\n");
+    }
+}

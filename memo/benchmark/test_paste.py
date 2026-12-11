@@ -1,0 +1,99 @@
+#!/usr/bin/env python3
+"""Replay bracketed-paste streams in the actual editor on Linux (Bash 4.4+)."""
+
+import argparse
+import os
+from pathlib import Path
+import shlex
+import tempfile
+import time
+
+from interactive import PASTE_END, PASTE_START, bash_session, wait_for
+
+
+MARK = b"PASTETESTEND"
+
+
+def replay(build, name, chunks, expected, *, vi=False, setup="", helper_failure=None):
+    """None between chunks lets the decoder's 20 ms read window expire."""
+    with tempfile.TemporaryDirectory() as tmp:
+        home = Path(tmp)
+        init = "set -o vi\n" if vi else ""
+        init += f"source {shlex.quote(str(build / 'ble.sh'))} --norc || exit 1\n"
+        if helper_failure:
+            # The helper consumed real terminal bytes and emitted its backup,
+            # then failed. Its cooked frame must be ignored and the bytes replayed.
+            bindir = home / "bin"
+            bindir.mkdir()
+            helper = bindir / "ble-native"
+            capture = f"{shlex.quote(str(build / 'bin/ble-native'))} \"$@\"\n" if helper_failure == "after read" else ""
+            helper.write_text("#!/bin/sh\n" + capture + "exit 1\n")
+            helper.chmod(0o755)
+            init += """
+ble/function#copy ble/decode/.read-terminal-paste test-read-paste
+function ble/decode/.read-terminal-paste {
+  local _ble_base=$HOME
+  test-read-paste
+}
+"""
+        init += setup + """
+function ble/widget/capture-paste {
+  printf '%s' "$_ble_edit_str" > "$HOME/received"
+  printf '%s' "$_ble_edit_ind" > "$HOME/cursor"
+  printf 'PASTE-CAPTURED' > /dev/tty
+}
+"""
+        keymap = "vi_imap" if vi else "emacs"
+        init += f"ble-bind -m {keymap} -f 'C-x C-g' capture-paste || exit 1\nPS1='PASTE-TEST>'\n"
+        with bash_session(home, home, init) as fd:
+            wait_for(fd, b"PASTE-TEST>")
+            # Finish terminal initialization before sending the test stream.
+            os.write(fd, b"\x18\x07")
+            wait_for(fd, b"PASTE-CAPTURED")
+            for chunk in chunks:
+                if chunk is None:
+                    time.sleep(0.1)
+                else:
+                    while chunk:
+                        chunk = chunk[os.write(fd, chunk):]
+            wait_for(fd, MARK)
+            os.write(fd, b"\x18\x07")
+            wait_for(fd, b"PASTE-CAPTURED")
+        received = (home / "received").read_bytes()
+        cursor = int((home / "cursor").read_bytes())
+        if received != expected or cursor != len(expected.decode()):
+            raise AssertionError(f"{name}: unexpected pasted buffer ({len(received)} bytes) or cursor {cursor}")
+        print(f"ok {name}")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("build", type=Path)
+    build = parser.parse_args().build.resolve()
+    start, end = PASTE_START, PASTE_END
+    text = ("中文🌲".encode() + b"x" * 24 + b"\r\n") * 200
+    lines = text.replace(b"\r\n", b"\n")
+    replay(build, "long CRLF", [start + text + MARK + end], lines + MARK)
+    replay(build, "split UTF-8, CRLF and terminator",
+           [start[:4], None, start[4:] + b"\xe4", None, b"\xb8\xad\r", None,
+            b"\n" + text + MARK + end[:3], None, end[3:]], "中\n".encode() + lines + MARK)
+    replay(build, "NUL and C1 terminator", [start + b"A\r\0\nB\0C" + MARK + b"\xc2\x9b201~"],
+           b"A\n\nBC" + MARK)
+    replay(build, "adjacent frames and following keys", [start + b"a" + end + start + b"b" + end + MARK],
+           b"ab" + MARK)
+    replay(build, "failed native reader", [start + text + MARK + end], lines + MARK, helper_failure="after read")
+    replay(build, "unavailable native reader", [start + b"a\n\n" + end, None, MARK],
+           b"a\n\n" + MARK, helper_failure="before read")
+    replay(build, "Emacs undo", [start + b"insert" + end, None, b"\x1f", None, MARK], MARK)
+    replay(build, "Vi insert and repeat", [start + b"insert." + end, None, b"\x1b", None,
+                                          b".", None, b"A" + MARK], b"insertinsert.." + MARK, vi=True)
+    setup = """
+function ble/widget/custom-paste { ble/widget/bracketed-paste; _ble_edit_bracketed_paste_proc=record-paste; return 147; }
+function record-paste { ble/widget/insert-string "<$#:$1>"; }
+ble-bind -m emacs -f paste_begin custom-paste
+"""
+    replay(build, "custom keymap callback", [start + b"\0A\r\n" + end, None, MARK], b"<3:0>" + MARK, setup=setup)
+
+
+if __name__ == "__main__":
+    main()

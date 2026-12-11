@@ -332,8 +332,13 @@ function ble/syntax/tree-enumerate-in-range {
   local beg=$1 end=$2
   local proc=$3
   local -a node
-  local TE_i TE_nofs
+  local TE_i TE_nofs ti=0 indexed=
+  [[ $ble_highlight_native_tree && $proc == ble/highlight/layer:syntax/word/.update-attributes/.proc ]] && indexed=1
   for ((TE_i=end;TE_i>=beg;TE_i--)); do
+    if [[ $indexed ]]; then
+      ((TE_i=ble_highlight_tree_ends[ti++],TE_i>=beg&&TE_i>0)) || break
+      ((TE_i<=end)) || continue
+    fi
     ((TE_i>0)) && [[ ${_ble_syntax_tree[TE_i-1]} ]] || continue
     ble/string#split-words node "${_ble_syntax_tree[TE_i-1]}"
     local flagUpdateNode=
@@ -2011,6 +2016,14 @@ function ble/variable#load-user-state {
 
   # Extract global state. When we support this, we should also consider it in
   # the custom loader ble/variable#load-user-state/variable:"$1".
+  # An undeclared name cannot hide a global. A local declared without a
+  # value can, so use declare -p before skipping the subshell scope probe.
+  # Check attributes first to avoid printing a large sparse array.
+  if ((_ble_bash>=40400)) && [[ :$2: == *:global:* && $- != *u* &&
+       $1 == [a-zA-Z_]* && $1 != *[!a-zA-Z_0-9]* && ! ${!1+set} && ! ${!1@a} ]] &&
+       ! builtin declare -p -- "$1" &>/dev/null; then
+    return 0
+  fi
   if [[ :$2: == *:global:* ]] && ! ble/variable#is-global "$1"; then
     local _ble_highlight_vartype_name=$1
     local __ble_var_state
@@ -5459,6 +5472,61 @@ function ble/syntax/parse/check-end {
   [[ ${_ble_syntax_context_end[ctx]} ]] && "${_ble_syntax_context_end[ctx]}"
 }
 
+# Parse a supported run into the same character-indexed tables the Bash
+# parser uses. All indices and boundaries refer to the original text.
+function ble/syntax/parse/.native {
+  local op=$1 encoding=ascii uchar=$'\360\237\230\200'
+  if ble/util/is-unicode-output && ((${#uchar}==1)); then encoding=utf8; fi
+  local -a args
+  if [[ $op == simple ]]; then
+    local comment=-1
+    shopt -q interactive_comments && comment=$ATTR_COMMENT
+    local tprev0=$tprev tprev=$tprev
+    ble/syntax/parse/nest-reset-tprev
+    ((tprev==tprev0)) || return 1
+    # These command names change the grammar in ctx-command/check-word-end.
+    # An alias that expands verbatim to one of them needs the Bash parser too.
+    local reserved=' [[ { } ! time function if while until for select case then elif else do done fi esac coproc declare readonly typeset local export alias eval '
+    args=("$inest" "$tprev" "$CTX_CMDX" "$CTX_CMDX1" "$CTX_CMDI" "$CTX_ARGX" "$CTX_ARGI" "$ATTR_DEL"
+          "$ATTR_QDEL" "$CTX_QUOT" "$comment" "${_ble_syntax_bash_chars[CTX_ARGI]}"
+          "${_ble_syntax_bash_chars[CTX_QUOT]}" "$reserved")
+    if shopt -q expand_aliases; then
+      local name
+      for name in "${!BASH_ALIASES[@]}"; do
+        [[ $reserved == *" ${BASH_ALIASES[$name]} "* ]] && ble/array#push args "$name"
+      done
+    fi
+  else
+    local delimiter
+    ble/syntax:bash/ctx-heredoc-word/unescape-delimiter "${nparam:2}"
+    args=("$inest" "$tprev" "$nparam" "$delimiter" "${_ble_syntax_bash_chars[CTX_HERE1]}")
+  fi
+  ble/util/assign/consume '
+    builtin printf %s "${text:i}" |
+      "$_ble_base/bin/ble-native" syntax "$op" "$encoding" "$i" "$((i2-i))" "$ctx" "$tchild" "$ilook" "${args[@]}" 2>/dev/null' \
+    'ble/syntax/parse/.read-native'
+}
+
+function ble/syntax/parse/.read-native {
+  local header rex='^syntax-v1 ([0-9]+) ([0-9]+) (-?[0-9]+) ([0-9]+) (-?[0-9]+) (-?[0-9]+)$'
+  IFS= builtin read -r header && [[ $header =~ $rex ]] || return 1
+  local len=${BASH_REMATCH[1]} next_ctx=${BASH_REMATCH[2]} child=${BASH_REMATCH[3]}
+  local look=${BASH_REMATCH[4]} first=${BASH_REMATCH[5]} last=${BASH_REMATCH[6]}
+  ((len>0&&i+len<=i2)) || return 1
+  builtin mapfile -d '' -t -n "$len" -O "$i" _ble_syntax_stat &&
+    builtin mapfile -d '' -t -n "$len" -O "$i" _ble_syntax_tree &&
+    builtin mapfile -d '' -t -n "$len" -O "$i" _ble_syntax_attr &&
+    IFS= builtin read -r header && [[ $header == end-syntax-v1 ]] || {
+      # The dirty span was empty on entry. Restore it before Bash retries.
+      ble/array#fill-range _ble_syntax_stat "$i" "$((i+len))" ''
+      ble/array#fill-range _ble_syntax_tree "$i" "$((i+len))" ''
+      ble/array#fill-range _ble_syntax_attr "$i" "$((i+len))" ''
+      return 1
+    }
+  ((first>=0)) && ble/syntax/wrange#update _ble_syntax_word_ "$first" "$last"
+  i=$((i+len)) ctx=$next_ctx tchild=$child ilook=$look
+}
+
 ## @fn ble/syntax/parse text opts [beg end end0]
 ##
 ##   @param[in]     text
@@ -5553,21 +5621,39 @@ function ble/syntax/parse {
   tail_syntax_tree=("${_ble_syntax_tree[@]:j2:iN-i2}")
   tail_syntax_nest=("${_ble_syntax_nest[@]:j2:iN-i2}")
   tail_syntax_attr=("${_ble_syntax_attr[@]:j2:iN-i2}")
-  ble/array#reserve-prototype "$iN"
-  _ble_syntax_stat=("${_ble_syntax_stat[@]::i1}" "${_ble_array_prototype[@]:i1:iN-i1}") # 再開用データ
-  _ble_syntax_tree=("${_ble_syntax_tree[@]::i1}" "${_ble_array_prototype[@]:i1:iN-i1}") # 単語
-  _ble_syntax_nest=("${_ble_syntax_nest[@]::i1}" "${_ble_array_prototype[@]:i1:iN-i1}") # 入れ子の親
-  _ble_syntax_attr=("${_ble_syntax_attr[@]::i1}" "${_ble_array_prototype[@]:i1:iN-i1}") # 文脈・色とか
+  if ! ((_ble_bash>=40000&&iN-i1>=1024&&${#_ble_syntax_stat[@]}<=iN)) ||
+      ! ble/array#fill-empty-batch "$i1" "$((iN-i1))" _ble_syntax_stat _ble_syntax_tree _ble_syntax_nest _ble_syntax_attr; then
+    ble/array#reserve-prototype "$iN"
+    _ble_syntax_stat=("${_ble_syntax_stat[@]::i1}" "${_ble_array_prototype[@]:i1:iN-i1}") # 再開用データ
+    _ble_syntax_tree=("${_ble_syntax_tree[@]::i1}" "${_ble_array_prototype[@]:i1:iN-i1}") # 単語
+    _ble_syntax_nest=("${_ble_syntax_nest[@]::i1}" "${_ble_array_prototype[@]:i1:iN-i1}") # 入れ子の親
+    _ble_syntax_attr=("${_ble_syntax_attr[@]::i1}" "${_ble_array_prototype[@]:i1:iN-i1}") # 文脈・色とか
+  fi
 
   ble/syntax:"$_ble_syntax_lang"/initialize-vars
 
   # 解析
   _ble_syntax_text=$text
   local i sstat tail
+  local native= simple_retry=$i1 nested_retry=$i1 here_retry=$i1
+  if ((_ble_bash>=40400&&i2-i1>=1024)) &&
+       [[ $bleopt_native_backend == auto && $_ble_syntax_lang == bash && ! $bleopt_syntax_debug &&
+          -x $_ble_base/bin/ble-native ]] && ! shopt -q nocasematch; then
+    native=1
+  fi
 #%if !release
   local debug_p1
 #%end
   for ((i=i1;i<iN;)); do
+    if [[ $native ]] && ((i2-i>=1024&&wbegin<0)); then
+      if ((i>=(inest<0?simple_retry:nested_retry)&&(ctx==CTX_CMDX||ctx==CTX_CMDX1||ctx==CTX_ARGX))) && [[ ! $nparam ]]; then
+        ble/syntax/parse/.native simple && continue
+        ((inest<0?(simple_retry=i+1024):(nested_retry=i+1024)))
+      elif ((i>=here_retry&&ctx==CTX_HERE0)); then
+        ble/syntax/parse/.native heredoc && continue
+        here_retry=$((i+1024))
+      fi
+    fi
     ble/syntax/parse/serialize-stat
     if ((i>=i2)) && [[ ${tail_syntax_stat[i-i2]} == "$sstat" ]]; then
       if ble/syntax/parse/nest-equals "$inest"; then
@@ -6509,8 +6595,20 @@ function ble/syntax/tree#next-sibling {
   # 自分が末尾にいるので弟はない
   ((nofs0)) && return 1
 
-  local iN=${#_ble_syntax_text} i nofs node
+  local iN=${#_ble_syntax_text} i nofs node ti
+  if [[ $opts == *:indexed:* ]]; then
+    local lo=0 hi=${#ble_highlight_tree_ends[@]} mid
+    while ((lo<hi)); do
+      ((mid=(lo+hi)/2))
+      if ((ble_highlight_tree_ends[mid]>i0)); then ((lo=mid+1)); else hi=$mid; fi
+    done
+    ti=$lo
+  fi
   for ((i=i0+1;i<=iN;i++)); do
+    if [[ $opts == *:indexed:* ]]; then
+      ((ti>0)) || break
+      ((i=ble_highlight_tree_ends[--ti]))
+    fi
     [[ ${_ble_syntax_tree[i-1]} ]] || continue
     ble/string#split-words node "${_ble_syntax_tree[i-1]}"
     nofs=${#node[@]}
@@ -6594,7 +6692,9 @@ function ble/syntax:bash/extract-command-by-noderef {
 
   # 弟ノードの探索
   ret=$i:$nofs
-  while ble/syntax/tree#next-sibling "$ret" wvars; do
+  local sibling_opts=wvars
+  [[ $opts == *:indexed:* ]] && sibling_opts=wvars:indexed
+  while ble/syntax/tree#next-sibling "$ret" "$sibling_opts"; do
     [[ ! ${wtype//[0-9]} ]] || continue
     ((wtype==CTX_CMDI)) && break
     if ((ExprIsArgument)); then
@@ -7499,8 +7599,18 @@ function ble/progcolor/highlight-filename/.single.wattr {
 
   local ret path spec ext=0 value count
   if [[ $wtxt && $wtxt != *[![:alnum:]_.-]* ]]; then
-    # A literal basename is already its only path component and expansion.
     path=("$wtxt") spec=("$wtxt") value=("$wtxt") count=1
+  elif [[ $ble_highlight_native_full && $wtxt && $wtxt != *[![:alnum:]_./+@-]* ]]; then
+    # Every prefix of this literal pathname expands to itself. Keep each
+    # slash in the preceding component, as evaluate-path-spec after-sep does.
+    local tail=$wtxt
+    path=() value=("$wtxt") count=1
+    while [[ $tail == */* ]]; do
+      tail=${tail#*/}
+      ble/array#push path "${wtxt%"$tail"}"
+    done
+    [[ $tail ]] && ble/array#push path "$wtxt"
+    spec=("${path[@]}")
   else
     local path_opts=after-sep:$highlight_eval_opts
     # チルダ展開の文脈でない時には抑制
@@ -7549,6 +7659,14 @@ function ble/progcolor/highlight-filename/.single.wattr {
 
 function ble/progcolor/highlight-filename.wattr {
   local p0=$1 p1=$2
+  # Other word types cannot receive a file color. Keep the usual polling
+  # and deferred update for expressions that might trigger a glob.
+  if [[ $ble_highlight_native_full ]] &&
+      ! ((wtype==CTX_CMDI||wtype==CTX_ARGI||wtype==CTX_ARGEI||wtype==CTX_VALI||
+         wtype==ATTR_VAR||wtype==CTX_RDRF||wtype==CTX_RDRS||wtype==CTX_RDRD||wtype==CTX_RDRD2)) &&
+      [[ ${text:p0:p1-p0} =~ $_ble_syntax_bash_simple_rex_noglob_word1 ]]; then
+    return 0
+  fi
   if ((p0<p1)) && [[ $bleopt_highlight_filename ]]; then
     local wtxt=${text:p0:p1-p0}
     local ret; ble/progcolor/highlight-filename/.detect-separated-path "$wtxt"; local ext=$?
@@ -7775,8 +7893,38 @@ function ble/highlight/layer:syntax/initialize-vars {
 }
 ble/highlight/layer:syntax/initialize-vars
 
+## The parser stores one entry per character. Send dense runs as a single
+## string to avoid formatting each character individually in Bash.
+function ble/highlight/layer:syntax/.native-attributes {
+  local first=$_ble_syntax_attr_umin end=$_ble_syntax_attr_umax
+  local len=$((end-first)) initial=0
+  ((first>=0&&len>=1024&&end<=iN&&${#_ble_syntax_attr[@]}==iN)) || return 1
+  ((first>0)) && initial=${_ble_highlight_layer_syntax1_table[first-1]:-0}
+  local IFS=' ' id g
+  local -a colors
+  ble/color/initialize-faces
+  ble/syntax/attr2g 0
+  ble/util/assign-array colors '{
+    builtin printf "%s\n" "${_ble_syntax_attr[*]:first:len}" "$g" "$initial"
+    for id in "${!_ble_syntax_attr2iface[@]}"; do
+      ble/syntax/attr2g "$id"
+      builtin printf "%s %s\n" "$id" "$g"
+    done
+  } | "$_ble_base/bin/ble-native" highlight attributes "$len" 2>/dev/null' &&
+    ((${#colors[@]}==len)) || return 1
+  if [[ $ble_highlight_native_full ]] && ((first==0&&end==iN)); then
+    _ble_highlight_layer_syntax1_table=("${colors[@]}")
+  else
+    _ble_highlight_layer_syntax1_table=("${_ble_highlight_layer_syntax1_table[@]::first}" "${colors[@]}" "${_ble_highlight_layer_syntax1_table[@]:end}")
+  fi
+  ble/highlight/layer:syntax/touch-range "$first" "$end"
+  _ble_syntax_attr_umin=-1 _ble_syntax_attr_umax=-1
+  return 0
+}
 function ble/highlight/layer:syntax/update-attribute-table {
+  [[ $ble_highlight_native_full ]] && ble/highlight/layer:syntax/.native-attributes && return 0
   ble/highlight/layer/update/shift _ble_highlight_layer_syntax1_table
+  [[ $ble_highlight_native_batch && ! $ble_highlight_native_full ]] && ble/highlight/layer:syntax/.native-attributes && return 0
   if ((_ble_syntax_attr_umin>=0)); then
     ble/highlight/layer:syntax/touch-range _ble_syntax_attr_umin _ble_syntax_attr_umax
 
@@ -7801,7 +7949,9 @@ function ble/highlight/layer:syntax/word/.update-attributes/.proc {
 
   if ((wtype==CTX_CMDI||wtype==CTX_ARGI||wtype==CTX_ARGVI||wtype==CTX_ARGEI)); then
     local comp_line comp_point comp_words comp_cword tree_words
-    if ble/syntax:bash/extract-command-by-noderef "$TE_i:$TE_nofs" treeinfo; then
+    local opts=treeinfo
+    [[ $ble_highlight_native_tree ]] && opts=treeinfo:indexed
+    if ble/syntax:bash/extract-command-by-noderef "$TE_i:$TE_nofs" "$opts"; then
       local cmd=${comp_words[0]}
       ble/progcolor "$cmd"
       return 0
@@ -7810,6 +7960,62 @@ function ble/highlight/layer:syntax/word/.update-attributes/.proc {
 
   # コマンドラインを復元できなければ単一単語の着色
   ble/progcolor/word:default
+}
+
+## Identical literal basenames in a single render share a classification.
+## Resolve each class with the normal Bash highlighter, which knows about the
+## user's functions, aliases, filesystem and active colors.
+function ble/highlight/layer:syntax/word/.literal-groups {
+  local -a groups
+  local file_check=default
+  if [[ ! $bleopt_slow_path && ! ${_ble_syntax_highlight_lscolors[0]} &&
+        $OSTYPE != msys* && $OSTYPE != cygwin* ]]; then
+    file_check=check-missing
+  fi
+  IFS=$'\n' ble/util/assign-array groups 'builtin printf "%s\0" "$text" "${_ble_syntax_tree[*]}" "${_ble_syntax_attr[*]}" |
+    "$_ble_base/bin/ble-native" highlight literal "$CTX_CMDI" "$CTX_ARGI" "$file_check" 2>/dev/null' &&
+    ((${#groups[@]})) || return 1
+
+  local group cmd rest word ends first last
+  local remaining=${groups[0]} previous_cmd= allowed_cmd=
+  local "${_ble_syntax_progcolor_vars[@]/%/=}" # WA #D1570 checked
+  local e entry begin
+  local -a locations
+  for group in "${groups[@]:1}"; do
+    cmd=${group%% *} rest=${group#* } rest=${rest#* }
+    word=${rest%% *} ends=${rest#* } first=${ends%% *} last=${ends##* }
+    if [[ $cmd != "$previous_cmd" ]]; then
+      previous_cmd=$cmd allowed_cmd=1
+      if ble/alias#active "$cmd" || ble/is-function ble/cmdinfo/cmd:"$cmd"/chroma ||
+        { [[ $cmd == */?* ]] && ble/is-function ble/cmdinfo/cmd:"${cmd##*/}"/chroma; }; then
+        allowed_cmd= remaining=partial
+      fi
+    fi
+    [[ $allowed_cmd ]] || continue
+    if ((first<_ble_syntax_word_umin||last>_ble_syntax_word_umax)); then
+      remaining=partial
+      continue
+    fi
+
+    ble/string#split-words locations "$ends"
+    ble/progcolor/load-word-data "$first"
+    begin=$wbeg
+    if [[ $word == - ]]; then
+      # All of these literal argument names were absent from this directory.
+      wattr=d
+    else
+      ble/progcolor/word:default
+      wattr=${_ble_syntax_tree[first-1]##* }
+      [[ $wattr && $wattr != - ]] || { remaining=partial; continue; }
+    fi
+    for e in "${locations[@]}"; do
+      if [[ $word != - && $e == "$first" ]]; then continue; fi
+      entry=${_ble_syntax_tree[e-1]% - *}
+      _ble_syntax_tree[e-1]="$entry $wattr"
+    done
+    ble/syntax/urange#update color_ "$begin" "$last"
+  done
+  [[ $remaining == full ]]
 }
 
 ## @fn ble/highlight/layer:syntax/word/.update-attributes
@@ -7830,6 +8036,10 @@ function ble/highlight/layer:syntax/word/.update-attributes {
     highlight_eval_opts=$highlight_eval_opts:timeout-carry
   fi
 
+  if [[ $ble_highlight_native_tree ]] && ((${#ble_highlight_tree_ends[@]}>=32)) &&
+      ! shopt -q nocasematch && ble/highlight/layer:syntax/word/.literal-groups; then
+    return 0
+  fi
   ble/syntax/tree-enumerate-in-range "$_ble_syntax_word_umin" "$_ble_syntax_word_umax" \
     ble/highlight/layer:syntax/word/.update-attributes/.proc
 }
@@ -7876,6 +8086,14 @@ function ble/highlight/layer:syntax/update-word-table {
   # update table2 (単語の削除に関しては後で考える)
   # (1) 単語色の計算
   local color_umin=-1 color_umax=-1 iN=${#_ble_syntax_text}
+  local ble_highlight_native_tree=
+  local -a ble_highlight_tree_ends
+  if [[ $ble_highlight_native_batch ]] && ((${#_ble_syntax_tree[@]}==iN)); then
+    if IFS=$'\n' ble/util/assign-array ble_highlight_tree_ends 'builtin printf %s "${_ble_syntax_tree[*]}" |
+        "$_ble_base/bin/ble-native" highlight nodes "$iN" 2>/dev/null'; then
+      ble_highlight_native_tree=1
+    fi
+  fi
   ble/highlight/layer:syntax/word/.update-attributes
 
   # (2) 色配列 shift
@@ -7887,9 +8105,27 @@ function ble/highlight/layer:syntax/update-word-table {
   _ble_syntax_vanishing_word_umin=-1 _ble_syntax_vanishing_word_umax=-1
 
   # (3) 色配列に登録
-  ble/highlight/layer:syntax/word/.apply-attribute 0 "$iN" d # clear word color
-  local TE_i
+  if [[ $ble_highlight_native_tree ]] && ((${#ble_highlight_tree_ends[@]}>=32&&
+       ${#_ble_highlight_layer_syntax2_table[@]}==iN&&color_umin>=0&&_ble_syntax_word_umin>=0)); then
+    local -a colors
+    local color_len=$((color_umax-color_umin))
+    if IFS=$'\n' ble/util/assign-array colors 'builtin printf %s "${_ble_syntax_tree[*]}" |
+        "$_ble_base/bin/ble-native" highlight words "$iN" "$_ble_syntax_word_umin" "$_ble_syntax_word_umax" "$color_umin" "$color_umax" 2>/dev/null' &&
+        ((${#colors[@]}==color_len)); then
+      _ble_highlight_layer_syntax2_table=("${_ble_highlight_layer_syntax2_table[@]::color_umin}" "${colors[@]}" "${_ble_highlight_layer_syntax2_table[@]:color_umax}")
+      ble/highlight/layer:syntax/touch-range "$color_umin" "$color_umax"
+      _ble_syntax_word_umin=-1 _ble_syntax_word_umax=-1
+      return 0
+    fi
+  fi
+  [[ $ble_highlight_native_full ]] || ble/highlight/layer:syntax/word/.apply-attribute 0 "$iN" d # clear word color
+  local TE_i ti=0
   for ((TE_i=_ble_syntax_word_umax;TE_i>=_ble_syntax_word_umin;)); do
+    if [[ $ble_highlight_native_tree ]]; then
+      while ((ti<${#ble_highlight_tree_ends[@]}&&ble_highlight_tree_ends[ti]>TE_i)); do ((ti++)); done
+      ((ti<${#ble_highlight_tree_ends[@]})) || break
+      ((TE_i=ble_highlight_tree_ends[ti++],TE_i>=_ble_syntax_word_umin)) || break
+    fi
     if ((TE_i>0)) && [[ ${_ble_syntax_tree[TE_i-1]} ]]; then
       local -a node
       ble/string#split-words node "${_ble_syntax_tree[TE_i-1]}"
@@ -7995,6 +8231,30 @@ function ble/highlight/layer:syntax/update-error-table {
   fi
 }
 
+## Compose the plain glyphs with the transitions produced by the three syntax
+## tables. Bash supplies the terminal-specific SGR only at a style change.
+function ble/highlight/layer:syntax/.native-compose {
+  local end=$((umax<iN?umax+1:iN))
+  local len=$((end-umin))
+  ((umin>=0&&len>=1024&&end<=iN&&${#_ble_highlight_layer_plain_buff[@]}==iN)) || return 1
+  local IFS=' ' line idx g=0 ret
+  local -a changes
+  ((umin>0)) && ble/highlight/layer:syntax/getg "$((umin-1))"
+  ble/util/assign-array changes 'builtin printf "%s\n" "${_ble_highlight_layer_syntax1_table[*]:umin:len}" \
+    "${_ble_highlight_layer_syntax2_table[*]:umin:len}" "${_ble_highlight_layer_syntax3_table[*]:umin:len}" |
+    "$_ble_base/bin/ble-native" highlight transitions "$len" "${g:-0}" 2>/dev/null' || return 1
+  _ble_highlight_layer_syntax_buff=("${_ble_highlight_layer_syntax_buff[@]::umin}" \
+    "${_ble_highlight_layer_plain_buff[@]:umin:len}" "${_ble_highlight_layer_syntax_buff[@]:end}")
+  ((umax==iN)) && _ble_highlight_layer_syntax_buff[iN]=
+  for line in "${changes[@]}"; do
+    idx=$((umin+${line%% *})) g=${line#* }
+    ret=${_ble_color_g2sgr[g]}
+    [[ $ret ]] || ble/color/g2sgr "$g"
+    _ble_highlight_layer_syntax_buff[idx]=$ret${_ble_highlight_layer_plain_buff[idx]}
+  done
+  return 0
+}
+
 function ble/highlight/layer:syntax/update {
   local text=$1 player=$2
   local i iN=${#text}
@@ -8028,6 +8288,12 @@ function ble/highlight/layer:syntax/update {
   fi
 #%end
 
+  local ble_highlight_native_batch= ble_highlight_native_full=
+  if ((_ble_bash>=40400&&DMIN>=0&&DMAX-DMIN>=1024)) &&
+      [[ $player == plain && $_ble_syntax_lang == bash && $bleopt_native_backend == auto && -x $_ble_base/bin/ble-native ]]; then
+    ble_highlight_native_batch=1
+    ((DMIN==0&&DMAX0==0&&DMAX==iN)) && ble_highlight_native_full=1
+  fi
   ble/cmdspec/initialize # load chroma
   ble/highlight/layer:syntax/update-attribute-table
   ble/highlight/layer:syntax/update-word-table
@@ -8051,7 +8317,9 @@ function ble/highlight/layer:syntax/update {
     gprev=$g
   fi
 
-  if ((umin>=0)); then
+  if [[ $ble_highlight_native_batch ]] && ble/highlight/layer:syntax/.native-compose; then
+    :
+  elif ((umin>=0)); then
     local ret
     for ((i=umin;i<=umax;i++)); do
       local ch=${_ble_highlight_layer_plain_buff[i]}

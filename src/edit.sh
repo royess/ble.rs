@@ -5513,7 +5513,38 @@ function ble/widget/bracketed-paste.hook {
   _ble_decode_char__hook=ble/widget/bracketed-paste.hook
   return 147
 }
+function ble/widget/bracketed-paste/.can-insert-text {
+  [[ ! $_ble_edit_mark_active && ! $_ble_edit_arg && ! $_ble_edit_overwrite_mode ]] &&
+    { [[ $bleopt_line_limit_type != discard ]] || ((bleopt_line_limit_length==0)); }
+}
+# The introducer has already run through the current keymap. Deliver the
+# packet only to a built-in callback whose calling convention we can fulfill.
+function ble/widget/bracketed-paste/consume-native {
+  [[ $_ble_decode_char__hook == ble/widget/bracketed-paste.hook ]] &&
+    ((_ble_edit_bracketed_paste_count==0)) || return 1
+  local paste_proc=$_ble_edit_bracketed_paste_proc
+  case $paste_proc in
+  (ble/widget/bracketed-paste.proc|ble/widget/emacs/bracketed-paste.proc)
+    ble/widget/bracketed-paste/.can-insert-text || return 1 ;;
+  (ble/widget/vi_imap/bracketed-paste.proc|ble/widget/vi-command/bracketed-paste.proc)
+    [[ $paste_codes ]] || return 1 ;;
+  (*) return 1 ;;
+  esac
+
+  local ble_paste_use_text=1
+  local -a paste_keys=()
+  [[ $paste_codes ]] && ble/string#split-words paste_keys "${ble_terminal_paste[1]}"
+  _ble_decode_char__hook=
+  _ble_edit_bracketed_paste_proc=
+  ble-decode/widget/.call-async-read '"$paste_proc" "${paste_keys[@]}"' ''
+  return 0
+}
 function ble/widget/bracketed-paste.proc {
+  if [[ $ble_paste_use_text ]] && ble/widget/bracketed-paste/.can-insert-text; then
+    ble/widget/insert-string "${ble_terminal_paste[0]}"
+    ble-edit/content/check-limit truncate
+    return "$?"
+  fi
   local -a KEYS; KEYS=("$@")
   ble/widget/batch-insert
 }

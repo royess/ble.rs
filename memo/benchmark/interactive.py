@@ -2,6 +2,7 @@
 """Time Bash vs. Rust in one build, or compare two builds, in a Bash PTY."""
 
 import argparse
+from contextlib import contextmanager
 import fcntl
 import os
 from pathlib import Path
@@ -17,12 +18,25 @@ import time
 
 
 PROMPT = b"BENCH-work>"
+PASTE_START = b"\x1b[200~"
+PASTE_END = b"\x1b[201~"
+
+
+def multiline(body):
+    return (PASTE_START + body + b"\nTAILENDPASTE " + PASTE_END, b"TAILENDPASTE")
+
+
 SCENARIOS = {
     "paste": (b"\x1b[200~" + b"echo word value\n" * 512 + b"TAILENDPASTE \x1b[201~", b"TAILENDPASTE"),
     "heredoc": (b"\x1b[200~cat <<'EOF'\n" + b"The quick brown fox jumps over the lazy dog.\n" * 450
                 + b"EOF\nTAILENDPASTE \x1b[201~", b"TAILENDPASTE"),
     "chinese": (b"\x1b[200~cat <<'EOF'\n" + "这是中文测试。\n".encode() * 512
                 + b"EOF\nTAILENDPASTE \x1b[201~", b"TAILENDPASTE"),
+    "unique": multiline(b"".join(f"echo line-{i} part-{i} value-{i}\n".encode() for i in range(256))),
+    "middle": multiline(b"echo word value\n" * 512),
+    "graphemes": multiline("请检查界面宽度，混合 e\u0301 和 👩‍💻 以及 UTF-8。\n".encode() * 160),
+    "source": multiline(b"".join((Path(__file__).resolve().parents[2] / "lib/keymap.emacs.sh")
+                                 .read_bytes().splitlines(keepends=True)[:160])),
     "cd-tab": (b"cd wide/\t", b"dir00001"),
     "ls-tab": (b"ls wide/\t", b"dir00001"),
     "cd": (b"cd wide\r", b"BENCH-wide>"),
@@ -50,11 +64,10 @@ def wait_for(fd, pattern):
     raise RuntimeError(f"waiting for {pattern!r}, last output {output[-250:]!r}")
 
 
-def measure(work, home, build, scenario, backend=None):
+@contextmanager
+def bash_session(work, home, init):
+    """Open an interactive Bash in a fresh home and reap it after the replay."""
     rc = home / "bashrc"
-    init = f"PS1='START>'\nsource {shlex.quote(str(build))} --norc || exit 1\n"
-    if backend is not None:
-        init += f"bleopt native_backend={backend} || exit 1\n"
     rc.write_text(init)
     pid, fd = pty.fork()
     if pid == 0:
@@ -66,20 +79,58 @@ def measure(work, home, build, scenario, backend=None):
             "INPUTRC": "/dev/null", "HISTFILE": "/dev/null",
         })
     try:
-        wait_for(fd, b"START>")
-        # Wait for a completed shell command and a fresh prompt before timing.
-        os.write(fd, b"PS1='BENCH-${PWD##*/}>'\r")
-        wait_for(fd, PROMPT)
-        payload, marker = SCENARIOS[scenario]
-        start = time.monotonic()
-        while payload:
-            payload = payload[os.write(fd, payload):]
-        wait_for(fd, marker)
-        return time.monotonic() - start
+        yield fd
     finally:
         os.kill(pid, signal.SIGKILL)
         os.close(fd)
         os.waitpid(pid, 0)
+
+
+def measure(work, home, build, scenario, backend=None):
+    init = f"PS1='START>'\nsource {shlex.quote(str(build))} --norc || exit 1\n"
+    if backend is not None:
+        init += f"bleopt native_backend={backend} || exit 1\n"
+    payload, marker = SCENARIOS[scenario]
+    is_paste = payload.startswith(PASTE_START)
+    if is_paste:
+        # A bound follow-up key distinguishes a painted frame from a shell
+        # that can actually accept the next edit. Capture the buffer verbatim.
+        init += """
+function ble/widget/benchmark-ready {
+  printf '%s' "$_ble_edit_str" > "$HOME/received"
+  printf '%s' "$_ble_edit_ind" > "$HOME/cursor"
+  printf 'BENCH-PASTE-READY' > /dev/tty
+}
+ble-bind -m emacs -f 'C-x C-g' benchmark-ready || exit 1
+"""
+    with bash_session(work, home, init) as fd:
+        wait_for(fd, b"START>")
+        # Wait for a completed shell command and a fresh prompt before timing.
+        os.write(fd, b"PS1='BENCH-${PWD##*/}>'\r")
+        wait_for(fd, PROMPT)
+        prefix = suffix = b""
+        if scenario == "middle":
+            prefix, suffix = b"echo ", b" old-tail"
+            # Start with a real command and move the cursor between its words.
+            os.write(fd, prefix + suffix + b"\x01" + b"\x06" * len(prefix) + b"\x18\x07")
+            wait_for(fd, b"BENCH-PASTE-READY")
+            assert (home / "received").read_bytes() == prefix + suffix
+            assert int((home / "cursor").read_text()) == len(prefix)
+        remaining = payload
+        start = time.monotonic()
+        while remaining:
+            remaining = remaining[os.write(fd, remaining):]
+        wait_for(fd, marker)
+        if is_paste:
+            os.write(fd, b"\x18\x07")
+            wait_for(fd, b"BENCH-PASTE-READY")
+        elapsed = time.monotonic() - start
+        if is_paste:
+            expected = payload[len(PASTE_START):-len(PASTE_END)].replace(b"\r\n", b"\n").replace(b"\r", b"\n")
+            cursor = int((home / "cursor").read_text())
+            if (home / "received").read_bytes() != prefix + expected + suffix or cursor != len((prefix + expected).decode()):
+                raise ValueError(f"{scenario}: pasted text or cursor differs from the input")
+        return elapsed
 
 
 def main():

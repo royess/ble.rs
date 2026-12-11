@@ -6,11 +6,12 @@
 
 ## What runs in Rust
 
-- Large bracketed pastes use Rust to normalize buffered input and recognize the end of the paste. Bash inserts the result through the active Vi or Emacs keymap.
-- Rust lays out long spans of text, computing cursor positions, wraps, tab stops and glyphs for the base highlighting layer. It uses ble.sh's configured character widths for supported Unicode text. Bash handles complex grapheme clusters.
+- On supported Linux terminals, Rust reads a bracketed paste in batches and normalizes line endings. The active Vi or Emacs keymap handles insertion, undo and repeat.
+- Rust parses runs of ordinary shell words, separators and literal heredoc bodies into the editor's incremental syntax tables. Bash resumes parsing at the first unsupported construct. Rust also batches word highlighting and combines the resulting colors with the displayed text.
+- Rust lays out long spans of text using ble.sh's character widths, tab stops, wrapping and emoji settings. It handles supported combining marks and ZWJ emoji sequences. Other grapheme clusters use the Bash layout engine.
 - When Tab completion produces many candidates, Rust packs their names and quoted insertions and computes their common prefix. Bash still generates the candidates and runs the selected command.
 
-The editor chooses the backend automatically. Small edits, unsupported inputs, and installations without the helper use Bash. Native text layout and completion require Bash 4.4 or later.
+The editor chooses the backend automatically. Small edits, unsupported inputs, and installations without the helper use Bash. Native syntax processing, text layout and completion require Bash 4.4 or later.
 
 ## Build and try it
 
@@ -32,9 +33,16 @@ In the trial session, use `bleopt native_backend=bash` to select Bash and `bleop
 
 ## Reproduce the measurements
 
-Run `python3 memo/benchmark/interactive.py out` on Linux after building the helper. It times pastes until their last line is displayed, times Tab completion until the menu appears, and measures running `cd` and `ls` separately. Its test directory contains 10,000 files and 3,000 subdirectories.
+Run `python3 memo/benchmark/interactive.py out` on Linux after building the helper. A paste measurement ends when the last line is visible and the editor responds to a follow-up key. The benchmark verifies the entire buffer and cursor position, including the original suffix for a paste in the middle of a command. It also times Tab completion, `cd` and `ls` in a directory with 10,000 files and 3,000 subdirectories.
 
-Each round rotates a Bash baseline, a second Bash run to measure noise, and a native run in fresh terminal sessions. The tab-separated output gives the three elapsed times in seconds for the paired comparison used by [fast-anything](https://github.com/EL4CTEO/fast-anything).
+With one build directory, each round rotates two Bash runs and one native run in fresh terminal sessions. Supply two directories to compare revisions with their default backends, including an earlier Rust-enabled build. This example compares a block of commands, a paste in the middle of a command, and 160 lines from the editor's own shell source.
+
+```bash
+python3 memo/benchmark/interactive.py /path/to/previous/out out \
+  --rounds 3 --scenario paste --scenario middle --scenario source
+```
+
+The tab-separated output reports the baseline, control and modified times in seconds for the paired comparison used by [fast-anything](https://github.com/EL4CTEO/fast-anything).
 
 For configuration and inherited behavior, see the [upstream README](https://github.com/akinomyoga/ble.sh#readme) and [manual](https://github.com/akinomyoga/ble.sh/wiki/Manual-%C2%A71-Introduction).
 

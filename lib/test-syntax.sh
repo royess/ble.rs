@@ -3,7 +3,49 @@
 ble-import lib/core-syntax
 ble-import lib/core-test
 
-ble/test/start-section 'ble/syntax' 30
+ble/test/start-section 'ble/syntax' 34
+
+(
+  bletest_hidden_name=outer
+  function hidden-variable {
+    local bletest_hidden_name __ble_var_set __ble_var_val __ble_var_att
+    ble/variable#load-user-state bletest_hidden_name global
+    ret=$__ble_var_val
+  }
+  ble/test 'hidden-variable' ret=outer
+)
+
+(
+  # Compare every restart point, tree link and attribute before and after an
+  # incremental edit inside a native batch.
+  function snapshot {
+    local bleopt_native_backend=$1 input=$2 mid=$((${#2}/2))
+    ble/syntax/initialize-vars
+    ble/syntax/parse "$input" ''
+    declare -p "${_ble_syntax_VARNAMES[@]}"
+    input=${input::mid}'$x'${input:mid}
+    ble/syntax/parse "$input" '' "$mid" "$((mid+2))" "$mid"
+    declare -p "${_ble_syntax_VARNAMES[@]}"
+  }
+  ble/string#repeat $'  ex:ample --path "two words" |\n cat && echo \'$literal\'\n' 24
+  input=$'function testname {\n'$ret$'}\n'
+  ble/test 'expected=$(snapshot bash "$input") && actual=$(snapshot auto "$input") && [[ $actual == "$expected" ]]'
+  ble/string#repeat $'\t长文本 ${literal} text\n' 120
+  input=$'cat <<-\'DELIMITER\'\n'$ret$'\tDELIMITER\necho done'
+  ble/test 'expected=$(snapshot bash "$input") && actual=$(snapshot auto "$input") && [[ $actual == "$expected" ]]'
+
+  # The original suffix changes the last pasted command into a function name.
+  function snapshot-insert {
+    local bleopt_native_backend=$1 prefix=$'true\n' suffix='() { echo after; }'
+    ble/syntax/initialize-vars
+    ble/syntax/parse "$prefix$suffix" ''
+    ble/syntax/parse "$prefix$input$suffix" '' "${#prefix}" "$((${#prefix}+${#input}))" "${#prefix}"
+    declare -p "${_ble_syntax_VARNAMES[@]}"
+  }
+  ble/string#repeat $'echo hello\n' 100
+  input=$ret'func '
+  ble/test 'expected=$(snapshot-insert bash) && actual=$(snapshot-insert auto) && [[ $actual == "$expected" ]]'
+)
 
 (
   func=ble/syntax:bash/simple-word/evaluate-last-brace-expansion
@@ -64,6 +106,47 @@ ble/test/start-section 'ble/syntax' 30
   ble/test "$func 'a{{b,'       " exit=0 stdout='argument 0'
   ble/test "$func 'a{{{b,'      " exit=0 stdout='argument 0'
   ble/test "$func 'a{b,{c,{d,'  " exit=0 stdout='argument 0'
+)
+
+ble/test/end-section
+
+ble/test/start-section 'ble/syntax/highlight' 3
+
+(
+  function snapshot {
+    local bleopt_native_backend=$1 text=$2
+    ble/syntax/initialize-vars
+    ble/highlight/layer:syntax/initialize-vars
+    if [[ $3 ]]; then
+      local existing=$3 at=$4 end=$(($4+${#text}))
+      ble/syntax/parse "$existing" ''
+      ble/highlight/layer/update "$existing" '' 0 "${#existing}" 0
+      text=${existing::at}$text${existing:at}
+      ble/syntax/parse "$text" '' "$at" "$end" "$at"
+      ble/highlight/layer/update "$text" '' "$at" "$end" "$at"
+    else
+      ble/syntax/parse "$text" ''
+      ble/highlight/layer/update "$text" '' 0 "${#text}" 0
+    fi
+    declare -p _ble_syntax_tree _ble_highlight_layer_syntax_buff \
+      _ble_highlight_layer_syntax{1,2,3}_table _ble_highlight_layer_syntax3_list
+  }
+  ble/string#repeat $'echo word GNUmakefile\necho out word\n' 42
+  input=$ret'echo final '
+  expected=$(snapshot bash "$input")
+  ble/test '[[ $(snapshot auto "$input") == "$expected" ]]'
+
+  existing=$'echo before\necho after'
+  expected=$(snapshot bash "$input" "$existing" 12)
+  ble/test '[[ $(snapshot auto "$input" "$existing" 12) == "$expected" ]]'
+
+  # Custom highlighters must still run for each command in the paste.
+  function ble/cmdinfo/cmd:echo/chroma {
+    ble/progcolor/default
+    printf 'chroma\n'
+  }
+  expected=$(snapshot bash "$input")
+  ble/test '[[ $expected == *chroma* && $(snapshot auto "$input") == "$expected" ]]'
 )
 
 ble/test/end-section

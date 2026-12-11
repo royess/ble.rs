@@ -8274,7 +8274,11 @@ function ble/widget/vi_imap/bracketed-paste.proc {
   local WIDGET=ble/widget/batch-insert
   local -a KEYS; KEYS=("$@")
   ble/keymap:vi/imap-repeat/push
-  builtin eval -- "$WIDGET"
+  if [[ $ble_paste_use_text ]]; then
+    ble/widget/bracketed-paste.proc "$@"
+  else
+    builtin eval -- "$WIDGET"
+  fi
 }
 
 _ble_keymap_vi_bracketed_paste_mark_active=

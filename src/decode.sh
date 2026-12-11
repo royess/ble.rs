@@ -610,110 +610,56 @@ elif ((_ble_bash>=40000)); then
   ble/function#suppress-stderr ble/decode/nonblocking-read
 fi
 
-function ble-decode/.hook/adjust-volatile-options {
-  # Note: bind -x 内の set +v は揮発性なのでできるだけ先頭で set +v しておく。
-  # (PROLOGUE 内から呼ばれる) stdout.on より前であれば大丈夫 #D0930
-  if [[ $_ble_bash_options_adjusted ]]; then
-    set +ev
+# A completed Readline macro has delivered an introducer or part of an
+# already open paste. Never read from the terminal in the middle of a
+# Readline C0/isolated-ESC macro (the rest may still be buffered by Bash).
+function ble/decode/.can-read-terminal-paste {
+  [[ $OSTYPE == linux* && $bleopt_native_backend == auto &&
+     $bleopt_input_encoding == UTF-8 && $_ble_util_locale_encoding == UTF-8 &&
+     ! $ble_decode_char_nest && ! $_ble_decode_keylog_chars_enabled &&
+     -x $_ble_base/bin/ble-native ]] &&
+    ((_ble_bash>=40400&&!_ble_debug_keylog_enabled)) || return 1
+
+  local last=${_ble_decode_input_buffer[buflen-1]}
+  if [[ $_ble_decode_char__hook == ble/widget/bracketed-paste.hook ]]; then
+    ((buflen>=64&&last!=0xc0&&last!=0xde)); return "$?"
   fi
-  # Note (#D2221): We moved « builtin eval --
-  # "$_ble_bash_POSIXLY_CORRECT_unset" » outside this function because of 5.3
-  # slash in function names.
+  [[ ! $_ble_decode_char__hook && $last == 126 ]] &&
+    ((!_ble_encoding_utf8_decode_mode&&${#_ble_decode_char_buffer[@]}==0)) || return 1
+  local IFS=' '
+  local n=$((buflen<7?buflen:7))
+  case " ${_ble_decode_input_buffer[*]:buflen-n:n}" in
+  (*' 192 155 91 50 48 48 126'|*' 27 91 50 48 48 126'|*' 194 155 50 48 48 126') return 0 ;;
+  esac
+  return 1
 }
 
-## @var _ble_decode_hook_count
-##   これまでに呼び出された _ble_decode_hook の回数を記録する。(同じ
-##   bash プロセス内の前の ble.sh session も含めて) 今までに一度も呼び
-##   出された事がない場合には空文字列を設定する。
-_ble_decode_hook_count=${_ble_decode_hook_count:+0}
-_ble_decode_hook_Processing=
-## @fn _ble_decode_hook bytes...
-##   Note (#D2221): We have been used the function name "ble-decode/.hook", but
-##   we now need to switch to "_ble_decode_hook" because Bash 5.3 started to
-##   ignore function names with slashes in the POSIX mode.
-function _ble_decode_hook {
-  builtin eval -- "$_ble_bash_POSIXLY_CORRECT_unset"
-#%if leakvar
-ble/debug/leakvar#check $"leakvar" H0-begin
-#%end.i
-  ((_ble_decode_hook_count++))
-  if ble/util/is-stdin-ready; then
-    ble/array#push _ble_decode_input_buffer "$@"
-
-    local buflen=${#_ble_decode_input_buffer[@]}
-    if ((buflen%257==0&&buflen>=2000)); then
-      ble-decode/.hook/adjust-volatile-options
-
-      local IFS=$_ble_term_IFS
-      local _ble_decode_hook_Processing=prologue
-      ble-decode/PROLOGUE
-      _ble_decode_hook_Processing=body
-
-      # その場で標準入力を読み切る
-      local char=${_ble_decode_input_buffer[buflen-1]}
-      if ((_ble_bash<40000||char==0xC0||char==0xDE)); then
-        # Note: これらの文字は bind -s マクロの非終端文字 (0xC0 for two-byte
-        # representations of C0 characters in the form \xC0\x??, 0xDE for
-        # Isolated ESC U+07BC represented as \xDE\xBC)。現在マクロの処理中であ
-        # る可能性があるので標準入力から読み取るとバイトの順序が変わる可能性が
-        # ある。従って読み取りは行わない。
-        builtin eval -- "$_ble_decode_show_progress_hook"
-      else
-        while ble/util/is-stdin-ready; do
-          builtin eval -- "$_ble_decode_show_progress_hook"
-          local ret; ble/decode/nonblocking-read 0.02 1 527
-          ble/array#push _ble_decode_input_buffer "${ret[@]}"
-        done
-      fi
-      _ble_decode_hook_Processing=epilogue
-      ble-decode/EPILOGUE
-      ble/util/unlocal _ble_decode_hook_Processing
-#%if leakvar
-ble/debug/leakvar#check $"leakvar" H0b1-1
-#%end.i
-
-      local ret
-      ble/array#pop _ble_decode_input_buffer
-      _ble_decode_hook "$ret"
-#%if leakvar
-ble/debug/leakvar#check $"leakvar" H0b1-2
-#%end.i
+# The first line contains decimal input bytes. It can be replayed even if the
+# native process fails. The optional second line contains normalized Vi key
+# codes. A final record separator preserves trailing newlines in pasted text.
+function ble/decode/.read-terminal-paste {
+  local LC_ALL=C packet status=0 rex='^paste-raw-v2 ([0-9 ]+)'
+  packet=$("$_ble_base/bin/ble-native" paste-read ${paste_codes:+codes} 2>/dev/null) || status=$?
+  [[ $packet =~ $rex ]] || return 1
+  ble_paste_raw=${BASH_REMATCH[1]}
+  local offset=${#BASH_REMATCH[0]}
+  if ((status==0)) && [[ ${packet:offset:1} == $'\n' && ${packet: -1} == $'\036' ]]; then
+    ((offset++))
+    if [[ $paste_codes ]]; then
+      # Offsets and an anchored match keep large packets linear time in Bash.
+      rex='^([0-9 ]*)'$'\n'
+      [[ ${packet:offset} =~ $rex ]] || return 0
+      ble_terminal_paste[1]=${BASH_REMATCH[1]}
+      ((offset+=${#BASH_REMATCH[0]}))
     fi
-#%if leakvar
-ble/debug/leakvar#check $"leakvar" H0b2
-#%end.i
-
-    return 0
+    ble_terminal_paste[0]=${packet:offset:${#packet}-offset-1}
   fi
+  return 0
+}
 
-  ble-decode/.hook/adjust-volatile-options
-
-  local IFS=$_ble_term_IFS
-  local _ble_decode_hook_Processing=prologue
-  ble-decode/PROLOGUE
-  _ble_decode_hook_Processing=body
-#%if leakvar
-ble/debug/leakvar#check $"leakvar" H1-PROLOGUE
-#%end.i
-
-  # abort #D0998
-  if ble-decode/.check-abort "$1"; then
-    _ble_decode_char__hook=
-    _ble_decode_input_buffer=()
-    _ble_decode_char_buffer=()
-    ble/term/visible-bell "Abort by 'bleopt decode_abort_char=$bleopt_decode_abort_char'"
-    shift
-    # 何れにしても EPILOGUE を実行する必要があるので下に流れる。
-    # ble/term/visible-bell を表示する為には PROLOGUE の後でなければならない事にも注意する。
-  fi
-#%if leakvar
-ble/debug/leakvar#check $"leakvar" H2-abort
-#%end.i
-
-  local chars
-  # Note: Bash-4.4 で遅いので ble/array#set 経由で設定する
-  ble/array#set chars "${_ble_decode_input_buffer[@]}" "$@"
-  _ble_decode_input_buffer=()
+# Dispatch the buffered bytes through the configured input encoding.
+# chars is the current input batch, also used by the progress widget.
+function ble/decode/.dispatch-bytes {
   _ble_decode_input_count=${#chars[@]}
 
   if ((_ble_decode_input_count>=200)); then
@@ -750,6 +696,140 @@ ble/debug/leakvar#check $"leakvar" "[H3b2: before decode $c]"
 ble/debug/leakvar#check $"leakvar" "[H3b2: after decode $c]"
 #%end.i
     done
+  fi
+}
+
+function ble-decode/.hook/adjust-volatile-options {
+  # Note: bind -x 内の set +v は揮発性なのでできるだけ先頭で set +v しておく。
+  # (PROLOGUE 内から呼ばれる) stdout.on より前であれば大丈夫 #D0930
+  if [[ $_ble_bash_options_adjusted ]]; then
+    set +ev
+  fi
+  # Note (#D2221): We moved « builtin eval --
+  # "$_ble_bash_POSIXLY_CORRECT_unset" » outside this function because of 5.3
+  # slash in function names.
+}
+
+## @var _ble_decode_hook_count
+##   これまでに呼び出された _ble_decode_hook の回数を記録する。(同じ
+##   bash プロセス内の前の ble.sh session も含めて) 今までに一度も呼び
+##   出された事がない場合には空文字列を設定する。
+_ble_decode_hook_count=${_ble_decode_hook_count:+0}
+_ble_decode_hook_Processing=
+## @fn _ble_decode_hook bytes...
+##   Note (#D2221): We have been used the function name "ble-decode/.hook", but
+##   we now need to switch to "_ble_decode_hook" because Bash 5.3 started to
+##   ignore function names with slashes in the POSIX mode.
+function _ble_decode_hook {
+  builtin eval -- "$_ble_bash_POSIXLY_CORRECT_unset"
+#%if leakvar
+ble/debug/leakvar#check $"leakvar" H0-begin
+#%end.i
+  ((_ble_decode_hook_count++))
+  local ble_paste_raw=
+  if ble/util/is-stdin-ready; then
+    ble/array#push _ble_decode_input_buffer "$@"
+
+    local buflen=${#_ble_decode_input_buffer[@]}
+    if { [[ ${_ble_decode_input_buffer[buflen-1]} == 126 ]] || ((buflen==64||buflen%257==0)); } &&
+         ble/decode/.can-read-terminal-paste; then
+      local -a ble_terminal_paste=()
+      local paste_codes= ret
+      [[ $_ble_decode_keymap == vi_* ]] && paste_codes=1
+      ble/decode/.read-terminal-paste || return 0
+      if [[ $_ble_decode_char__hook || ! ${ble_terminal_paste[0]+set} ]]; then
+        # Retry the entire batch in the ordinary decoder, including its
+        # last-byte abort check, UTF-8 state and data after the terminator.
+        ble/string#split-words ret "$ble_paste_raw"
+        ble/array#push _ble_decode_input_buffer "${ret[@]}"
+        ble_paste_raw=
+      fi
+      ble/array#pop _ble_decode_input_buffer
+      set -- "$ret"
+    elif ((buflen%257==0&&buflen>=2000)); then
+      ble-decode/.hook/adjust-volatile-options
+
+      local IFS=$_ble_term_IFS
+      local _ble_decode_hook_Processing=prologue
+      ble-decode/PROLOGUE
+      _ble_decode_hook_Processing=body
+
+      # その場で標準入力を読み切る
+      local char=${_ble_decode_input_buffer[buflen-1]}
+      if ((_ble_bash<40000||char==0xC0||char==0xDE)); then
+        # Note: これらの文字は bind -s マクロの非終端文字 (0xC0 for two-byte
+        # representations of C0 characters in the form \xC0\x??, 0xDE for
+        # Isolated ESC U+07BC represented as \xDE\xBC)。現在マクロの処理中であ
+        # る可能性があるので標準入力から読み取るとバイトの順序が変わる可能性が
+        # ある。従って読み取りは行わない。
+        builtin eval -- "$_ble_decode_show_progress_hook"
+      else
+        while ble/util/is-stdin-ready; do
+          builtin eval -- "$_ble_decode_show_progress_hook"
+          local ret; ble/decode/nonblocking-read 0.02 1 527
+          ble/array#push _ble_decode_input_buffer "${ret[@]}"
+        done
+      fi
+      _ble_decode_hook_Processing=epilogue
+      ble-decode/EPILOGUE
+      ble/util/unlocal _ble_decode_hook_Processing
+#%if leakvar
+ble/debug/leakvar#check $"leakvar" H0b1-1
+#%end.i
+
+      local ret
+      ble/array#pop _ble_decode_input_buffer
+      _ble_decode_hook "$ret"
+#%if leakvar
+ble/debug/leakvar#check $"leakvar" H0b1-2
+#%end.i
+      return 0
+    else
+      return 0
+    fi
+  fi
+
+  ble-decode/.hook/adjust-volatile-options
+
+  local IFS=$_ble_term_IFS
+  local _ble_decode_hook_Processing=prologue
+  ble-decode/PROLOGUE
+  _ble_decode_hook_Processing=body
+#%if leakvar
+ble/debug/leakvar#check $"leakvar" H1-PROLOGUE
+#%end.i
+
+  # abort #D0998
+  if ble-decode/.check-abort "$1"; then
+    ble_paste_raw=
+    _ble_decode_char__hook=
+    _ble_decode_input_buffer=()
+    _ble_decode_char_buffer=()
+    ble/term/visible-bell "Abort by 'bleopt decode_abort_char=$bleopt_decode_abort_char'"
+    shift
+    # 何れにしても EPILOGUE を実行する必要があるので下に流れる。
+    # ble/term/visible-bell を表示する為には PROLOGUE の後でなければならない事にも注意する。
+  fi
+#%if leakvar
+ble/debug/leakvar#check $"leakvar" H2-abort
+#%end.i
+
+  local chars
+  # Note: Bash-4.4 で遅いので ble/array#set 経由で設定する
+  ble/array#set chars "${_ble_decode_input_buffer[@]}" "$@"
+  _ble_decode_input_buffer=()
+
+  if [[ $ble_paste_raw ]]; then
+    # Process the introducer now. The ordinary epilogue must still see new
+    # input and wake from idle as soon as the next key arrives.
+    ble_decode_char_sync=1 ble/decode/.dispatch-bytes
+    if ! ble/function#try ble/widget/bracketed-paste/consume-native; then
+      # Custom bindings and editing modes may need ordinary decoder events.
+      ble/string#split-words chars "$ble_paste_raw"
+      ble/decode/.dispatch-bytes
+    fi
+  else
+    ble/decode/.dispatch-bytes
   fi
 
 #%if leakvar

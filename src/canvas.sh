@@ -2639,6 +2639,52 @@ function ble/textmap#update/.is-native-ascii {
   [[ $1 != *[![:print:]$'\t\n']* ]]
 }
 
+function ble/textmap#update/.read-native {
+  # The incremental Bash fallback reuses the old tail when the cursor
+  # positions agree. mapfile writes before the footer can be validated.
+  local tail=$((iN-dend))
+  local -a tail_pos tail_glyph
+  if ((tail)); then
+    tail_pos=("${_ble_textmap_pos[@]:dend0:tail+1}")
+    tail_glyph=("${_ble_textmap_glyph[@]:dend0:tail}")
+  fi
+  ble/textmap#update/.read-native-records && return 0
+
+  if ((tail)); then
+    local j
+    for ((j=0;j<tail;j++)); do
+      _ble_textmap_pos[dend0+j]=${tail_pos[j]}
+      _ble_textmap_glyph[dend0+j]=${tail_glyph[j]}
+    done
+    _ble_textmap_pos[dend0+tail]=${tail_pos[tail]}
+  fi
+  [[ ${ble_textarea_native_plain_beg+set} ]] && ble_textarea_native_plain_beg=-1
+  return 1
+}
+function ble/textmap#update/.read-native-records {
+  # Only the suffix is dirty. mapfile -O preserves its prefix, including
+  # the starting position. Drop stale cells when a replacement shrank it.
+  if ((${#_ble_textmap_glyph[@]}>iN)); then
+    _ble_textmap_glyph=("${_ble_textmap_glyph[@]::dbeg}")
+    _ble_textmap_pos=("${_ble_textmap_pos[@]::dbeg+1}")
+  fi
+  local plain_buffer=ble_textarea_native_plain
+  if [[ ! ${ble_textarea_native_plain_beg+set} ]]; then
+    local -a unused_plain
+    plain_buffer=unused_plain
+  fi
+  mapfile -d '' -t -n "$size" -O "$((dbeg+1))" _ble_textmap_pos &&
+    mapfile -d '' -t -n "$size" -O "$dbeg" _ble_textmap_glyph &&
+    mapfile -d '' -t -n "$size" "$plain_buffer" &&
+    mapfile -d '' -t _ble_textmap_ichg || return 1
+  local last=$((${#_ble_textmap_ichg[@]}-1))
+  ((last>=0&&last<=size)) && [[ ${_ble_textmap_ichg[last]} == "layout-v1:$size" ]] || return 1
+  builtin unset -v '_ble_textmap_ichg[last]'
+  local rex='^([0-9]+) ([0-9]+) [01]$'
+  [[ ${_ble_textmap_pos[iN]} =~ $rex ]] || return 1
+  x=${BASH_REMATCH[1]} y=${BASH_REMATCH[2]}
+}
+
 ## Calculate the entire dirty suffix in bulk. The Bash loop handles
 ## incremental updates with a reusable tail, relative movement and clusters.
 function ble/textmap#update/.native {
@@ -2646,35 +2692,42 @@ function ble/textmap#update/.native {
   local -a widths=()
   if ! ble/textmap#update/.is-native-ascii "$span"; then
     [[ $_ble_util_locale_encoding == UTF-8 ]] && ((_ble_unicode_GraphemeCluster_ucs4len==1)) || return 1
-    # Only independent graphemes can be positioned from individual widths.
-    # Query the shell's configured width once per distinct non-ASCII scalar.
+    # Query the editor's character tables once per distinct non-ASCII scalar.
     local -a codes
     ble/util/assign-array codes '
       builtin printf %s "$span" | "$_ble_base/bin/ble-native" layout alphabet 2>/dev/null' || return 1
-    local code ret
+    local code ret kind
+    [[ :$bleopt_emoji_opts: == *:zwj:* ]] && ble/array#push widths zwj
     for code in "${codes[@]}"; do
       [[ $code && $code != *[!0-9]* ]] || return 1
+      [[ ! ${_ble_unicode_GraphemeCluster_ControlRepresentation[code]} ]] || return 1
       ble/unicode/GraphemeCluster/c2break "$code"
-      ((ret==_ble_unicode_GraphemeClusterBreak_Other)) || return 1
+      kind=
+      case $ret in
+      ("$_ble_unicode_GraphemeClusterBreak_Other") ;;
+      ("$_ble_unicode_GraphemeClusterBreak_Pictographic") kind=p ;;
+      ("$_ble_unicode_GraphemeClusterBreak_ZWJ") kind=j ;;
+      ("$_ble_unicode_GraphemeClusterBreak_Extend"|"$_ble_unicode_GraphemeClusterBreak_InCB_Extend"|"$_ble_unicode_GraphemeClusterBreak_InCB_Linker")
+        ((code!=65038&&code!=65039)) || return 1 # variation selectors affect the base width
+        kind=e ;;
+      (*) return 1 ;;
+      esac
+      if [[ $kind == [je] ]]; then
+        [[ $bleopt_grapheme_cluster ]] || return 1
+        ble/array#push widths "$code:$kind"
+        continue
+      fi
       ble/util/c2w "$code"
       [[ $ret == [12] ]] || return 1
-      ble/array#push widths "$code:$ret"
+      ble/array#push widths "$code:$kind$ret"
     done
   fi
   local erase1=${_ble_term_ech//'%d'/1}
-  local -a records
-  ble/util/assign-array0 records '
+  ble/util/assign/consume '
     builtin printf %s "$span" |
       "$_ble_base/bin/ble-native" layout "$cols" "$x" "$y" "$((xenl!=0))" "$it" "$dbeg" \
-        "$_ble_term_el$_ble_term_nl" "$_ble_term_cr" "${erase1:- }" "${widths[@]}" 2>/dev/null' || return 1
-  local count=${#records[@]}
-  ((count>=3*size+1&&count<=4*size+1)) && [[ ${records[count-1]} == "layout-v1:$size" ]] || return 1
-  local rex='^([0-9]+) ([0-9]+) [01]$'
-  [[ ${records[size-1]} =~ $rex ]] || return 1
-  x=${BASH_REMATCH[1]} y=${BASH_REMATCH[2]}
-  _ble_textmap_pos=("${_ble_textmap_pos[@]::dbeg+1}" "${records[@]::size}")
-  _ble_textmap_glyph=("${_ble_textmap_glyph[@]::dbeg}" "${records[@]:size:size}")
-  _ble_textmap_ichg=("${records[@]:3*size:count-3*size-1}")
+        "$_ble_term_el$_ble_term_nl" "$_ble_term_cr" "${erase1:- }" "${widths[@]}" 2>/dev/null' \
+    'ble/textmap#update/.read-native' || return 1
   # The plain layer clears LC_ALL for its ASCII range comparisons. Keep its
   # original character indexing if that would switch multibyte encodings.
   if [[ ${ble_textarea_native_plain_beg+set} ]] &&
@@ -2682,7 +2735,6 @@ function ble/textmap#update/.native {
         ble/textmap#update/.is-native-ascii "$text"; }; then
     ble_textarea_native_plain_beg=$dbeg
     ble_textarea_native_plain_text=$text
-    ble_textarea_native_plain=("${records[@]:2*size:size}")
   fi
 }
 
@@ -2753,28 +2805,28 @@ function ble/textmap#update {
   ble/util/assert '((dbeg<0||(dbeg<=dend&&dbeg<=dend0)))' "($dbeg $dend $dend0) <- ($_ble_textmap_dbeg $_ble_textmap_dend $_ble_textmap_dend0)"
 #%end
 
-  # shift cached data
-  ble/array#reserve-prototype "$iN"
   local -a old_pos old_ichg
-  old_pos=("${_ble_textmap_pos[@]:dend0:iN-dend+1}")
   old_ichg=("${_ble_textmap_ichg[@]}")
-  _ble_textmap_pos=(
-    "${_ble_textmap_pos[@]::dbeg+1}"
-    "${_ble_array_prototype[@]::dend-dbeg}"
-    "${_ble_textmap_pos[@]:dend0+1:iN-dend}")
-  _ble_textmap_glyph=(
-    "${_ble_textmap_glyph[@]::dbeg}"
-    "${_ble_array_prototype[@]::dend-dbeg}"
-    "${_ble_textmap_glyph[@]:dend0:iN-dend}")
-  _ble_textmap_ichg=()
-
   ble/urange#shift --prefix=_ble_textmap_ "$dbeg" "$dend" "$dend0"
 
-  local i=$dbeg extend chunk chunk_beg=0 chunk_end=0
-  if ((dend==iN&&iN-dbeg>=1024&&_ble_bash>=40400)) &&
+  local i=$dbeg extend chunk chunk_beg=0 chunk_end=0 native_suffix=
+  if ((dend-dbeg>=1024&&iN-dend<=dend-dbeg&&_ble_bash>=40400)) &&
       [[ $bleopt_native_backend == auto && :$opts: != *:relative:* && -x $_ble_base/bin/ble-native ]] &&
       ble/textmap#update/.native; then
-    i=$iN
+    i=$iN native_suffix=1
+  else
+    # Only the incremental Bash loop needs placeholders and the reusable tail.
+    ble/array#reserve-prototype "$iN"
+    old_pos=("${_ble_textmap_pos[@]:dend0:iN-dend+1}")
+    _ble_textmap_pos=(
+      "${_ble_textmap_pos[@]::dbeg+1}"
+      "${_ble_array_prototype[@]::dend-dbeg}"
+      "${_ble_textmap_pos[@]:dend0+1:iN-dend}")
+    _ble_textmap_glyph=(
+      "${_ble_textmap_glyph[@]::dbeg}"
+      "${_ble_array_prototype[@]::dend-dbeg}"
+      "${_ble_textmap_glyph[@]:dend0:iN-dend}")
+    _ble_textmap_ichg=()
   fi
   for ((;i<iN;)); do
     # Bash seeks from the start for character offsets in multibyte locales.
@@ -2930,6 +2982,9 @@ function ble/textmap#update {
   # 前回までの文字修正位置を shift&add
   local j jN ichg
   for ((j=0,jN=${#old_ichg[@]};j<jN;j++)); do
+    # The native layout recomputed all glyphs after dbeg, including any
+    # moved tail. Only changed glyphs in the untouched prefix carry over.
+    [[ $native_suffix ]] && ((old_ichg[j]>=dbeg)) && continue
     if ((ichg=old_ichg[j],
          (ichg>=dend0)&&(ichg+=dend-dend0),
          (0<=ichg&&ichg<dbeg||dend<=i&&ichg<iN)))

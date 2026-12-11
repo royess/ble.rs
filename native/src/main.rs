@@ -3,8 +3,10 @@ use std::io;
 use std::process::ExitCode;
 
 mod completion;
+mod highlight;
 mod layout;
 mod paste;
+mod syntax;
 
 fn run() -> io::Result<()> {
     let mut args = env::args_os().skip(1);
@@ -12,9 +14,16 @@ fn run() -> io::Result<()> {
     let args: Vec<_> = args.collect();
     match command.as_deref().and_then(|s| s.to_str()) {
         Some("complete") => completion::run(&args),
+        Some("highlight") => highlight::run(&args),
         Some("layout") => layout::run(&args),
+        Some("paste-read") if args.is_empty() => paste::read_terminal(false),
+        Some("paste-read") if args.as_slice() == ["codes"] => paste::read_terminal(true),
         Some("paste") if args.is_empty() => paste::run(),
-        _ => Err(io::Error::new(io::ErrorKind::InvalidInput, "unknown command")),
+        Some("syntax") => syntax::run(&args),
+        _ => Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "unknown command",
+        )),
     }
 }
 

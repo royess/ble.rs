@@ -7,7 +7,9 @@ fn invalid() -> io::Error {
 }
 
 fn number(arg: &OsStr) -> io::Result<usize> {
-    arg.to_str().and_then(|s| s.parse().ok()).ok_or_else(invalid)
+    arg.to_str()
+        .and_then(|s| s.parse().ok())
+        .ok_or_else(invalid)
 }
 
 // Bash supplies widths from its own character tables and user configuration.
@@ -17,7 +19,7 @@ fn alphabet(text: &str, output: &mut impl Write) -> io::Result<()> {
     for c in text.chars() {
         if !c.is_ascii() {
             codes.insert(c);
-            if codes.len() > 256 {
+            if codes.len() > 2048 {
                 return Err(invalid());
             }
         } else if c.is_ascii_control() && !matches!(c, '\t' | '\n') {
@@ -28,6 +30,52 @@ fn alphabet(text: &str, output: &mut impl Write) -> io::Result<()> {
         writeln!(output, "{}", u32::from(c))?;
     }
     Ok(())
+}
+
+#[derive(Clone, Copy)]
+enum Metric {
+    Base(usize),
+    Pictograph(usize),
+    Extend,
+    Joiner,
+}
+
+// The Bash textmap treats an ASCII base separately from its combining marks.
+// Other bases carry the complete grapheme in their first display cell. The
+// plain highlighting layer always keeps one glyph per input character.
+fn grapheme<'a>(
+    text: &'a str,
+    base: char,
+    metrics: &HashMap<char, Metric>,
+    join_emoji: bool,
+) -> io::Result<(usize, &'a str)> {
+    let metric = if base.is_ascii_graphic() || base == ' ' {
+        Metric::Base(1)
+    } else {
+        *metrics.get(&base).ok_or_else(invalid)?
+    };
+    let width = match metric {
+        Metric::Base(w) | Metric::Pictograph(w) => w,
+        _ => return Err(invalid()), // a leading mark may need a dotted-circle glyph
+    };
+    let mut bytes = base.len_utf8();
+    let mut after_joiner = false;
+    if !metrics.is_empty() {
+        for next in text[bytes..].chars() {
+            match metrics.get(&next) {
+                Some(Metric::Extend) => after_joiner = false,
+                Some(Metric::Joiner) if !base.is_ascii() => after_joiner = true,
+                Some(Metric::Pictograph(_))
+                    if join_emoji && after_joiner && matches!(metric, Metric::Pictograph(_)) =>
+                {
+                    after_joiner = false
+                }
+                _ => break,
+            }
+            bytes += next.len_utf8();
+        }
+    }
+    Ok((width, &text[..bytes]))
 }
 
 pub fn run(args: &[OsString]) -> io::Result<()> {
@@ -57,12 +105,28 @@ pub fn run(args: &[OsString]) -> io::Result<()> {
         return Err(invalid());
     }
     let mut widths = HashMap::new();
+    let mut join_emoji = false;
     for arg in width_args {
-        let (code, width) = arg.to_str().and_then(|s| s.split_once(':')).ok_or_else(invalid)?;
-        let c = code.parse().ok().and_then(char::from_u32).ok_or_else(invalid)?;
+        if arg == "zwj" {
+            join_emoji = true;
+            continue;
+        }
+        let (code, width) = arg
+            .to_str()
+            .and_then(|s| s.split_once(':'))
+            .ok_or_else(invalid)?;
+        let c = code
+            .parse()
+            .ok()
+            .and_then(char::from_u32)
+            .ok_or_else(invalid)?;
         let width = match width {
-            "1" => 1,
-            "2" => 2,
+            "1" => Metric::Base(1),
+            "2" => Metric::Base(2),
+            "p1" => Metric::Pictograph(1),
+            "p2" => Metric::Pictograph(2),
+            "e" => Metric::Extend,
+            "j" => Metric::Joiner,
             _ => return Err(invalid()),
         };
         widths.insert(c, width);
@@ -75,7 +139,9 @@ pub fn run(args: &[OsString]) -> io::Result<()> {
     let mut changes = Vec::new();
     let spaces = vec![b' '; tab];
     let mut size = 0;
-    for c in text.chars() {
+    let mut rest = text.as_str();
+    while let Some(c) = rest.chars().next() {
+        let mut cluster = &rest[..c.len_utf8()];
         let mut changed = false;
         let mut wrapping = 0;
         match c {
@@ -104,11 +170,8 @@ pub fn run(args: &[OsString]) -> io::Result<()> {
                 }
             }
             _ => {
-                let width = if matches!(c, ' '..='~') {
-                    1
-                } else {
-                    *widths.get(&c).ok_or_else(invalid)?
-                };
+                let (width, grapheme_text) = grapheme(rest, c, &widths, join_emoji)?;
+                cluster = grapheme_text;
                 if x + width > cols {
                     // Width two at the last column: clear the spare cell, then wrap.
                     glyphs.extend_from_slice(erase1);
@@ -120,10 +183,13 @@ pub fn run(args: &[OsString]) -> io::Result<()> {
                     changed = true;
                     wrapping = 1;
                 }
-                let mut utf8 = [0; 4];
-                let bytes = c.encode_utf8(&mut utf8).as_bytes();
-                glyphs.extend_from_slice(bytes);
-                plain.extend_from_slice(bytes);
+                let base = &rest.as_bytes()[..c.len_utf8()];
+                glyphs.extend_from_slice(if c.is_ascii() {
+                    base
+                } else {
+                    cluster.as_bytes()
+                });
+                plain.extend_from_slice(base);
                 x += width;
                 if x == cols {
                     if xenl {
@@ -142,6 +208,15 @@ pub fn run(args: &[OsString]) -> io::Result<()> {
             write!(changes, "{}\0", offset + size)?;
         }
         size += 1;
+        for mark in cluster[c.len_utf8()..].chars() {
+            write!(output, "{x} {y} 0\0")?;
+            glyphs.push(0);
+            let mut buf = [0; 4];
+            plain.extend_from_slice(mark.encode_utf8(&mut buf).as_bytes());
+            plain.push(0);
+            size += 1;
+        }
+        rest = &rest[cluster.len()..];
     }
     output.write_all(&glyphs)?;
     output.write_all(&plain)?;

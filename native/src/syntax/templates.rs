@@ -4,6 +4,9 @@
 //! shell can establish that a particular prediction matches the actual parse.
 //! All offsets, links and budgets below count Bash characters, not bytes.
 use super::{scan, write_hints};
+#[path = "expansions.rs"]
+mod expansions;
+use expansions::{ansi_quote, brace_list, dollar, parameter_operator, parameter_word, quoted_word};
 use std::collections::{BTreeMap, HashSet};
 use std::fs::File;
 use std::io::{self, Read, Write};
@@ -33,6 +36,9 @@ struct Model {
     hints: Vec<Hint>,
     word_specials: HashSet<char>,
     expr_specials: HashSet<char>,
+    brace_expansion: bool,
+    parameter_specials: HashSet<char>,
+    replacement_specials: HashSet<char>,
     end: usize,
 }
 #[derive(Clone, Copy, Default)]
@@ -46,9 +52,23 @@ struct Edge {
 }
 impl Model {
     fn edge(&self, i: usize, ctx: i64) -> Option<Edge> {
-        let h = *self.hints.get(i)?;
+        let mut h = *self.hints.get(i)?;
         if h.len == 0 {
-            return None;
+            // A line continuation can end inside a lexical whitespace run.
+            // Recompute its suffix from the actual grammar boundary.
+            let len = self.chars[i..]
+                .iter()
+                .take_while(|c| matches!(c, ' ' | '\t' | '\n'))
+                .count();
+            if len == 0 || i + len > self.end {
+                return None;
+            }
+            h.len = len;
+            h.kind = if self.chars[i..i + len].contains(&'\n') {
+                b'n'
+            } else {
+                b's'
+            };
         }
         let mut e = Edge {
             next: i + h.len,
@@ -166,10 +186,12 @@ enum Access {
     Read,
     Write,
     Arithmetic,
+    Braced,
 }
 
 #[derive(Default)]
-struct Store {
+struct Store<'a> {
+    external_variables: &'a [&'a str],
     rows: [BTreeMap<usize, String>; 4],
     resolved: Vec<(usize, String, Access)>,
     version: i64,
@@ -177,7 +199,7 @@ struct Store {
     used_comment: bool,
     undo: Vec<(usize, usize, Option<String>)>,
 }
-impl Store {
+impl Store<'_> {
     fn put(&mut self, tab: usize, pos: usize, v: impl ToString) {
         let previous = self.rows[tab].insert(pos, v.to_string());
         self.undo.push((tab, pos, previous));
@@ -201,7 +223,8 @@ impl Store {
     }
     fn variable(&mut self, chars: &[char], pos: usize, access: Access) -> Option<()> {
         let name: String = chars.iter().collect();
-        if name.starts_with("_ble_syntax_")
+        if self.external_variables.contains(&name.as_str())
+            || name.starts_with("_ble_syntax_")
             || name.starts_with("_ble_local_")
             || name.starts_with("__ble_")
             || name.starts_with("BASH")
@@ -381,6 +404,9 @@ impl State {
         let p = self.i - base;
         let delim = match m.chars.get(p) {
             None | Some(' ' | '\t' | '\n' | '|' | '&' | ';' | '(' | ')') => true,
+            Some('<' | '>') if matches!(self.ctx, CTX_VALI | CTX_VALQ | CTX_CONDI | CTX_CONDQ) => {
+                true
+            }
             Some('<' | '>') => {
                 self.look = self.look.max(self.i as i64 + 2);
                 m.chars.get(p + 1) != Some(&'(')
@@ -753,6 +779,7 @@ fn word_piece(
     }
     let (len, color) = match c {
         ':' if chars.get(p + 1) != Some(&'~') => (1, None),
+        '!' if matches!(chars.get(p + 1), None | Some(' ' | '\t' | '\n' | '=')) => (1, None),
         '*' | '?' if chars.get(p + 1) != Some(&'(') => {
             let uncolored = matches!(cur.ctx, CTX_VRHS | CTX_ARGVR | CTX_ARGER);
             (1, if uncolored { None } else { Some(ATTR_GLOB) })
@@ -807,48 +834,24 @@ fn word_token(
         cur.ctx,
         CTX_ARGX | CTX_ARGVX | CTX_ARGEX | CTX_CONDX | CTX_VALX
     );
-    if (cur.ctx == CTX_QUOT || inword || wordstart)
-        && chars.get(p..p + 3) == Some(&['$', '(', '('])
-        && p + 3 <= m.end
-    {
+    if (inword || wordstart || cur.ctx == CTX_QUOT) && matches!(chars[p], '$' | '{') {
         if wordstart {
             cur.push_word();
         }
-        db.put(2, i, CTX_PARAM);
-        cur.push_nest(db, CTX_EXPR, "$((");
-        cur.i += 3;
-        return Some(());
-    }
-    if (cur.ctx == CTX_QUOT || inword || wordstart)
-        && chars.get(p..p + 2) == Some(&['$', '{'])
-        && matches!(chars.get(p+2),Some(c) if c.is_ascii_alphabetic() || *c=='_')
-    {
-        let name = p + 2;
-        let bracket = name
-            + chars[name..]
-                .iter()
-                .take_while(|c| c.is_ascii_alphanumeric() || **c == '_')
-                .count();
-        if bracket < m.end && chars[bracket] == '[' {
-            db.variable(&chars[name..bracket], base + name, Access::Read)?;
-            if wordstart {
-                cur.push_word();
+        return match chars[p] {
+            '$' if cur.ctx != CTX_QUOT && chars.get(p + 1) == Some(&'\'') => {
+                ansi_quote(db, m, base, cur)
             }
-            db.put(2, i, CTX_PARAM);
-            let ty = if cur.ctx == CTX_QUOT { "\"${" } else { "${" };
-            cur.push_nest(db, CTX_PARAM, ty);
-            cur.i = base + bracket;
-            cur.push_nest(db, CTX_EXPR, "v[");
-            db.put(2, cur.i, CTX_EXPR);
-            cur.i += 1;
-            return Some(());
-        }
+            '$' => dollar(db, m, base, cur, nounset),
+            '{' if cur.ctx != CTX_QUOT => brace_list(db, m, base, cur),
+            _ => None,
+        };
     }
     match h.kind {
         b'a' if cur.wb < 0
             && (wordstart || matches!(cur.ctx, CTX_CMDX | CTX_CMDX1 | CTX_CMDXV | CTX_CMDXT)) =>
         {
-            if matches!(chars.get(end), Some('~' | '(')) {
+            if chars.get(end) == Some(&'~') {
                 return None;
             }
             let mut namelen = h.len - 1;
@@ -860,6 +863,10 @@ fn word_token(
                 outer,
                 CTX_ARGVX | CTX_ARGEX | CTX_CMDX | CTX_CMDX1 | CTX_CMDXV | CTX_CMDXT
             );
+            let value_list = chars.get(end) == Some(&'(');
+            if value_list && (!assign || end >= m.end) {
+                return None;
+            }
             if assign {
                 db.variable(&chars[p..p + namelen], i, Access::Write)?;
             }
@@ -881,38 +888,17 @@ fn word_token(
                 db.put(2, i, inner);
             }
             cur.i = base + end;
-        }
-        b'v' | b'r' if cur.ctx == CTX_QUOT || inword || wordstart => {
-            let braced = h.kind == b'r';
-            let at = p + if braced { 2 } else { 1 };
-            // Allow the simple lookup where the user's variable state is stable,
-            // and leave subtle braced error/alternate-value cases to Bash.
-            db.variable(&chars[at..end], base + at, Access::Read)?;
-            if braced && (chars.get(end) == Some(&'?') || chars.get(end) == Some(&':') || nounset) {
-                return None;
+            if value_list {
+                cur.push_nest(db, CTX_VALX, "none");
+                db.put(2, cur.i, ATTR_DEL);
+                cur.i += 1;
             }
-            if wordstart {
-                cur.push_word();
-            }
-            if braced {
-                let nest = if cur.ctx == CTX_QUOT { "\"${" } else { "${" };
-                cur.push_nest(db, CTX_PARAM, nest);
-            }
-            db.put(2, i, CTX_PARAM);
-            cur.i = base + end;
         }
         b'j' | b'q' | b'o' if inword || wordstart => {
             if wordstart {
                 cur.push_word();
             }
-            db.put(2, i, ATTR_QDEL);
-            db.put(2, i + 1, CTX_QUOT);
-            if h.kind == b'o' {
-                cur.push_nest(db, CTX_QUOT, "none");
-            } else {
-                db.put(2, base + end - 1, ATTR_QDEL);
-            }
-            cur.i = base + end;
+            quoted_word(db, cur, h);
         }
         b'w' if inword && cur.wb >= 0 => {
             db.put(2, i, cur.ctx);
@@ -993,6 +979,13 @@ fn arithmetic(db: &mut Store, m: &Model, base: usize, cur: &mut State) -> Option
             }
             ("((" | "$((" | "expr-paren" | "expr-paren-ax", '[' | ']' | '}') => (),
             ("v[", '(' | ')' | '}') => (),
+            ("${" | "\"${", '}') => {
+                db.put(2, i, db.cell(2, nest));
+                cur.i += 1;
+                cur.pop_nest(db)?;
+                return Some(());
+            }
+            ("${" | "\"${", '(' | ')' | '[' | ']') => (),
             _ => return None,
         }
         (1, CTX_EXPR)
@@ -1019,6 +1012,35 @@ fn token(
     let h = *m.hints.get(p)?;
     let end = p + h.len;
     let chars = &m.chars;
+    if cur.wb < 0
+        && matches!(
+            cur.ctx,
+            CTX_CMDX
+                | CTX_CMDX1
+                | CTX_ARGX
+                | CTX_ARGVX
+                | CTX_ARGEX
+                | CTX_CMDXT
+                | CTX_CMDXE
+                | CTX_CMDXV
+                | CTX_CMDXC
+        )
+        && chars.get(p..p + 2) == Some(&['\\', '\n'])
+        && p + 2 <= m.end
+    {
+        db.put(2, i, cur.ctx);
+        cur.i += 2;
+        return Some(());
+    }
+    if cur.ctx == CTX_VALX && cur.wb < 0 && chars[p] == ')' && cur.can_pop(db) {
+        db.put(2, i, ATTR_DEL);
+        cur.i += 1;
+        cur.pop_nest(db)?;
+        return Some(());
+    }
+    if cur.ctx == CTX_EXPR && chars[p] == '$' {
+        return dollar(db, m, base, cur, nounset);
+    }
     if cur.ctx == CTX_EXPR {
         return arithmetic(db, m, base, cur);
     }
@@ -1068,7 +1090,7 @@ fn token(
     if cur.ctx == CTX_QUOT && chars[p] != '$' {
         return quote_literal(db, m, base, cur);
     }
-    if cur.ctx == CTX_PARAM && chars[p] == '}' && cur.can_pop(db) {
+    if matches!(cur.ctx, CTX_PARAM | CTX_PWORD | CTX_PWORDR) && chars[p] == '}' && cur.can_pop(db) {
         let attr = db.cell(2, cur.nest as usize);
         if attr.is_empty() {
             return None;
@@ -1077,6 +1099,12 @@ fn token(
         cur.i += 1;
         cur.pop_nest(db)?;
         return Some(());
+    }
+    if cur.ctx == CTX_PARAM {
+        return parameter_operator(db, m, base, cur);
+    }
+    if matches!(cur.ctx, CTX_PWORD | CTX_PWORDR) {
+        return parameter_word(db, m, base, cur, nounset);
     }
     if cur.wb < 0 && MODES.contains(&cur.ctx) {
         if let Some(e) = m.edge(p, cur.ctx) {
@@ -1187,7 +1215,8 @@ fn parent_seed(parent: Option<Parent>, base: usize) -> (i64, i64, String) {
     }
 }
 pub(super) fn plan(args: &[&str]) -> io::Result<()> {
-    let [directory, enc, special, quoted, limit, base, version, nounset, expr_specials] = args
+    let [directory, enc, special, quoted, limit, base, version, nounset, expr_specials, parameter_specials, replacement_specials, flags, external_variables @ ..] =
+        args
     else {
         return Err(err());
     };
@@ -1220,6 +1249,9 @@ pub(super) fn plan(args: &[&str]) -> io::Result<()> {
         hints,
         word_specials: special.chars().collect(),
         expr_specials: expr_specials.chars().collect(),
+        brace_expansion: flags.contains('B'),
+        parameter_specials: parameter_specials.chars().collect(),
+        replacement_specials: replacement_specials.chars().collect(),
         end: limit,
     };
     let mut headers = vec![String::new(); limit];
@@ -1351,6 +1383,7 @@ pub(super) fn plan(args: &[&str]) -> io::Result<()> {
             };
             let mut db = Store {
                 version,
+                external_variables,
                 ..Default::default()
             };
             if nest >= 0 {

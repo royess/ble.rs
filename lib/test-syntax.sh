@@ -201,7 +201,7 @@ fi
 # Compare a reusable function-body template, including a dirty insertion
 # in front of an existing command and a callback that changes later syntax.
 if ((_ble_bash>=40400)); then
-  ble/test/start-section 'ble/syntax/templates' 6
+  ble/test/start-section 'ble/syntax/templates' 9
   (
     function template-edit {
       local bleopt_native_backend=$1 prefix=$'echo before\n' suffix='() { echo after; }'
@@ -222,6 +222,28 @@ if ((_ble_bash>=40400)); then
     local -a sample_values=([2]=value)
     ble/string#repeat $'function example#inner() {\n  local t=$((sample_expr+(sample_integer*16#A)))\n  ((t>=0&&t++)) && echo prefix:$t*end "${sample_values[sample_integer]}"\n}\n' 16
     input=$ret'func '
+    ble/test 'expected=$(template-edit bash) && actual=$(template-edit auto) && [[ $actual == "$expected" ]]'
+
+    # Alternate values include one more character of lookahead for an
+    # empty or missing variable. Check both the restored parse state and
+    # the coloring of the surrounding arithmetic, quotes and lists.
+    local bletest_empty= bletest_full=ok
+    ble/string#repeat $'function expansion() {\n  local a=(one two); echo ${#a[@]} ${bletest_empty:?why} ${bletest_full:+"$x"} ${a[0]//one/TWO}\n  [[ "$x" != foo* ]] && printf "%s" pre{a,b}post $\'\\x1b[0m\'\n}\n' 18
+    input=$ret'func '
+    ble/test 'expected=$(template-edit bash) && actual=$(template-edit auto) && [[ $actual == "$expected" ]]'
+
+    ble/string#repeat $'function plustest() {\n  local v=0; ((v+=42)); echo "$v"\n  echo {a+b,c+d} {a,bc+def,gt} {a,+,b} end\n}\ncase x in y) true ;; esac\n' 18
+    input=$ret'func '
+    ble/test '(shopt -s extglob; expected=$(template-edit bash) && actual=$(template-edit auto) && [[ $actual == "$expected" ]])'
+
+    # Changing LC_CTYPE in a variable loader changes the units of every
+    # subsequent offset. Character-indexed hints must expire at that point.
+    function ble/variable#load-user-state/variable:bletest_locale {
+      LC_ALL=C
+      __ble_var_set=set __ble_var_val=ok __ble_var_att=
+    }
+    ble/string#repeat $'function locale_test() {\n  local v=0; ((v+=42)); echo "$v"\n  echo x界y {one,two}\n}\ncase x in y) true ;; esac\n' 15
+    input=$ret$'printf "%s" "$bletest_locale"\n'$ret'func '
     ble/test 'expected=$(template-edit bash) && actual=$(template-edit auto) && [[ $actual == "$expected" ]]'
 
     function ble/variable#load-user-state/variable:bletest_switch {

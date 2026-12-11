@@ -5617,7 +5617,7 @@ function ble/syntax/parse/.template {
   IFS= builtin read -r expected || return 1
   if ((inest>=0)) && [[ $expected != "${_ble_syntax_nest[inest]}" ]]; then return 1; fi
   ((comment==0)) || shopt -q interactive_comments || return 1
-  [[ $_ble_local_plan_flags == "$_ble_bash_set $SHELLOPTS $BASHOPTS ${histchars-} ${_ble_syntax_bash_chars[CTX_ARGI]} ${_ble_syntax_bash_chars[CTX_QUOT]} ${_ble_syntax_bash_chars[CTX_EXPR]}" ]] || return 1
+  [[ $_ble_local_plan_flags == "$_ble_bash_set $SHELLOPTS $BASHOPTS ${histchars-} ${_ble_syntax_bash_chars[CTX_ARGI]} ${_ble_syntax_bash_chars[CTX_QUOT]} ${_ble_syntax_bash_chars[CTX_EXPR]} ${_ble_syntax_bash_chars[CTX_PWORD]} ${_ble_syntax_bash_chars[CTX_PWORDR]}" ]] || return 1
 
   local j name q off mode ret
   local name_pattern='^([-_./#[:alnum:]:]+|!|\{|\}|\[\[|\]\])$'
@@ -5626,11 +5626,14 @@ function ble/syntax/parse/.template {
     [[ ! ${BASH_ALIASES[$name]+set} ]] || return 1
   done
   local -a queries=()
-  pattern='^([1-9][0-9]{0,9}|0) [012] ([_a-zA-Z][_a-zA-Z0-9]*|[-*@#?$!0-9])$'
+  pattern='^([1-9][0-9]{0,9}|0) [0-3] ([_a-zA-Z][_a-zA-Z0-9]*|[-*@#?$!0-9])$'
   for ((j=0;j<nq;j++)); do
     IFS= builtin read -r q && [[ $q =~ $pattern ]] || return 1
     off=${q%% *} name=${q##* }
     ((off>=i&&off<i+n)) || return 1
+    if [[ $q == *' 3 '* ]]; then
+      ((off+${#name}<=i+n)) && [[ ${text:off:${#name}} == "$name" ]] || return 1
+    fi
     if builtin declare -F -- ble/variable#load-user-state/variable:"$name" &>/dev/null; then return 1; fi
     ble/array#push queries "$q"
   done
@@ -5655,16 +5658,27 @@ function ble/syntax/parse/.template {
     done
   fi
   IFS=$original_ifs
-  local __ble_ref __ble_opts
+  local __ble_ref __ble_after lookahead
   for q in "${queries[@]}"; do
+    lookahead=
     off=${q%% *} q=${q#* } mode=${q%% *} __ble_ref=${q#* }
     case $mode in
-    (1) __ble_opts=newvar:global ;;
-    (2) __ble_opts=readvar:expr:global ;;
-    (*) __ble_opts=readvar:global ;;
+    (1) ble/syntax/highlight/vartype "$__ble_ref" newvar:global ;;
+    (2) ble/syntax/highlight/vartype "$__ble_ref" readvar:expr:global ;;
+    (3) ((__ble_after=off+${#__ble_ref}))
+        ble/syntax/highlight/vartype "$__ble_ref" readvar:global "${text:__ble_after}" ;;
+    (*) ble/syntax/highlight/vartype "$__ble_ref" readvar:global ;;
     esac
-    ble/syntax/highlight/vartype "$__ble_ref" "$__ble_opts"
     _ble_syntax_attr[off]=$ret
+    if [[ $mode == 3 && $lookahead == 2 ]]; then
+      # A braced empty or unset variable distinguishes :? from the other
+      # colon operators. Only the immediately following row can still have
+      # a lookahead of one; later rows already cover both characters.
+      if ((__ble_after<i+n)) && [[ ${_ble_syntax_stat[__ble_after]} == *' 1' ]]; then
+        _ble_syntax_stat[__ble_after]=${_ble_syntax_stat[__ble_after]% *}' 2'
+      fi
+      ((__ble_after+2>look)) && ((look=__ble_after+2))
+    fi
   done
   ((i+=n,ctx=next,wbegin=wb,wtype=wt,inest=nest,tchild=child,tprev=prev,ilook=look))
   [[ $spill == - ]] || _ble_syntax_attr[i]=$spill
@@ -5971,7 +5985,8 @@ function ble/syntax/parse {
   _ble_syntax_text=$text
   local i sstat tail
   local -a _ble_local_lex=()
-  local -a _ble_local_templates=()
+  local -a _ble_local_templates=() _ble_local_plan_loaders=()
+  local _ble_local_native_ctype=${LC_ALL:-${LC_CTYPE:-${LANG:-C}}} _ble_local_native_collate=${LC_ALL:-${LC_COLLATE:-${LANG:-C}}}
   local _ble_local_plan_dir= _ble_local_plan_flags= _ble_local_plan_nounset=0
   local _ble_local_lex_wait=0 _ble_local_lex_tried= _ble_local_lex_active= _ble_local_encoding=ascii _ble_local_uchar=$'\360\237\230\200'
   local native= _ble_local_native_scope= simple_retry=$i1 nested_retry=$i1 here_retry=$i1 quote_retry=$i1
@@ -5984,6 +5999,12 @@ function ble/syntax/parse {
   local debug_p1
 #%end
   for ((i=i1;i<iN;)); do
+    # A user variable loader may switch character units or collation. Every
+    # existing hint and frame was computed with the old locale and offsets.
+    if [[ $native && ( $_ble_local_native_ctype != "${LC_ALL:-${LC_CTYPE:-${LANG:-C}}}" ||
+                       $_ble_local_native_collate != "${LC_ALL:-${LC_COLLATE:-${LANG:-C}}}" ) ]]; then
+      native= _ble_local_lex=() _ble_local_templates=()
+    fi
     if [[ $native ]] && ((i2-i>=1024&&wbegin<0)); then
       if ((i>=(inest<0?simple_retry:nested_retry)&&(ctx==CTX_CMDX||ctx==CTX_CMDX1||ctx==CTX_ARGX))) &&
             [[ ! $nparam && ( ! $_ble_local_lex_active || ${_ble_local_lex[i]-} == [A-Z]* ) ]]; then
@@ -6006,18 +6027,27 @@ function ble/syntax/parse {
     # here-document. Wait for several Bash steps before scanning the buffer.
     if [[ $native && ! $_ble_local_lex_tried && $_ble_syntax_bash_histc12 == '!^' ]] && ((i2-i>=512 && ++_ble_local_lex_wait==12)); then
       _ble_local_lex_tried=1
-      if ble/util/is-unicode-output && ((${#_ble_local_uchar}==1)); then _ble_local_encoding=utf8; fi
-      _ble_local_plan_flags="$_ble_bash_set $SHELLOPTS $BASHOPTS ${histchars-} ${_ble_syntax_bash_chars[CTX_ARGI]} ${_ble_syntax_bash_chars[CTX_QUOT]} ${_ble_syntax_bash_chars[CTX_EXPR]}"
+      # Bash ranges such as [a-fA-F] can include accented letters in other
+      # collations. The helper's ASCII mode still accepts ASCII-only input.
+      case $_ble_local_native_collate in
+      (C|POSIX|C.UTF-8|C.utf8|C.UTF8|C.utf-8)
+        if ble/util/is-unicode-output && ((${#_ble_local_uchar}==1)); then _ble_local_encoding=utf8; fi ;;
+      esac
+      _ble_local_plan_flags="$_ble_bash_set $SHELLOPTS $BASHOPTS ${histchars-} ${_ble_syntax_bash_chars[CTX_ARGI]} ${_ble_syntax_bash_chars[CTX_QUOT]} ${_ble_syntax_bash_chars[CTX_EXPR]} ${_ble_syntax_bash_chars[CTX_PWORD]} ${_ble_syntax_bash_chars[CTX_PWORDR]}"
       [[ $_ble_bash_set == *u* ]] && _ble_local_plan_nounset=1
       if ((iN-i<=65536)) && [[ $- != *T* ]] && ! shopt -q extdebug &&
          ble/syntax/parse/.template-grammar check &&
          _ble_local_plan_dir=$(command mktemp -d "$_ble_base_run/$$.syntax.templates.XXXXXXXX" 2>/dev/null) &&
          [[ ${_ble_local_plan_dir%/*} == "$_ble_base_run" && $_ble_local_plan_dir == "$_ble_base_run/$$.syntax.templates."???????? ]] &&
          builtin trap -p DEBUG RETURN >| "$_ble_local_plan_dir/trace" && [[ ! -s $_ble_local_plan_dir/trace ]] &&
+         # A known custom loader is a useful place to stop a static span.
+         # The per-frame check still handles any loader installed later.
+         { ble/util/compgen _ble_local_plan_loaders -A function -- ble/variable#load-user-state/variable:
+           ((${#_ble_local_plan_loaders[@]}<=128)) || _ble_local_plan_loaders=(); } &&
          ble/util/assign/consume '
           builtin printf %s "${text:i}" |
             "$_ble_base/bin/ble-native" syntax templates "$_ble_local_plan_dir" "$_ble_local_encoding" \
-              "${_ble_syntax_bash_chars[CTX_ARGI]}" "${_ble_syntax_bash_chars[CTX_QUOT]}" "$((i2-i))" "$i" "$_ble_bash" "$_ble_local_plan_nounset" "${_ble_syntax_bash_chars[CTX_EXPR]}" 2>/dev/null' \
+              "${_ble_syntax_bash_chars[CTX_ARGI]}" "${_ble_syntax_bash_chars[CTX_QUOT]}" "$((i2-i))" "$i" "$_ble_bash" "$_ble_local_plan_nounset" "${_ble_syntax_bash_chars[CTX_EXPR]}" "${_ble_syntax_bash_chars[CTX_PWORD]}" "${_ble_syntax_bash_chars[CTX_PWORDR]}" "$-" "${_ble_local_plan_loaders[@]##*:}" 2>/dev/null' \
           'builtin mapfile -d "" -t -n "$((i2-i+1))" -O "$i" _ble_local_lex &&
            builtin mapfile -d "" -t -n "$((i2-i+2))" -O "$i" _ble_local_templates' &&
          [[ ${_ble_local_lex[i2]-} == end-lex-v1 && ${_ble_local_templates[i2]-} == done-templates ]]; then

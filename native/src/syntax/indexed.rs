@@ -1,4 +1,4 @@
-//! Dense indexed array literals can occur at any live array boundary. The
+//! Dense positional and designated literals can occur at any array boundary. The
 //! caller supplies the enclosing nest and sibling links. Consume only whole
 //! ASCII entries with a proven delimiter, leaving every expansion to Bash.
 use super::*;
@@ -8,32 +8,37 @@ fn spaces(c: u8) -> bool {
 }
 
 struct Element {
-    bracket: usize,
+    bracket: Option<usize>,
     value: usize,
     end: usize,
     quoted: bool,
 }
 
 fn element(text: &[u8], start: usize, limit: usize) -> Option<Element> {
-    if text.get(start) != Some(&b'[') {
-        return None;
-    }
-    let mut j = start + 1;
-    while text.get(j).is_some_and(u8::is_ascii_digit) {
+    // A positional literal starts immediately; a designated literal has
+    // an arithmetic subscript before the same RHS grammar.
+    let mut j = start;
+    let bracket = if text.get(j) == Some(&b'[') {
         j += 1;
-    }
-    if j == start + 1 || text.get(j) != Some(&b']') {
-        return None;
-    }
-    let bracket = j;
-    j += 1;
-    if text.get(j) == Some(&b'+') {
+        while text.get(j).is_some_and(u8::is_ascii_digit) {
+            j += 1;
+        }
+        if j == start + 1 || text.get(j) != Some(&b']') {
+            return None;
+        }
+        let close = j;
         j += 1;
-    }
-    if text.get(j) != Some(&b'=') {
-        return None;
-    }
-    j += 1;
+        if text.get(j) == Some(&b'+') {
+            j += 1;
+        }
+        if text.get(j) != Some(&b'=') {
+            return None;
+        }
+        j += 1;
+        Some(close)
+    } else {
+        None
+    };
     let value = j;
     let quoted = text.get(j) == Some(&b'\'');
     if quoted {
@@ -56,7 +61,7 @@ fn element(text: &[u8], start: usize, limit: usize) -> Option<Element> {
             j += 1;
         }
     }
-    if j > limit || !text.get(j).map_or(true, |&c| spaces(c) || c == b')') {
+    if j == start || j > limit || !text.get(j).map_or(true, |&c| spaces(c) || c == b')') {
         return None;
     }
     Some(Element {
@@ -75,20 +80,24 @@ fn record(cur: &mut State, db: &mut Store) {
 fn append(cur: &mut State, db: &mut Store, base: usize, entry: Element) -> Option<()> {
     record(cur, db);
     cur.push_word();
-    cur.ctx = CTX_VALR;
-    cur.push_nest(db, CTX_EXPR, "d[");
-    db.put(2, cur.i, CTX_EXPR);
-    cur.i += 1;
-    record(cur, db);
-    db.put(2, cur.i, ATTR_VAR_NUMBER);
-    cur.i = base + entry.bracket;
-    record(cur, db);
-    db.put(2, cur.i, CTX_EXPR);
-    cur.i += 1;
-    cur.pop_nest(db)?;
-    cur.i = base + entry.value;
-    if entry.end != entry.value {
+    if let Some(bracket) = entry.bracket {
+        cur.ctx = CTX_VALR;
+        cur.push_nest(db, CTX_EXPR, "d[");
+        db.put(2, cur.i, CTX_EXPR);
+        cur.i += 1;
         record(cur, db);
+        db.put(2, cur.i, ATTR_VAR_NUMBER);
+        cur.i = base + bracket;
+        record(cur, db);
+        db.put(2, cur.i, CTX_EXPR);
+        cur.i += 1;
+        cur.pop_nest(db)?;
+        cur.i = base + entry.value;
+        if entry.end != entry.value {
+            record(cur, db);
+        }
+    }
+    if entry.end != entry.value {
         if entry.quoted {
             quoted_word(
                 db,
@@ -100,7 +109,7 @@ fn append(cur: &mut State, db: &mut Store, base: usize, entry: Element) -> Optio
                 },
             );
         } else {
-            db.put(2, cur.i, CTX_VALR);
+            db.put(2, cur.i, cur.ctx);
             cur.i = base + entry.end;
         }
     }

@@ -242,7 +242,7 @@ fi
 # Compare a reusable function-body template, including a dirty insertion
 # in front of an existing command and a callback that changes later syntax.
 if ((_ble_bash>=40400)); then
-  ble/test/start-section 'ble/syntax/templates' 17
+  ble/test/start-section 'ble/syntax/templates' 20
   (
     function template-edit {
       local bleopt_native_backend=$1 prefix=$'echo before\n' suffix='() { echo after; }'
@@ -278,6 +278,45 @@ if ((_ble_bash>=40400)); then
     ble/string#repeat $'[01]=one [2]= [3]+=42 [4]=\'a $x\' [5]=\'\'\n' 32
     input=$ret' [2+4]=$x [$(echo 2)]=v 17 [3]=a"b" '$ret
     ble/test 'expected=$(indexed-edit bash) && actual=$(indexed-edit auto) && [[ $actual == "$expected" ]]'
+
+    # Quoted words, unindexed numbers, paths and designators share a
+    # list. Keep the word's opening state and resume at an expansion.
+    ble/string#repeat $'007 -1 path/file plain \'two words\' \'\' [8]=last\n' 27
+    input=$ret' "$HOME" bare$HOME \; a"b" file* '$ret
+    ble/test 'expected=$(indexed-edit bash) && actual=$(indexed-edit auto) && [[ $actual == "$expected" ]]'
+
+    # A registry name can stay constant even when its implementation changes.
+    # Record callback offsets as well as the dirty tables.
+    (
+      ble/function#copy ble/syntax:bash/ctx-values bletest/stock-values
+      ble/function#copy ble/syntax:bash/ctx-values/check-word-end bletest/stock-value-end
+      function ble/syntax:bash/ctx-values {
+        printf 'value %s\n' "$i"
+        bletest/stock-values "$@"
+      }
+      function ble/syntax:bash/ctx-values/check-word-end {
+        printf 'word-end %s\n' "$i"
+        bletest/stock-value-end "$@"
+      }
+      ble/string#repeat 'alpha beta gamma ' 100
+      input=$ret
+      ble/test 'expected=$(indexed-edit bash) && actual=$(indexed-edit auto) &&
+                [[ $expected == *"value "* && $expected == *"word-end "* && $actual == "$expected" ]]'
+    )
+    (
+      function bletest/value-callback {
+        printf 'registered %s\n' "$i"
+        ble/syntax:bash/ctx-values "$@"
+      }
+      function ble/variable#load-user-state/variable:bletest_registration {
+        _ble_syntax_context_proc[_ble_ctx_VALX]=bletest/value-callback
+        __ble_var_set=set __ble_var_val=ready __ble_var_att=
+      }
+      ble/string#repeat 'alpha beta gamma ' 100
+      input='$bletest_registration '$ret
+      ble/test 'expected=$(indexed-edit bash) && actual=$(indexed-edit auto) &&
+                [[ $expected == *"registered "* && $actual == "$expected" ]]'
+    )
 
     # The canonical parser tries an argument-class match before quotes;
     # arithmetic and whitespace use separate regular expressions.

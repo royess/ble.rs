@@ -6271,7 +6271,7 @@ function ble/syntax/parse {
         ble/syntax/parse/.native simple && continue
         # Start a bounded mixed-script plan at the known empty command state.
         # A short heredoc preamble can still reach its specialized parser first.
-        if ((i==0&&iN<=65536)) && [[ $- != *T* && ${text::512} != *'<<'* ]] &&
+        if ((i==0&&iN<=262144)) && [[ $- != *T* && ${text::512} != *'<<'* ]] &&
              ! shopt -q extdebug; then
           case ${text::512} in
           ('#!'*|*'function '*|*'[['*|*'(('*)
@@ -6360,7 +6360,7 @@ function ble/syntax/parse {
       esac
       _ble_local_plan_flags="$_ble_bash_set $SHELLOPTS $BASHOPTS ${histchars-} ${_ble_syntax_bash_chars[CTX_ARGI]} ${_ble_syntax_bash_chars[CTX_QUOT]} ${_ble_syntax_bash_chars[CTX_EXPR]} ${_ble_syntax_bash_chars[CTX_PWORD]} ${_ble_syntax_bash_chars[CTX_PWORDR]}"
       [[ $_ble_bash_set == *u* ]] && _ble_local_plan_nounset=1
-      if ((iN-i<=65536)) && [[ $- != *T* ]] && ! shopt -q extdebug &&
+      if ((iN-i<=262144)) && [[ $- != *T* ]] && ! shopt -q extdebug &&
          _ble_local_plan_dir=$(command mktemp -d "$_ble_base_run/$$.syntax.templates.XXXXXXXX" 2>/dev/null) &&
          [[ ${_ble_local_plan_dir%/*} == "$_ble_base_run" && $_ble_local_plan_dir == "$_ble_base_run/$$.syntax.templates."???????? ]] &&
          builtin trap -p DEBUG RETURN ERR CHLD >| "$_ble_local_plan_dir/trace" && [[ ! -s $_ble_local_plan_dir/trace ]] &&
@@ -6435,7 +6435,10 @@ function ble/syntax/parse {
       esac
     fi
     [[ ${_ble_local_lex[i]-} ]] && ble/syntax/parse/.lex-step && continue
-    tail=${text:i}
+    # Multibyte Bash scans the source again for every fallback token.
+    # Keep the whole live suffix available to the context handler.
+    ((iN>=32768)) && [[ $native && $bleopt_native_backend == auto && $_ble_syntax_scope_status == ready ]] &&
+      builtin ble/builtin/visible-global --parse-tail "$i" 2>/dev/null || tail=${text:i}
     # 処理
     "${_ble_syntax_context_proc[ctx]}" || ((_ble_syntax_attr[i]=ATTR_ERR,i++))
 

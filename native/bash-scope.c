@@ -1,14 +1,44 @@
-/* Read-only adapter to the variable table owned by the running Bash. */
+/* Adapter to ordinary variables and functions owned by the running Bash. */
 #include "config.h"
 #include "builtins.h"
 #include "variables.h"
 #include <string.h>
 #include <stdio.h>
+#include <stdlib.h>
+#include <errno.h>
 
 /* These Bash functions are exported by shells with loadable builtins.
    Some distributions omit trap.h from their loadable development headers. */
 extern int decode_signal(char *, int);
 extern int signal_is_trapped(int);
+
+#if defined(BLE_RUST_TEXT) && defined(HANDLE_MULTIBYTE)
+#include <langinfo.h>
+extern int locale_mb_cur_max;
+extern const char *ble_utf8_tail(const char *, size_t);
+
+/* The parser repeatedly takes ${text:i} before dispatching a token to
+   Bash. Borrow its source directly and write only its ordinary local tail. */
+static int parse_tail(WORD_LIST *args) {
+  if (!args || !args->word || args->next || locale_mb_cur_max <= 1 ||
+      strcmp(nl_langinfo(CODESET), "UTF-8")) return 1;
+  const char *number = args->word->word;
+  if (!*number || (*number == '0' && number[1]) ||
+      strspn(number, "0123456789") != strlen(number)) return 1;
+  errno = 0;
+  long offset = strtol(number, NULL, 10);
+  if (errno == ERANGE) return 1;
+
+  SHELL_VAR *src = var_lookup("text", shell_variables), *dst = var_lookup("tail", shell_variables);
+  if (!src || src->attributes != att_local || !src->value || src->dynamic_value || src->assign_func ||
+      !dst || !local_p(dst) || dst->context != variable_context ||
+      (dst->attributes & ~(att_local | att_invisible)) || dst->dynamic_value || dst->assign_func ||
+      (unsigned long)offset > strlen(src->value))
+    return 1;
+  const char *tail = ble_utf8_tail(src->value, (size_t)offset);
+  return tail && bind_variable_value(dst, (char *)tail, 0) ? 0 : 1;
+}
+#endif
 
 static int ordinary_name(const char *name) {
   /* Leave Bash's special names and parameters to its normal scope probe. */
@@ -114,6 +144,9 @@ static int visible_global(WORD_LIST *args) {
   for (unsigned i = 0; i < sizeof(signals) / sizeof(signals[0]); ++i)
     if (signals[i] < 0 || signal_is_trapped(signals[i])) return 1;
 
+#if defined(BLE_RUST_TEXT) && defined(HANDLE_MULTIBYTE)
+  if (!strcmp(args->word->word, "--parse-tail")) return parse_tail(args->next);
+#endif
   if (!strcmp(args->word->word, "--function-prefix"))
     return args->next && args->next->word && !args->next->next
       ? list_functions(args->next->word->word) : 1;
@@ -127,9 +160,10 @@ static int visible_global(WORD_LIST *args) {
 static char *doc[] = {"Succeed when NAME is a directly visible, ordinary global binding.",
                       "--hidden-unset succeeds for an absent global hidden by ordinary locals.",
                       "--passive-reads accepts parameter names with no dynamic or indirect bindings.",
-                      "--function-prefix prints matching visible functions as sorted NUL records.", 0};
+                      "--function-prefix prints matching visible functions as sorted NUL records.",
+                      "--parse-tail OFFSET copies the UTF-8 parser suffix into its local tail when supported.", 0};
 /* The loader requests a symbol tagged with the digest of its own executable. */
 struct builtin BLE_SCOPE_STRUCT = {
   "ble/builtin/visible-global", visible_global, BUILTIN_ENABLED, doc,
-  "ble/builtin/visible-global [--hidden-unset] NAME | --passive-reads [NAME ...] | --function-prefix PREFIX", 0
+  "ble/builtin/visible-global [--hidden-unset] NAME | --passive-reads [NAME ...] | --function-prefix PREFIX | --parse-tail OFFSET", 0
 };

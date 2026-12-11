@@ -30,7 +30,7 @@ source ./out/ble.sh
 
 The submodule override points the fork's relative `contrib` URL back to the upstream repository. The build puts the helper at `out/bin/ble-native`. A plain `make` detects Cargo automatically. The resulting installation runs without a Rust toolchain.
 
-On Linux, a C compiler and matching Bash development headers discoverable through `pkg-config bash` also build `ble-native-scope.so`. This adapter lets the editor check Bash's live variable table and find registered syntax and highlighting hooks during a large paste. It loads only in the exact Bash executable used for the build. Other Bash builds use the shell's usual variable lookup and hook discovery.
+On Linux, a C compiler and matching Bash development headers discoverable through `pkg-config bash` also build `ble-native-scope.so`. This adapter lets the editor check Bash's live variable table and find registered syntax and highlighting hooks during a large paste. With Rust available at build time, it also locates the unparsed suffix of a large UTF-8 buffer before a Bash syntax handler takes over. It loads only in the exact Bash executable used for the build. Other Bash builds use the shell's usual parser and variable access for these operations.
 
 In the trial session, use `bleopt native_backend=bash` to select Bash and `bleopt native_backend=auto` to re-enable the helper. Run `exit` to leave the session.
 
@@ -66,6 +66,8 @@ python3 memo/benchmark/interactive.py out --rounds 5 \
 The tab-separated output reports the baseline, control and modified times in seconds for the paired comparison used by [fast-anything](https://github.com/EL4CTEO/fast-anything).
 
 Use `--scenario source-array` to paste the editor's 100-line emoji data file. Its indexed array includes numeric values and quoted strings.
+
+Use `--scenario source-large` to paste the first 2,200 lines of `lib/keymap.vi.sh`, including its Japanese comments. This opt-in case exercises parser fallback beyond 65,536 characters and measures readiness for the next key.
 
 To see where a paste spends its time on Bash 5 or later, profile one build in its default configuration. The columns time the parser, syntax highlighting, text layout, edit-buffer replacement and the full textarea render during the same paste-to-ready interval. Render time includes work done by the parser, highlighter and layout during redraw, so these columns overlap. The elapsed time also includes terminal I/O and key handling. Use the regular benchmark for speedup comparisons, since the probes add overhead.
 

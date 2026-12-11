@@ -7,6 +7,9 @@ mod highlight;
 mod layout;
 mod paste;
 mod syntax;
+#[cfg(test)]
+#[path = "../bash-text.rs"]
+mod bash_text;
 
 fn run() -> io::Result<()> {
     let mut args = env::args_os().skip(1);

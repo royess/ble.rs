@@ -153,7 +153,7 @@ fi
 (
   if (( _ble_bash >= 40400 )) &&
       { [[ $_ble_syntax_scope_status == ready ]] || ble/syntax/.enable-native-scope; }; then
-    ble/test/start-section 'ble/syntax/visible-global' 14
+    ble/test/start-section 'ble/syntax/visible-global' 15
     declare -g bletest_scope_value=global
     function scope-shadow {
       local bletest_scope_value
@@ -204,6 +204,17 @@ fi
                  ! builtin ble/builtin/visible-global --passive-reads SECONDS)'
     fi
     ble/test '(builtin trap : CHLD; ! scope-missing)'
+    function scope-parser-tail {
+      local text=$'前😀abc\n\n' tail=untouched
+      if builtin ble/builtin/visible-global --parse-tail 2; then
+        [[ $tail == "${text:2}" ]] || return 1
+      else
+        [[ $tail == untouched ]] || return 1
+      fi
+      tail=untouched
+      ! builtin ble/builtin/visible-global --parse-tail 010 && [[ $tail == untouched ]]
+    }
+    ble/test 'scope-parser-tail'
     function scope-nounset {
       local bleopt_native_backend=$1 _ble_local_native_scope=1 bletest_missing=value
       local __ble_var_set __ble_var_val __ble_var_att
@@ -340,7 +351,7 @@ fi
 # Compare a reusable function-body template, including a dirty insertion
 # in front of an existing command and a callback that changes later syntax.
 if ((_ble_bash>=40400)); then
-  ble/test/start-section 'ble/syntax/templates' 35
+  ble/test/start-section 'ble/syntax/templates' 36
   (
     function template-edit {
       local bleopt_native_backend=$1 prefix=$'echo before\n' suffix='() { echo after; }'
@@ -352,6 +363,14 @@ if ((_ble_bash>=40400)); then
     ble/string#repeat $'function f:one { if [[ "$x" == ok ]]; then echo "$x"; fi; }\nfunction ns/f { return 0; }\n' 23
     input=$ret'func '
     ble/test 'expected=$(template-edit bash) && actual=$(template-edit auto) && [[ $actual == "$expected" ]]'
+
+    # A large comment separates two functions. Check offsets and the old
+    # suffix when a mixed-source paste crosses the former 64 Ki limit.
+    (
+      ble/string#repeat '界' 66000
+      input=$'function first { echo ok; }\n#'$ret$'\nfunction second { echo "$HOME"; }\nfunc '
+      ble/test 'expected=$(template-edit bash) && actual=$(template-edit auto) && [[ $actual == "$expected" ]]'
+    )
 
     # The long command prefix can trigger a mixed scan before the heredoc.
     # After the literal body the parser must resume in the enclosing script.

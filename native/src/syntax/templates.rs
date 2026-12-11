@@ -3,7 +3,7 @@
 //! outer brace record, aliases to check and live variable lookups. Only the
 //! shell can establish that a particular prediction matches the actual parse.
 //! All offsets, links and budgets below count Bash characters, not bytes.
-use super::{scan, write_hints};
+use super::{scan, write_hints, Table};
 #[path = "expansions.rs"]
 mod expansions;
 #[path = "quoted_frame.rs"]
@@ -1372,7 +1372,7 @@ pub(super) fn plan(args: &[&str]) -> io::Result<()> {
         return Err(err());
     };
     let (limit, base) = (number(limit)?, number(base)?);
-    const MAX_CHARS: usize = 65536;
+    const MAX_CHARS: usize = 256 * 1024;
     if limit > MAX_CHARS || base > i32::MAX as usize - MAX_CHARS {
         return Err(err());
     }
@@ -1407,7 +1407,7 @@ pub(super) fn plan(args: &[&str]) -> io::Result<()> {
         replacement_specials: replacement_specials.chars().collect(),
         end: limit,
     };
-    let mut headers = vec![String::new(); limit];
+    let mut headers = Table::default();
     let mut frame_count = 0;
     let mut previous_end = 0;
     let mut line = 0;
@@ -1559,15 +1559,13 @@ pub(super) fn plan(args: &[&str]) -> io::Result<()> {
             let output_file = std::path::Path::new(directory).join(id.to_string());
             let mut f = io::BufWriter::new(File::create(output_file)?);
             write_frame(&mut f, &db, p, tail, &row, pending, [first, last])?;
-            headers[start] = state.stat();
+            // Accepted frames are disjoint and ordered by start position.
+            headers.push(start, state.stat());
             previous_end = tail.i - base;
             frame_count += 1;
         }
     }
-    for h in headers {
-        output.write_all(h.as_bytes())?;
-        output.write_all(&[0])?;
-    }
+    headers.output(limit, &mut output)?;
     output.write_all(b"done-templates-v2\0")?;
     output.flush()
 }

@@ -23,7 +23,13 @@ digest=$(sha256sum "$target")
 symbol=ble_scope_${digest%% *}
 read -r -a cflags <<< "$(pkg-config --cflags bash)"
 tmp=$output.$$
-trap 'rm -f -- "$tmp"' EXIT
+trap 'rm -f -- "$tmp" "$tmp.a"' EXIT
+text_args=()
+if command -v "${RUSTC:-rustc}" >/dev/null; then
+  "${RUSTC:-rustc}" --edition=2021 --crate-type=staticlib -C opt-level=3 -C panic=abort \
+    native/bash-text.rs -o "$tmp.a"
+  text_args=(-DBLE_RUST_TEXT "$tmp.a" -Wl,--exclude-libs,ALL -Wl,--gc-sections -Wl,--strip-debug)
+fi
 "$compiler" -std=c99 -fPIC -shared -O2 -Wl,-z,now "${cflags[@]}" \
-  "-DBLE_SCOPE_STRUCT=${symbol}_struct" native/bash-scope.c -o "$tmp"
+  "-DBLE_SCOPE_STRUCT=${symbol}_struct" native/bash-scope.c "${text_args[@]}" -o "$tmp"
 mv -f -- "$tmp" "$output"

@@ -100,6 +100,8 @@ SCENARIOS = {
     "graphemes": multiline("请检查界面宽度，混合 e\u0301 和 👩‍💻 以及 UTF-8。\n".encode() * 160),
     "source": multiline(b"".join((REPO_ROOT / "lib/keymap.emacs.sh")
                                  .read_bytes().splitlines(keepends=True)[:160])),
+    "source-large": multiline(b"".join((REPO_ROOT / "lib/keymap.vi.sh")
+                                       .read_bytes().splitlines(keepends=True)[:2200]), comment_marker=True),
     "source-array": multiline((REPO_ROOT / "src/canvas.emoji.sh").read_bytes(), comment_marker=True),
     "cd-tab": (b"cd wide/\t", b"dir00001"),
     "ls-tab": (b"ls wide/\t", b"dir00001"),
@@ -283,8 +285,9 @@ def main():
     args = parser.parse_args()
     builds = [(path.resolve() / "ble.sh") for path in (args.baseline, args.baseline, args.modified or args.baseline)]
     backends = (None, None, None) if args.modified else ("bash", "bash", "auto")
-    # The calibration probe targets a specific idle task and is opt-in.
-    default_cases = [name for name in SCENARIOS if name != "python-c-short-calibrating"]
+    # Calibration targets a specific idle task. The large source replay
+    # takes tens of seconds on the reference build. Both are opt-in.
+    default_cases = [name for name in SCENARIOS if name not in ("python-c-short-calibrating", "source-large")]
     scenarios = args.scenario or default_cases
     if "python-c-short-calibrating" in scenarios and subprocess.run(
             ["bash", "--noprofile", "--norc", "-c", "((BASH_VERSINFO[0] >= 4))"]).returncode:

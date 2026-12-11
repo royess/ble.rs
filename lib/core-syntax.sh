@@ -8658,6 +8658,74 @@ function ble/progcolor/highlight-filename/.cached-indexed-literal {
      ${_ble_syntax_bash_simple_eval[x$1]-} == "ext=0 count=1 ret=$1" ]]
 }
 
+# Consume only consecutive eligible visits. The first cold cache entry,
+# existing pathname or pending non-literal node remains in the Bash iterator.
+function ble/highlight/layer:syntax/word/.indexed-run {
+  local definition
+  ble/util/assign definition 'builtin declare -f -- "${_ble_syntax_indexed_painters[@]}"' &&
+    builtin test "$definition" = "$_ble_syntax_indexed_painter_defs" || return 1
+  local j=$((ti-1)) first=$wend low= last= item e cell word n prefix operator span rhs value attr
+  local quote_ok= cache_ok= width previous
+  for ((;j<${#ble_highlight_tree_ends[@]};j++)); do
+    e=${ble_highlight_tree_ends[j]}
+    ((e>=beg&&e<=end)) || break
+    item=${ble_highlight_indexed_words[j]} cell=${_ble_syntax_tree[e-1]% }
+    if [[ $item == s* ]]; then
+      width=${item:1}
+      [[ $width && $width != *[!0123456789]* && ${#width} -le 3 && $cell == "nd[ $width -1 -1 -" ]] || break
+      continue
+    fi
+    [[ $item == *' '* ]] || break
+    prefix=${item%% *} word=${item#* } n=${#word}
+    [[ $prefix && $prefix != *[!0123456789]* && ${#prefix} -le 3 && $prefix != 0* ]] &&
+      ((prefix>=4&&prefix<n&&n<=128&&n<=e)) || break
+    rhs=${word:prefix}
+    operator='='; [[ ${word:prefix-2:2} == '+=' ]] && operator='+='
+    span=$((prefix-${#operator}))
+    [[ ${word::1} == '[' && ${word:1:span-2} != *[!0123456789]* &&
+       ${word:span-1:${#operator}+1} == "]$operator" &&
+       ${text:e-n:n} == "$word" && ${_ble_syntax_nest[e-n]-} &&
+       $cell == "$CTX_VALI $n $((n-span)) "* && ${cell##* } == - &&
+       ${_ble_syntax_tree[e-n+span-1]% } == "nd[ $span -1 -1 -" ]] || break
+    previous=${cell#* }
+    previous=${previous#* }
+    previous=${previous#* }
+    [[ ${previous% -} != *' '* ]] || break
+
+    if [[ $rhs == \'* ]]; then
+      [[ $rhs == \'*\' && ${#rhs} -ge 2 ]] || break
+      value=${rhs:1:${#rhs}-2}
+      [[ $value != *[\'/]* ]] || break
+      if [[ ! $quote_ok ]]; then
+        ble/progcolor/highlight-filename/.is-quoted-literal "$rhs" || break
+        quote_ok=1
+      fi
+      if [[ $value == *[:,]* ]]; then
+        if [[ ! $cache_ok ]]; then
+          ble/progcolor/highlight-filename/.stock-eval-cache || break
+          cache_ok=1
+        fi
+        ble/progcolor/highlight-filename/.cached-indexed-literal "$rhs" || break
+      fi
+    else
+      [[ $rhs != *[!0123456789]* ]] || break
+      value=$rhs
+    fi
+    [[ ! -e $value && ! -h $value && ! $value =~ ^https?:// ]] || break
+    attr="m$prefix:d,\$:d"
+    _ble_syntax_tree[e-1]="${cell% *} $attr"
+    [[ $last ]] || node[TE_nofs+4]=$attr
+    last=$e low=$((e-n))
+  done
+  [[ $last ]] || return 1
+  ti=$j
+  ble/syntax/urange#update color_ "$low" "$first"
+  ble/syntax/wrange#update _ble_syntax_word_ "$last" "$first"
+  # A check at the first ineligible row could have changed the final match.
+  [[ '' =~ / ]] || :
+  return 0
+}
+
 # Apply the default face to the missing basename in an indexed literal.
 # Lookup remains in the original ordered visit, after earlier hooks and edits.
 function ble/highlight/layer:syntax/word/.missing-indexed-basename {
@@ -8665,6 +8733,11 @@ function ble/highlight/layer:syntax/word/.missing-indexed-basename {
     $OSTYPE != msys* && $OSTYPE != cygwin* && $_ble_syntax_bash_histc12 == '!^' &&
     $_ble_syntax_bash_simple_rex_word == "${_ble_syntax_stock_word_grammar[0]}" ]] &&
     ! shopt -q nocasematch || return 1
+  if [[ $- != *u* && ${ti-} && $TE_nofs == 0 ]] && ((ti>0)) &&
+      [[ ${ble_highlight_tree_ends[ti-1]-} == "$TE_i" && ${ble_highlight_indexed_words[ti-1]-} == *' '* ]] &&
+      ble/highlight/layer:syntax/word/.indexed-run; then
+    return 0
+  fi
   local word=${text:wbeg:wlen} prefix value
   local key=${word%%']'*}
   [[ $key == '['?* && ${key:1} != *[!0123456789]* ]] || return 1
@@ -8728,6 +8801,19 @@ function ble/highlight/layer:syntax/word/.update-attributes/.proc {
   # コマンドラインを復元できなければ単一単語の着色
   ble/progcolor/word:default
 }
+
+# These routines normally run once per node. Preserve a user's wrappers
+# when the ordered batch would elide calls or change their calling frame.
+_ble_syntax_indexed_painters=(
+  ble/highlight/layer:syntax/word/.update-attributes/.proc
+  ble/highlight/layer:syntax/word/.missing-indexed-basename
+  ble/progcolor/set-wattr ble/syntax/urange#update ble/syntax/wrange#update
+  ble/progcolor/highlight-filename/.is-quoted-literal
+  ble/progcolor/highlight-filename/.default-ifs
+  ble/progcolor/highlight-filename/.stock-word-grammar
+  ble/progcolor/highlight-filename/.stock-eval-cache
+  ble/progcolor/highlight-filename/.cached-indexed-literal)
+((_ble_bash<40400)) || ble/util/assign _ble_syntax_indexed_painter_defs 'builtin declare -f -- "${_ble_syntax_indexed_painters[@]}"'
 
 ## A user highlighter can change directory, adjust faces or create files.
 ## Keep those commands and their neighbours in Bash's original visit order.
@@ -8801,7 +8887,10 @@ function ble/highlight/layer:syntax/word/.literal-groups {
       fi
     done
   else
-    ble/highlight/layer:syntax/word/.can-group || return 1
+    if ! ble/highlight/layer:syntax/word/.can-group; then
+      ble_highlight_indexed_words=()
+      return 1
+    fi
     __ble_command_plan_safe=1
   fi
 
@@ -8855,6 +8944,8 @@ function ble/highlight/layer:syntax/word/.literal-groups {
     fi
     if [[ ! $direct ]]; then
       [[ $wattr == - ]] || { remaining=partial; continue; }
+      # A filename representative may invoke the user's expansion loaders.
+      ((wtype==CTX_FNAMEI)) || ble_highlight_indexed_recheck=1
       ble/progcolor/word:default
       wattr=${_ble_syntax_tree[first-1]##* }
       [[ $wattr && $wattr != - ]] || { remaining=partial; continue; }
@@ -8894,6 +8985,11 @@ function ble/highlight/layer:syntax/word/.update-attributes {
       ! shopt -q nocasematch && ble/progcolor/highlight-filename/.default-ifs &&
       ble/highlight/layer:syntax/word/.literal-groups; then
     return 0
+  fi
+  # The partial literal pass has already checked the reachable hooks.
+  if [[ ${ble_highlight_indexed_words[0]+set} && ( ! $__ble_command_plan_safe || $ble_highlight_indexed_recheck ) ]] &&
+      ! ble/highlight/layer:syntax/word/.can-group; then
+    ble_highlight_indexed_words=()
   fi
   local -a __ble_command_refs=() __ble_command_data=() __ble_command_checked=()
   if [[ $__ble_command_plan_safe ]]; then
@@ -8963,6 +9059,16 @@ function ble/highlight/layer:syntax/update-word-table {
       local ble_highlight_tree_links=${_ble_local_index[1]}
       ble_highlight_native_tree=1
     fi
+  fi
+  local ble_highlight_indexed_recheck=
+  local -a ble_highlight_indexed_words=()
+  if [[ $ble_highlight_native_tree && $- != *u* && $text == *'['*']'*'='* ]] &&
+      ((${#ble_highlight_tree_ends[@]}>=32)); then
+    IFS=$'\n' ble/util/assign/consume 'builtin printf "%s\0%s" "$text" "${_ble_syntax_tree[*]}" |
+      "$_ble_base/bin/ble-native" highlight indexed-words "$iN" "$CTX_VALI" 2>/dev/null' \
+      'builtin mapfile -t -d "" ble_highlight_indexed_words' &&
+      ((${#ble_highlight_indexed_words[@]}==${#ble_highlight_tree_ends[@]}+1)) &&
+      [[ ${ble_highlight_indexed_words[-1]} == "end ${#ble_highlight_tree_ends[@]}" ]] || ble_highlight_indexed_words=()
   fi
   ble/highlight/layer:syntax/word/.update-attributes
 

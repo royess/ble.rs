@@ -623,6 +623,87 @@ fn scan_links<'a>(
     Ok((ends, links))
 }
 
+// Keep only one-row indexed literals whose bracket is their sole child. The
+// shell consumes these records in its existing order and checks the live file.
+fn indexed_basename<'a>(
+    cells: &[&str],
+    offsets: &[usize],
+    text: &'a str,
+    end: usize,
+    length: &str,
+    child_offset: &str,
+) -> Option<(usize, &'a str)> {
+    let len = length.parse::<usize>().ok()?;
+    let start = end.checked_sub(len)?;
+    let word = text.get(*offsets.get(start)?..*offsets.get(end)?)?;
+    if word.len() > 128 || !word.is_ascii() {
+        return None;
+    }
+    let (key, suffix) = word.strip_prefix('[')?.split_once(']')?;
+    if key.is_empty()
+        || !key.bytes().all(|c| c.is_ascii_digit())
+        || suffix.len() != child_offset.parse::<usize>().ok()?
+    {
+        return None;
+    }
+    let rhs = suffix
+        .strip_prefix("+=")
+        .or_else(|| suffix.strip_prefix('='))?;
+    let numeric = !rhs.is_empty() && rhs.bytes().all(|c| c.is_ascii_digit());
+    let quoted = rhs
+        .strip_prefix('\'')
+        .and_then(|s| s.strip_suffix('\''))
+        .is_some_and(|s| {
+            s.bytes()
+                .all(|c| c.is_ascii_alphanumeric() || b"?:,><=._+-".contains(&c))
+        });
+    if !numeric && !quoted {
+        return None;
+    }
+    let close = start + key.len() + 1;
+    let bracket: Vec<_> = cells.get(close)?.split_ascii_whitespace().collect();
+    if !matches!(bracket.as_slice(), ["nd[", n, "-1", "-1", "-"] if n.parse::<usize>() == Ok(key.len() + 2)) {
+        return None;
+    }
+    Some((word.len() - rhs.len(), word))
+}
+
+fn indexed_words(input: &str, size: usize, kind: &str, out: &mut impl Write) -> io::Result<()> {
+    let (text, tree) = input.split_once('\0').ok_or_else(unsupported)?;
+    let mut offsets: Vec<_> = text.char_indices().map(|(i, _)| i).collect();
+    let cells: Vec<_> = tree.split('\n').collect();
+    if offsets.len() != size || cells.len() != size {
+        return Err(unsupported());
+    }
+    offsets.push(text.len());
+    let mut words = 0;
+    let mut count = 0;
+    for (i, cell) in cells.iter().enumerate().rev() {
+        if cell.is_empty() {
+            continue;
+        }
+        let row: Vec<_> = cell.split_ascii_whitespace().collect();
+        match row.as_slice() {
+            ["nd[", n, "-1", "-1", "-"] if n.parse::<usize>().is_ok() => write!(out, "s{n}")?,
+            [k, length, child, _, "-"] if *k == kind => {
+                if let Some((prefix, word)) = indexed_basename(&cells, &offsets, text, i + 1, length, child) {
+                    write!(out, "{prefix} {word}")?;
+                    words += 1;
+                } else {
+                    out.write_all(b"-")?;
+                }
+            }
+            _ => out.write_all(b"-")?,
+        }
+        out.write_all(&[0])?;
+        count += 1;
+    }
+    if words < 16 {
+        return Err(unsupported());
+    }
+    write!(out, "end {count}\0")
+}
+
 fn node_links(input: &str, size: usize, out: &mut impl Write) -> io::Result<()> {
     let (ends, links) = scan_links(input, size, |_, _, _| Ok(()))?;
     for end in ends.iter().rev() {
@@ -750,6 +831,7 @@ pub fn run(args: &[OsString]) -> io::Result<()> {
         ["commands", size, kinds @ ..] if kinds.len() == 5 => {
             command_data(&input, number(size)?, kinds, &mut output)?;
         }
+        ["indexed-words", size, kind] => indexed_words(&input, number(size)?, kind, &mut output)?,
         ["nodes", size, "links"] => node_links(&input, number(size)?, &mut output)?,
         ["nodes", size] => {
             let cells = input.split('\n');
@@ -793,6 +875,39 @@ pub fn run(args: &[OsString]) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn indexed_words_preserve_order_and_stop_at_unproven_brackets() {
+        let mut text = String::from("界 ");
+        let mut cells = vec![String::new(); 2];
+        for i in 0..20 {
+            let start = text.chars().count();
+            let word = format!("[{i}]+='x:y'");
+            text.push_str(&word);
+            text.push(' ');
+            let end = start + word.len();
+            cells.resize(end + 1, String::new());
+            let span = i.to_string().len() + 2;
+            cells[start + span - 1] = format!("nd[ {span} -1 -1 -");
+            cells[end - 1] = format!("24 {} {} -1 -", word.len(), word.len() - span);
+            if i == 10 {
+                cells[start + span - 1] = "nd[ 9 -1 -1 -".into();
+            }
+        }
+        let input = format!("{text}\0{}", cells.join("\n"));
+        let mut out = Vec::new();
+        indexed_words(&input, cells.len(), "24", &mut out).unwrap();
+        let frames: Vec<_> = std::str::from_utf8(&out)
+            .unwrap()
+            .split_terminator('\0')
+            .collect();
+        assert_eq!(frames.len(), 41);
+        assert_eq!(frames[0], "6 [19]+='x:y'");
+        assert_eq!(frames[1], "s4");
+        assert_eq!(frames[18], "-");
+        assert_eq!(frames[40], "end 40");
+        assert!(indexed_words(&input, cells.len() - 1, "24", &mut Vec::new()).is_err());
+    }
 
     #[test]
     fn command_arrays_use_character_offsets_and_keep_literal_newlines() {

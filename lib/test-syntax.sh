@@ -411,7 +411,7 @@ if ((_ble_bash>=40400)); then
   ble/test/end-section
 fi
 
-ble/test/start-section 'ble/syntax/highlight' 30
+ble/test/start-section 'ble/syntax/highlight' 32
 
 (
   function snapshot {
@@ -546,6 +546,45 @@ ble/test/start-section 'ble/syntax/highlight' 30
       expected=$(cd "$mode-control" && indexed-word-state control "$mode")
       ble/test 'actual=$(cd "$mode-candidate" && indexed-word-state auto "$mode") && [[ $actual == "$expected" ]]'
     done
+    ble/test/rmdir
+  )
+
+  (
+    ((_ble_bash>=40400)) && [[ -x $_ble_base/bin/ble-native ]] || exit 0
+    ble/test/chdir || exit
+    function indexed-run-state {
+      local mode=$1
+      case $mode in
+      (control)
+        function ble/highlight/layer:syntax/word/.indexed-run { return 1; } ;;
+      (corrupt)
+        ble/function#copy ble/highlight/layer:syntax/word/.indexed-run ble/test/original-indexed-run
+        function ble/highlight/layer:syntax/word/.indexed-run {
+          ble_highlight_indexed_words[ti+1]='400 [3]=0'
+          ble/test/original-indexed-run
+        } ;;
+      esac
+      # A cold RHS calls the user loader at this exact place. The file it
+      # creates must be visible to all subsequent visits in the run.
+      ble/function#copy ble/base/adjust-bash-options/.load-user-state ble/test/array-state
+      function ble/base/adjust-bash-options/.load-user-state {
+        if [[ $1 == IFS ]]; then
+          [[ ! -e visits ]] || : >42
+          builtin printf '%s\n' "${wend-}" >> visits
+        fi
+        ble/test/array-state "$@"
+      }
+      : >1
+      snapshot auto "$input" "$existing" 12
+      [[ ! -e visits ]] || ble/bin/cat visits
+    }
+    row="v=([0]=0 [1]=42 [23]='a:b' [4]+=1 [333]='x?y:z' [45]=0)"
+    ble/string#repeat "$row"$'\n' 28
+    input=$ret
+    ble/bin/mkdir control intact corrupt
+    expected=$(cd control && indexed-run-state control)
+    ble/test 'actual=$(cd intact && indexed-run-state intact) && [[ $actual == "$expected" ]]'
+    ble/test 'actual=$(cd corrupt && indexed-run-state corrupt) && [[ $actual == "$expected" ]]'
     ble/test/rmdir
   )
 

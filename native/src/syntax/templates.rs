@@ -1298,6 +1298,17 @@ fn parent_seed(parent: Option<Parent>, base: usize) -> (i64, i64, String) {
         ),
     }
 }
+
+fn write_empty_cells(f: &mut impl Write, mut count: usize) -> io::Result<()> {
+    const EMPTY: &[u8; 1024] = &[b'~'; 1024];
+    while count != 0 {
+        let n = count.min(EMPTY.len());
+        f.write_all(&EMPTY[..n])?;
+        count -= n;
+    }
+    Ok(())
+}
+
 fn write_frame(
     f: &mut impl Write,
     db: &Store,
@@ -1340,12 +1351,14 @@ fn write_frame(
     // A single NUL-terminated block per table preserves the validated
     // bytes for Bash. Each tilde terminates one cell, including empties.
     for tab in &db.rows {
-        for pos in p..tail.i {
-            if let Some(v) = tab.get(&pos) {
-                f.write_all(v.as_bytes())?;
-            }
+        let mut cursor = p;
+        for (&pos, value) in tab.range(p..tail.i) {
+            write_empty_cells(f, pos - cursor)?;
+            f.write_all(value.as_bytes())?;
             f.write_all(b"~")?;
+            cursor = pos + 1;
         }
+        write_empty_cells(f, tail.i - cursor)?;
         f.write_all(&[0])?;
     }
     f.write_all(b"end-rows-v1\0")?;

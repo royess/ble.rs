@@ -2650,6 +2650,9 @@ function ble/textmap#update/.short-functions {
     ble/util/assign "$2" 'builtin declare -pf -- "${_ble_local_names[@]}" &&
       builtin declare -p -- "${_ble_local_properties[@]/#/_ble_unicode_GraphemeClusterBreak_}"'
     return ;;
+  (plain-graphemes) _ble_local_names=(ble/highlight/layer:plain/update/.getch ble/highlight/layer/update/shift
+    ble/array#reserve-prototype ble/util/s2c ble/unicode/GraphemeCluster/ControlRepresentation
+    ble/unicode/GraphemeCluster/c2break) ;;
   (plain) _ble_local_names=(ble/highlight/layer:plain/update/.getch ble/highlight/layer/update/shift
     ble/array#reserve-prototype) ;;
   esac
@@ -2659,6 +2662,7 @@ if ((_ble_bash>=40400)); then
   ble/textmap#update/.short-functions layout _ble_textmap_short_layout
   ble/textmap#update/.short-functions graphemes _ble_textmap_grapheme_functions
   ble/textmap#update/.short-functions plain _ble_textmap_short_plain
+  ((_ble_bash<50300)) || ble/textmap#update/.short-functions plain-graphemes _ble_textmap_plain_graphemes
 fi
 
 # Regional indicators and variation selectors use the scalar width and
@@ -2669,7 +2673,8 @@ function ble/textmap#update/.can-use-graphemes {
     [[ $- != *[Tx]* ]] && ! builtin shopt -q extdebug &&
       builtin test "$_ble_textmap_width_functions" = "$(ble/textmap#update/.width-functions)" &&
       { [[ $_ble_syntax_scope_status == ready ]] || ble/syntax/.enable-native-scope; } &&
-      builtin ble/builtin/visible-global --passive-reads bleopt_emoji_width bleopt_emoji_opts bleopt_grapheme_cluster \
+      builtin ble/builtin/visible-global --passive-reads LC_ALL LC_CTYPE LANG _ble_util_locale_triple \
+        bleopt_emoji_width bleopt_emoji_opts bleopt_grapheme_cluster \
         bleopt_char_width_mode _ble_util_c2w "${!_ble_util_c2w_@}" "${!_ble_unicode_@}" x y "${!_ble_textmap_@}" \
         _ble_term_xenl _ble_term_cr _ble_term_el _ble_term_nl _ble_term_ech _ble_string_prototype \
         _ble_local_pending_widths _ble_local_plan _ble_local_entry _ble_local_presentation 2>/dev/null &&
@@ -2799,19 +2804,28 @@ if ((_ble_bash>=40400)); then
   _ble_textmap_width_functions=$(ble/textmap#update/.width-functions)
 fi
 
-# Request only widths that the scalar layout would look up and cache.
+# Replay the scalar layout's ASCII break lookahead and first width lookups.
 function ble/textmap#update/.resolve-widths {
+  # The first scalar lookup initializes the locale and may replace functions.
+  [[ $_ble_util_locale_triple == "$LC_ALL:$LC_CTYPE:$LANG" ]] || return 1
   local _ble_local_presentation=normal
   [[ :$bleopt_emoji_opts: == *:tpvs:* ]] && _ble_local_presentation=tpvs
   local -a _ble_local_plan=()
   ble/util/assign-array _ble_local_plan '
     builtin printf %s "$span" | "$_ble_base/bin/ble-native" layout width-plan "$_ble_local_presentation" "${widths[@]}" 2>/dev/null' &&
     ((${#_ble_local_plan[@]})) &&
-    [[ ${_ble_local_plan[${#_ble_local_plan[@]}-1]-} == width-plan-v1 ]] || return 1
+    [[ ${_ble_local_plan[${#_ble_local_plan[@]}-1]-} == "width-plan-v2:$((${#_ble_local_plan[@]}-1))" ]] || return 1
   local _ble_local_entry code kind ret
-  # Validate the complete frame before a lookup can change the width cache.
+  # Validate the complete frame before a lookup can change either cache.
   for _ble_local_entry in "${_ble_local_plan[@]::${#_ble_local_plan[@]}-1}"; do
     code=${_ble_local_entry%:*}
+    if [[ $_ble_local_entry == "$code:a" ]]; then
+      [[ $code == 0 || $code == [1-9]* && $code != *[!0123456789]* && ${#code} -le 3 ]] &&
+        ((code==0||code==9||code==10||32<=code&&code<=126)) &&
+        [[ ! ${_ble_local_pending_widths[code]} ]] || return 1
+      _ble_local_pending_widths[code]=a
+      continue
+    fi
     [[ $code == [1-9]* && $code != *[!0123456789]* && ${#code} -le 7 ]] || return 1
     kind=${_ble_local_pending_widths[code]}
     [[ $kind == [bpr] && $_ble_local_entry == "$code:"[nt] ]] || return 1
@@ -2819,6 +2833,15 @@ function ble/textmap#update/.resolve-widths {
   done
   for _ble_local_entry in "${_ble_local_plan[@]::${#_ble_local_plan[@]}-1}"; do
     code=${_ble_local_entry%:*}
+    if [[ $_ble_local_entry == "$code:a" ]]; then
+      ble/unicode/GraphemeCluster/c2break "$code"
+      if ((code<32)); then
+        [[ $ret == "$_ble_unicode_GraphemeClusterBreak_Control" ]] || return 1
+      else
+        [[ $ret == "$_ble_unicode_GraphemeClusterBreak_Other" ]] || return 1
+      fi
+      continue
+    fi
     kind=${_ble_local_pending_widths[code]%:*}
     case $_ble_local_entry in
     ("$code:n") ble/util/c2w "$code" ;;
@@ -2905,6 +2928,13 @@ function ble/textmap#update/.native {
   ble/util/assign/consume "$_ble_local_writer"' 2>/dev/null' 'ble/textmap#update/.read-native' || return 1
   if [[ $_ble_local_stock_clusters ]]; then
     ble/array#reserve-prototype "$iN"
+    if ((_ble_bash>=50300)) && [[ ${ble_textarea_cluster_locale+set} ]] && ! shopt -q localvar_inherit &&
+       { [[ ${_ble_syntax_scope_status-} == ready ]] || ble/syntax/.enable-native-scope; } &&
+       builtin ble/builtin/visible-global --passive-reads LC_ALL LC_CTYPE LANG 2>/dev/null; then
+      ble_textarea_cluster_locale=${LC_ALL:-${LC_CTYPE:-${LANG:-C}}}
+      ble_textarea_cluster_format=$it:$newline ble_textarea_cluster_text=$text
+      ble_textarea_plain_codes=("${codes[@]}")
+    fi
     ble/textmap#update/.grapheme-final-match
     return 0
   fi

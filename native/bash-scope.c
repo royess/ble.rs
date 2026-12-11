@@ -174,6 +174,58 @@ static int list_functions(const char *prefix) {
 }
 
 #if defined(BLE_RUST_TEXT) && defined(HANDLE_MULTIBYTE) && (OPTIMIZE_SEQUENTIAL_ARRAY_ASSIGNMENT || defined(ALT_ARRAY_IMPLEMENTATION))
+/* Copy the value of a dense ordinary Bash array without expanding each cell to
+   shell words. A bounded range may keep a short prefix and/or suffix of DST. */
+static ARRAY *copyable_array(SHELL_VAR *v) {
+  if (!v || !array_p(v) || v->dynamic_value || v->assign_func ||
+      (v->attributes & ~(att_array | att_local))) return NULL;
+  ARRAY *a = array_cell(v);
+  return a && array_max_index(a) == array_num_elements(a) - 1 ? a : NULL;
+}
+
+static int copy_cells(WORD_LIST *args) {
+  if (!args || !args->word || !args->next || !args->next->word) return 1;
+  SHELL_VAR *dst = var_lookup(args->next->word->word, shell_variables);
+  ARRAY *from = copyable_array(var_lookup(args->word->word, shell_variables));
+  ARRAY *old = copyable_array(dst);
+  if (!from || !old || from == old) return 1;
+  long n = array_num_elements(from), dest_n = array_num_elements(old), begin = 0, end = n, length = n;
+  if (n < 1024) return 1;
+  args = args->next->next;
+  if (args) {
+    long expected;
+    if (!args->word || !decimal_offset(args->word->word, &expected) || n != expected) return 1;
+    args = args->next;
+  }
+  if (args && !args->next) {
+    /* A full plain-layer replacement must consume the old suffix too. */
+    long max_old_size;
+    if (!args->word || !decimal_offset(args->word->word, &max_old_size) || dest_n > max_old_size) return 1;
+  } else if (args) {
+    WORD_LIST *size_arg = args->next->next;
+    long count;
+    if (!args->word || !args->next->word || !size_arg || !size_arg->word || size_arg->next ||
+        !decimal_offset(args->word->word, &begin) || !decimal_offset(args->next->word->word, &end) ||
+        !decimal_offset(size_arg->word->word, &count) ||
+        begin > end || end > n || begin > dest_n || end - begin != count) return 1;
+    length = dest_n > end ? dest_n : end;
+    if (length < n || begin > 64 || length-end > 64-begin) return 1;
+  }
+  ARRAY *next = array_copy(from);
+  if (!next) return 1;
+  /* Retain the destination cells on either side of the replaced range. */
+  long kept = length - (end - begin);
+  for (long k = 0; k < kept; ++k) {
+    long i = k < begin ? k : end + (k - begin);
+    char *value = array_reference(old, i);
+    if (!value || array_insert(next, i, value) < 0) { array_dispose(next); return 1; }
+  }
+  var_setarray(dst, next);
+  INVALIDATE_EXPORTSTR(dst);
+  array_dispose(old);
+  return 0;
+}
+
 /* A small change near the end of a dense editor array need not expand its
    whole prefix into shell words. Work only on ordinary, directly bound
    arrays. An older adapter or a sparse array keeps the shell assignment. */
@@ -218,6 +270,38 @@ static int splice_cells(WORD_LIST *args) {
   }
   for (long i = 0; i < blanks; ++i) array_insert(dst, begin + i, array_reference(src, (suffix ? begin : 0) + i));
   return 0;
+}
+
+/* Stream the three dense slices without expanding each cell to a shell word.
+   Rust still validates the rows and computes their color transitions. */
+static int write_color_range(WORD_LIST *args) {
+  /* Read the same dynamic slice and separator as the fallback, without
+     invoking a getter or following an arithmetic reference. */
+  SHELL_VAR *start = var_lookup("umin", shell_variables), *length = var_lookup("len", shell_variables);
+  SHELL_VAR *ifs = var_lookup("IFS", shell_variables);
+  long begin, count;
+  if (args || !local_scalar(start) || !local_scalar(length) || !local_scalar(ifs) ||
+      strcmp(ifs->value, " ") || !decimal_offset(start->value, &begin) ||
+      !decimal_offset(length->value, &count) || count < 16384 || count > INT_MAX ||
+      begin > INT_MAX - count) return 1;
+  long end = begin + count;
+  const char *names[] = {"_ble_highlight_layer_syntax1_table", "_ble_highlight_layer_syntax2_table",
+                         "_ble_highlight_layer_syntax3_table"};
+  ARRAY *layers[3];
+  for (int k = 0; k < 3; ++k) {
+    SHELL_VAR *var = var_lookup(names[k], shell_variables);
+    if (!var || local_p(var) || !(layers[k] = copyable_array(var)) ||
+        array_num_elements(layers[k]) < end) return 1;
+  }
+  for (int k = 0; k < 3; ++k) {
+    for (long i = begin; i < end; ++i) {
+      const char *value = array_reference(layers[k], i);
+      if (i != begin && putchar(' ') == EOF) return 1;
+      if (value && *value && fputs(value, stdout) == EOF) return 1;
+    }
+    if (putchar('\n') == EOF) return 1;
+  }
+  return fflush(stdout) != 0;
 }
 
 /* Ordinary empty cells are already the desired word color. Leave sparse
@@ -331,6 +415,8 @@ static int visible_global(WORD_LIST *args) {
 
 #if defined(BLE_RUST_TEXT) && defined(HANDLE_MULTIBYTE)
 #if OPTIMIZE_SEQUENTIAL_ARRAY_ASSIGNMENT || defined(ALT_ARRAY_IMPLEMENTATION)
+  if (!strcmp(args->word->word, "--copy-cells")) return copy_cells(args->next);
+  if (!strcmp(args->word->word, "--write-color-range")) return write_color_range(args->next);
   if (!strcmp(args->word->word, "--clear-word-colors")) return clear_word_colors(args->next);
   if (!strcmp(args->word->word, "--splice-cells")) return splice_cells(args->next);
   if (!strcmp(args->word->word, "--import-rows")) return import_rows(args->next);
@@ -353,6 +439,8 @@ static char *doc[] = {"Succeed when NAME is a directly visible, ordinary global 
                       "--passive-reads accepts parameter names with no dynamic or indirect bindings.",
                       "--function-prefix prints matching visible functions as sorted NUL records.",
                       "--word-slice bounds|node copies a UTF-8 word for the active syntax highlighter.",
+                      "--copy-cells SRC DST [SIZE [MAX_OLD_SIZE | BEGIN END COUNT]] copies dense indexed cells.",
+                      "--write-color-range streams the current cached paint range to the Rust transition reader.",
                       "--clear-word-colors ARRAY BEGIN END fills a dense range with the default word color.",
                       "--splice-cells BEGIN OLD_END NEW_END ARRAY [LENGTH] shifts a dense editor array near its end.",
                       "Use suffix for OLD_END to refill from the corresponding prototype positions.",
@@ -361,5 +449,5 @@ static char *doc[] = {"Succeed when NAME is a directly visible, ordinary global 
 /* The loader requests a symbol tagged with the digest of its own executable. */
 struct builtin BLE_SCOPE_STRUCT = {
   "ble/builtin/visible-global", visible_global, BUILTIN_ENABLED, doc,
-  "ble/builtin/visible-global [--hidden-unset] NAME | --passive-reads [NAME ...] | --function-prefix PREFIX | --parse-tail OFFSET | --word-slice bounds|node | --clear-word-colors ARRAY BEGIN END | --splice-cells BEGIN OLD_END NEW_END ARRAY [LENGTH] | --import-rows [OFFSET COUNT REGEX REGEX REGEX]", 0
+  "ble/builtin/visible-global [--hidden-unset] NAME | --passive-reads [NAME ...] | --function-prefix PREFIX | --parse-tail OFFSET | --word-slice bounds|node | --copy-cells SRC DST [SIZE [MAX_OLD_SIZE | BEGIN END COUNT]] | --write-color-range | --clear-word-colors ARRAY BEGIN END | --splice-cells BEGIN OLD_END NEW_END ARRAY [LENGTH] | --import-rows [OFFSET COUNT REGEX REGEX REGEX]", 0
 };

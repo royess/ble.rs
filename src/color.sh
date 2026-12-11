@@ -1834,8 +1834,57 @@ function ble/highlight/layer:plain/.can-use-short {
     builtin test "$_ble_local_defs" = "$_ble_textmap_short_plain"
 }
 
+# The scalar painter asks for control representations of every non-ASCII
+# character. Its stock Bash 5.3 s2c is printf, and after the first query each
+# result is cached. Reproduce the cache entries and reject changed faces.
+function ble/highlight/layer:plain/.can-use-graphemes {
+  if [[ -s $1 ]]; then : >| "$1"; return 1; fi
+  [[ $- != *[Tx]* && ${_ble_syntax_scope_status-} == ready ]] && ! shopt -q extdebug &&
+    ! shopt -q nocasematch && ! shopt -q localvar_inherit &&
+    builtin ble/builtin/visible-global --passive-reads LC_ALL LC_CTYPE LANG DMIN DMAX DMAX0 iN \
+      bleopt_native_backend bleopt_tab_width _ble_term_it _ble_term_el _ble_term_nl _ble_string_prototype \
+      ble_highlight_native_full _ble_highlight_layer_plain_buff _ble_array_prototype \
+      _ble_unicode_GraphemeCluster_ControlRepresentation _ble_unicode_GraphemeClusterBreak_custom \
+      _ble_unicode_GraphemeClusterBreak _ble_unicode_GraphemeClusterBreak_Control 2>/dev/null || return 1
+  [[ $bleopt_native_backend == auto && ! ${ble_highlight_native_full-} && $DMIN == 0 && $DMAX0 == 0 &&
+     $DMAX == "$iN" && $DMAX == "${#2}" ]] && ((${#_ble_array_prototype[@]}>=DMAX)) &&
+    builtin test "$ble_textarea_cluster_text" = "$2" &&
+    builtin test "$ble_textarea_cluster_locale" = "${LC_ALL:-${LC_CTYPE:-${LANG:-C}}}" &&
+    builtin test "$ble_textarea_cluster_locale" = "${LC_CTYPE:-${LANG:-C}}" &&
+    builtin test "${_ble_unicode_GraphemeCluster_ControlRepresentation@a}" = a &&
+    builtin test "${_ble_highlight_layer_plain_buff@a}" = a || return 1
+  local tab=${bleopt_tab_width:-$_ble_term_it} defs code class control=$_ble_unicode_GraphemeClusterBreak_Control
+  [[ $tab && $tab != *[!0-9]* && $tab != 0* && ${#tab} -le 3 ]] && ((tab<=256)) &&
+    builtin test "$ble_textarea_cluster_format" = "$tab:$_ble_term_el$_ble_term_nl" &&
+    ble/textmap#update/.check-tab-padding "$2" "$tab" &&
+    ble/textmap#update/.short-functions plain-graphemes defs &&
+    builtin test "$defs" = "$_ble_textmap_plain_graphemes" &&
+    [[ $control && $control != *[!0-9]* && ( $control == 0 || $control != 0* ) ]] || return 1
+  for code in "${ble_textarea_plain_codes[@]}"; do
+    [[ $code && $code != 0* && $code != *[!0-9]* && ${#code} -le 7 ]] && ((code>=128 && code<=1114111)) || return 1
+    if [[ ${_ble_unicode_GraphemeCluster_ControlRepresentation[code]+set} ]]; then
+      [[ ! ${_ble_unicode_GraphemeCluster_ControlRepresentation[code]} ]] || return 1
+    else
+      # Geometry has already looked up the scalar. A changed classification
+      # or an expression in the live table belongs to the ordinary painter.
+      class=${_ble_unicode_GraphemeClusterBreak_custom[code]:-${_ble_unicode_GraphemeClusterBreak[code]-}}
+      ((code>=160)) && [[ $class && $class != *[!0-9]* && ( $class == 0 || $class != 0* ) &&
+        $class != "$control" ]] || return 1
+    fi
+  done
+  for code in "${ble_textarea_plain_codes[@]}"; do
+    _ble_unicode_GraphemeCluster_ControlRepresentation[code]=
+  done
+  return 0
+}
 ## @fn ble/highlight/layer:<layerName>/update text pbuff
 function ble/highlight/layer:plain/update {
+  if [[ ${ble_textarea_cluster_locale-} ]] &&
+      builtin trap -p DEBUG RETURN ERR CHLD >| "$_ble_base_run/$$.$BASHPID.layout-traps" &&
+      ble/highlight/layer:plain/.can-use-graphemes "$_ble_base_run/$$.$BASHPID.layout-traps" "$1"; then
+    local ble_textarea_native_plain_beg=0 ble_textarea_native_plain_text=$ble_textarea_cluster_text
+    local ble_textarea_native_plain_format=$ble_textarea_cluster_format
+  fi
   if ((DMIN>=0&&${ble_textarea_native_plain_beg:--1}>=0&&DMIN>=ble_textarea_native_plain_beg)) &&
       builtin test "$1" = "$ble_textarea_native_plain_text" &&
       builtin test "${ble_textarea_native_plain_format-}" = "${bleopt_tab_width:-$_ble_term_it}:$_ble_term_el$_ble_term_nl" &&
@@ -1845,10 +1894,15 @@ function ble/highlight/layer:plain/update {
           ble/highlight/layer:plain/.can-use-short "$_ble_base_run/$$.$BASHPID.layout-traps"
       }; }; then
     # A syntax callback between layout and painting can change the tab width.
-    _ble_highlight_layer_plain_buff=(
-      "${_ble_highlight_layer_plain_buff[@]::DMIN}"
-      "${ble_textarea_native_plain[@]:DMIN-ble_textarea_native_plain_beg:DMAX-DMIN}"
-      "${_ble_highlight_layer_plain_buff[@]:DMAX0}")
+    if [[ ${_ble_syntax_scope_status-} != ready || $- == *[Tx]* ]] || shopt -q extdebug ||
+         ! builtin ble/builtin/visible-global --passive-reads bleopt_native_backend DMIN DMAX DMAX0 iN ble_textarea_native_plain_beg 2>/dev/null ||
+         [[ $bleopt_native_backend != auto || $DMIN != 0 || $ble_textarea_native_plain_beg != 0 || $DMAX != "$iN" ]] ||
+         ! builtin ble/builtin/visible-global --copy-cells ble_textarea_native_plain _ble_highlight_layer_plain_buff "$iN" "$DMAX0" 2>/dev/null; then
+      _ble_highlight_layer_plain_buff=(
+        "${_ble_highlight_layer_plain_buff[@]::DMIN}"
+        "${ble_textarea_native_plain[@]:DMIN-ble_textarea_native_plain_beg:DMAX-DMIN}"
+        "${_ble_highlight_layer_plain_buff[@]:DMAX0}")
+    fi
   elif ((DMIN>=0)); then
     ble/highlight/layer/update/shift _ble_highlight_layer_plain_buff
 

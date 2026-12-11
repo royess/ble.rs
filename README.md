@@ -9,6 +9,7 @@
 - On supported Linux terminals, Rust reads a bracketed paste in batches and normalizes line endings. The active Vi or Emacs keymap handles insertion, undo and repeat.
 - Rust parses ordinary shell words, separators and literal heredoc bodies into the editor's incremental syntax tables. It also handles common arithmetic, parameter expansions, brace lists and ANSI-C quoting. With the matching Bash adapter, it can parse longer sections of mixed shell source, including arithmetic `for` headers and bracket patterns such as `${name%%[a-z]*}`. Bash checks the live grammar and aliases and resumes parsing at unsupported tokens.
 - For highlighting, Rust groups words from the syntax tree and combines colors with the displayed text. A short edit inside a long quoted argument can also use Rust to recompute color transitions across the argument. Bash resolves shell variables, checks filenames and runs custom highlighters.
+- On Bash 5.3 with the matching adapter, the plain highlighter can reuse glyphs from Rust's layout pass when a full paste contains Unicode grapheme clusters. It checks the current locale, control-character representations and rendering callbacks before reusing the glyphs.
 - Rust lays out long spans of text using ble.sh's character widths, tab stops, wrapping and emoji settings. It handles supported combining marks and ZWJ emoji sequences. On a full paste with the stock width and grapheme functions, it can also lay out pairs of regional indicators such as 🇯🇵, and text or emoji presentation selectors such as those in ✈︎ and ⚠️. With the matching Bash adapter, a paste can mix presentation selectors and characters above U+FE0F. Rust identifies which base widths the editor needs, and Bash supplies them in display order. Complete multiline ASCII pastes of 256–1,023 characters, including tab-indented code, can also use the Rust layout helper with the stock rendering callbacks.
 - When Tab completion produces many candidates, Rust packs their names and quoted insertions and computes their common prefix. Bash still generates the candidates and runs the selected command.
 
@@ -31,6 +32,8 @@ source ./out/ble.sh
 The submodule override points the fork's relative `contrib` URL back to the upstream repository. The build puts the helper at `out/bin/ble-native`. A plain `make` detects Cargo automatically. The resulting installation runs without a Rust toolchain.
 
 On Linux, a C compiler and matching Bash development headers discoverable through `pkg-config bash` also build `ble-native-scope.so`. This adapter lets the editor check Bash's live variable table and find registered syntax and highlighting hooks during a large paste. With Rust available at build time, it also extracts text from large UTF-8 buffers for the Bash parser and filename highlighter using their current character offsets. For quoted arguments of at least 65,536 characters, it can copy changed entries from the Rust parser into Bash's syntax tables. When a small edit changes a long quoted argument, the adapter can shift existing Bash arrays in place and clear obsolete word colors. It loads only in the exact Bash executable used for the build. Other Bash builds use the shell's usual parser and variable access for these operations.
+
+During redraw the adapter also copies large, densely indexed glyph arrays directly between editor layers. For edits inside a long command it can stream the changed ranges of the three color tables to Rust, which computes the color transitions.
 
 In the trial session, use `bleopt native_backend=bash` to select Bash and `bleopt native_backend=auto` to re-enable the helper. Run `exit` to leave the session.
 
@@ -89,7 +92,8 @@ Three terminal-side intervals add up to `elapsed_s`. `write_input_s` covers send
 
 ```bash
 python3 memo/benchmark/interactive.py out --profile-paste --rounds 3 \
-  --scenario source --scenario python-c-short --scenario python-source-c --scenario python-source-c-double
+  --scenario source --scenario python-c-short --scenario python-c-short-first \
+  --scenario python-c-status-mixed --scenario python-dataclasses-c-double
 ```
 
 For configuration and inherited behavior, see the [upstream README](https://github.com/akinomyoga/ble.sh#readme) and [manual](https://github.com/akinomyoga/ble.sh/wiki/Manual-%C2%A71-Introduction).

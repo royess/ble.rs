@@ -3286,7 +3286,11 @@ function ble/textarea#update-text-buffer {
   # 変更文字の適用
   if ((${#_ble_textmap_ichg[@]})); then
     local ichg g ret
-    builtin eval "_ble_textarea_buffer=(\"\${$HIGHLIGHT_BUFF[@]}\")"
+    if [[ ${_ble_syntax_scope_status-} != ready || $- == *[Tx]* ]] || shopt -q extdebug ||
+         ! builtin ble/builtin/visible-global --passive-reads bleopt_native_backend HIGHLIGHT_BUFF 2>/dev/null ||
+         [[ $bleopt_native_backend != auto ]] || ! builtin ble/builtin/visible-global --copy-cells "$HIGHLIGHT_BUFF" _ble_textarea_buffer 2>/dev/null; then
+      builtin eval "_ble_textarea_buffer=(\"\${$HIGHLIGHT_BUFF[@]}\")"
+    fi
     HIGHLIGHT_BUFF=_ble_textarea_buffer
     for ichg in "${_ble_textmap_ichg[@]}"; do
       ble/highlight/layer/getg "$ichg"
@@ -3770,7 +3774,8 @@ function ble/textarea#render {
   # 配置情報の更新
   local render_opts=
   local ble_textarea_native_plain_beg=-1 ble_textarea_native_plain_text= ble_textarea_native_plain_format= ble_textarea_short_locale=
-  local -a ble_textarea_native_plain=()
+  local -a ble_textarea_native_plain=() ble_textarea_plain_codes=()
+  local ble_textarea_cluster_locale= ble_textarea_cluster_format= ble_textarea_cluster_text=
   [[ $rps1_enabled ]] && render_opts=relative
   COLUMNS=$cols ble/textmap#update "$text" "$render_opts" # [ref] x y
   ble/urange#update "$_ble_textmap_umin" "$_ble_textmap_umax" # [ref] umin umax

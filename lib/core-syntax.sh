@@ -9606,12 +9606,20 @@ function ble/highlight/layer:syntax/.native-compose {
   else
     local -a check=()
     [[ ${1-} == cached ]] && check=(checked)
-    ble/util/assign-array changes 'builtin printf "%s\n" "${_ble_highlight_layer_syntax1_table[*]:umin:len}" \
-      "${_ble_highlight_layer_syntax2_table[*]:umin:len}" "${_ble_highlight_layer_syntax3_table[*]:umin:len}" |
+    ble/util/assign-array changes '{
+      if ((${#check[@]}==0)) || ! builtin ble/builtin/visible-global --write-color-range 2>/dev/null; then
+        builtin printf "%s\n" "${_ble_highlight_layer_syntax1_table[*]:umin:len}" \
+          "${_ble_highlight_layer_syntax2_table[*]:umin:len}" "${_ble_highlight_layer_syntax3_table[*]:umin:len}"
+      fi
+    } |
       "$_ble_base/bin/ble-native" highlight transitions "$len" "${g:-0}" "${check[@]}" 2>/dev/null' || return 1
     ((${#check[@]}==0)) || ble/highlight/layer:syntax/.cached-styles || return 1
-    _ble_highlight_layer_syntax_buff=("${_ble_highlight_layer_syntax_buff[@]::umin}" \
-      "${_ble_highlight_layer_plain_buff[@]:umin:len}" "${_ble_highlight_layer_syntax_buff[@]:end}")
+    if [[ ${1-} != cached ]] || ! builtin ble/builtin/visible-global --passive-reads iN umin end len 2>/dev/null ||
+         ! builtin ble/builtin/visible-global --copy-cells \
+           _ble_highlight_layer_plain_buff _ble_highlight_layer_syntax_buff "$iN" "$umin" "$end" "$len" 2>/dev/null; then
+      _ble_highlight_layer_syntax_buff=("${_ble_highlight_layer_syntax_buff[@]::umin}" \
+        "${_ble_highlight_layer_plain_buff[@]:umin:len}" "${_ble_highlight_layer_syntax_buff[@]:end}")
+    fi
   fi
   ((umax==iN)) && _ble_highlight_layer_syntax_buff[iN]=
   for line in "${changes[@]}"; do

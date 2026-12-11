@@ -643,7 +643,7 @@ ble/test/end-section
 
 #------------------------------------------------------------------------------
 
-ble/test/start-section 'ble/canvas/textmap' 44
+ble/test/start-section 'ble/canvas/textmap' 49
 
 function ble/test:canvas/textmap {
   local text=$1
@@ -667,6 +667,30 @@ function ble/test:canvas/textmap {
   ble/test 'ble/textmap#getxy.out 12; ret=$x,$y' ret='0,2'
   ble/test 'ble/textmap#getxy.out 17; ret=$x,$y' ret='5,2'
 )
+
+# The Unicode layout can also provide the plain cells on the first paint.
+# A later callback can replace a Unicode face between geometry and coloring.
+if ((_ble_bash>=50300)) && [[ -x $_ble_base/bin/ble-native ]] &&
+    { [[ ${_ble_syntax_scope_status-} == ready ]] || ble/syntax/.enable-native-scope; }; then (
+  ble/string#repeat $'a⚠️漢\tend\n' 160
+  input=$ret
+  function plain-cluster-frame {
+    local bleopt_native_backend=$1 LC_ALL= LANG=C.UTF-8 LC_CTYPE=C.UTF-8
+    local ble_textarea_native_plain_beg=-1 ble_textarea_cluster_locale= ble_textarea_cluster_format= ble_textarea_cluster_text=
+    local -a ble_textarea_native_plain=() ble_textarea_plain_codes=()
+    local iN=${#input} DMIN=0 DMAX=${#input} DMAX0=0 x=0 y=0
+    local -a _ble_unicode_GraphemeCluster_ControlRepresentation=() _ble_highlight_layer_plain_buff=()
+    COLUMNS=80 ble/test:canvas/textmap "$input"
+    [[ $2 != replace ]] || _ble_unicode_GraphemeCluster_ControlRepresentation[0x6f22]=CUSTOM
+    ble/highlight/layer:plain/update "$input"
+    result=$(declare -p _ble_highlight_layer_plain_buff _ble_unicode_GraphemeCluster_ControlRepresentation)
+  }
+  for mutation in stock replace; do
+    plain-cluster-frame bash "$mutation"; expected=$result
+    plain-cluster-frame auto "$mutation"
+    ble/test 'builtin test "$result" = "$expected"'
+  done
+); fi
 
 (
   # A wide glyph at index 1 moves to the next line before it is drawn.
@@ -809,6 +833,25 @@ function ble/test:canvas/textmap {
       ble/string#repeat x "$length"; prefix=$ret
       expected=$(two-presentations bash)
       ble/test 'actual=$(two-presentations auto) && [[ $actual == "$expected" ]]'
+    done
+    function ascii-lookahead {
+      # LF is just outside the 256-character window. The remaining ASCII
+      # lookaheads follow both a non-ASCII base and an extended ASCII base.
+      ble/util/is-unicode-output || return 1
+      builtin unset -v '_ble_unicode_GraphemeClusterBreak[10]' '_ble_unicode_GraphemeClusterBreak[45]' \
+        '_ble_unicode_GraphemeClusterBreak[66]' '_ble_unicode_GraphemeClusterBreak[92]'
+      case $2 in
+      (custom) _ble_unicode_GraphemeClusterBreak_custom[66]=$_ble_unicode_GraphemeClusterBreak_Extend ;;
+      (cached) _ble_unicode_GraphemeClusterBreak[66]=$_ble_unicode_GraphemeClusterBreak_Extend ;;
+      esac
+      snapshot "$1" "$prefix"$'\n🙂\uFE0F-a\u0301\\🙂\uFE0EB\tend'
+      builtin printf '%s\n' "$result" "$layout_match"
+      builtin declare -p _ble_unicode_GraphemeClusterBreak
+    }
+    ble/string#repeat x 1024; prefix=$ret
+    for mode in stock custom cached; do
+      expected=$(ascii-lookahead bash "$mode")
+      ble/test 'actual=$(ascii-lookahead auto "$mode") && [[ $actual == "$expected" ]]'
     done
     if ((_ble_bash>=40400)); then
       # A nameref subscript may change the width on every read.

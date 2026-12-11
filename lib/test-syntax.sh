@@ -243,7 +243,7 @@ fi
 (
   if (( _ble_bash >= 40400 )) &&
       { [[ $_ble_syntax_scope_status == ready ]] || ble/syntax/.enable-native-scope; }; then
-    ble/test/start-section 'ble/syntax/visible-global' 16
+    ble/test/start-section 'ble/syntax/visible-global' 20
     declare -g bletest_scope_value=global
     function scope-shadow {
       local bletest_scope_value
@@ -282,6 +282,74 @@ fi
                  builtin unset -f ble/cmdinfo/cmd:bletest/chroma && check-functions)'
       ble/test '(local -a hooks; builtin trap : CHLD; ! ble/syntax/.native-function-list hooks ble/cmdinfo/cmd:)'
       ble/test '(local -a hooks; function ble/util/compgen { :; }; ! ble/syntax/.native-function-list hooks ble/cmdinfo/cmd:)'
+    fi
+    if [[ $bletest_scope_help == *--copy-cells* ]]; then
+      function scope-copy-cells {
+        local -a src=("${_ble_array_prototype[@]::1024}") dst=(keep) sparse=([1023]=last)
+        src[1]=$'\n\t' src[1023]='last glyph'
+        builtin ble/builtin/visible-global --copy-cells src dst 1024 &&
+          [[ ${#dst[@]} == 1024 && ${dst[1]} == $'\n\t' && ${dst[1023]} == 'last glyph' ]] || return 1
+        dst[0]=prefix dst[1024]=sentinel
+        builtin ble/builtin/visible-global --copy-cells src dst 1024 1 1024 1023 &&
+          [[ ${#dst[@]} == 1025 && ${dst[0]} == prefix && ${dst[1024]} == sentinel ]] || return 1
+        ! builtin ble/builtin/visible-global --copy-cells src dst 1024 0 &&
+          ! builtin ble/builtin/visible-global --copy-cells sparse dst &&
+          ! builtin ble/builtin/visible-global --copy-cells src dst 1024 1 1024 1024 &&
+          [[ ${dst[0]} == prefix && ${dst[1024]} == sentinel ]]
+      }
+      ble/array#reserve-prototype 1024
+      ble/test 'scope-copy-cells'
+
+      # A style callback may shorten the copied slice after end was computed.
+      scope-compose-range() (
+        local iN=1040 umin=3 umax=1038 ble_highlight_native_full= gprev=0
+        local -a _ble_highlight_layer_plain_buff=("${_ble_array_prototype[@]::1040}")
+        local -a _ble_highlight_layer_syntax_buff=("${_ble_array_prototype[@]::1040}")
+        _ble_highlight_layer_plain_buff[3]=glyph _ble_highlight_layer_syntax_buff[1039]=tail
+        function ble/util/assign-array { changes=("end $len"); }
+        function ble/highlight/layer:syntax/.cached-styles { changes=(); len=1; }
+        ble/highlight/layer:syntax/.native-compose cached &&
+          [[ ${#_ble_highlight_layer_syntax_buff[@]} == 5 &&
+            ${_ble_highlight_layer_syntax_buff[3]} == glyph && ${_ble_highlight_layer_syntax_buff[4]} == tail ]]
+      )
+      ble/array#reserve-prototype 1040
+      ble/test 'scope-compose-range'
+
+      # Retaining the suffix must preserve this Bash version's nameref side effects.
+      function scope-plain-range {
+        local iN=1024 DMIN=0 DMAX=1024 bleopt_native_backend=${2:-auto} cursor=0
+        local ble_textarea_native_plain_beg=0 ble_textarea_short_locale= ble_textarea_native_plain_text=x
+        local ble_textarea_native_plain_format="${bleopt_tab_width:-$_ble_term_it}:$_ble_term_el$_ble_term_nl"
+        local -a offsets=(0 1024) ble_textarea_native_plain=("${_ble_array_prototype[@]::1024}")
+        local -a _ble_highlight_layer_plain_buff=("${ble_textarea_native_plain[@]}")
+        _ble_highlight_layer_plain_buff[1023]=tail
+        case $1 in
+        (nameref) local -n DMAX0='offsets[(cursor++)%2]' ;;
+        (expr) local DMAX0='offsets[(cursor++)%2]' ;;
+        esac
+        ble/highlight/layer:plain/update x 0
+        ret=$cursor
+        [[ ${#_ble_highlight_layer_plain_buff[@]} == 2048 &&
+          ${_ble_highlight_layer_plain_buff[2047]} == tail ]]
+      }
+      ble/test 'scope-plain-range nameref bash && expected=$ret &&
+                scope-plain-range nameref auto && [[ $ret == "$expected" ]] &&
+                scope-plain-range expr auto && [[ $ret == 1 ]]'
+
+      # A highlighter may supply its own buffer and overwrite the local iN.
+      scope-paint-buffer() (
+        local text=sample umin=-1 umax=-1 bleopt_native_backend=auto
+        local -a custom_rows=(a marker) _ble_textarea_buffer=() _ble_textmap_ichg=(0) _ble_textmap_glyph=(a)
+        function ble/highlight/layer/update {
+          HIGHLIGHT_BUFF=custom_rows HIGHLIGHT_UMIN=0 HIGHLIGHT_UMAX=2
+          iN='(custom_rows[1]=1040)'
+        }
+        function ble/highlight/layer/getg { g=0; }
+        function ble/color/g2sgr { ret=; }
+        ble/textarea#update-text-buffer
+        [[ ${custom_rows[1]} == marker && ${_ble_textarea_buffer[1]} == marker ]]
+      )
+      ble/test 'scope-paint-buffer'
     fi
     if [[ $bletest_scope_help == *--hidden-unset* ]]; then
       ble/test 'scope-missing && scope-readonly && ! builtin ble/builtin/visible-global --hidden-unset bletest_scope_value'
@@ -773,7 +841,7 @@ if ((_ble_bash>=40400)); then
   ble/test/end-section
 fi
 
-ble/test/start-section 'ble/syntax/highlight' 41
+ble/test/start-section 'ble/syntax/highlight' 42
 
 (
   bleopt native_backend=auto
@@ -822,6 +890,33 @@ ble/test/start-section 'ble/syntax/highlight' 41
     bletest/word-color-fill "$@"
   }
   ble/test 'calls=0; clear-word-colors dense && ((calls==1))'
+)
+
+(
+  if ((_ble_bash>=40400)) && [[ -x $_ble_base/bin/ble-native ]]; then
+    bleopt native_backend=auto
+    [[ ${_ble_syntax_scope_status-} == ready ]] || ble/syntax/.enable-native-scope || :
+    function compose-partial {
+      local iN=16412 umin=11 umax=16407 gprev=0 ble_highlight_native_full=
+      ble/array#reserve-prototype "$iN"
+      _ble_highlight_layer_plain_buff=("${_ble_array_prototype[@]::iN}")
+      _ble_highlight_layer_syntax1_table=("${_ble_highlight_layer_plain_buff[@]}")
+      _ble_highlight_layer_syntax2_table=("${_ble_highlight_layer_plain_buff[@]}")
+      _ble_highlight_layer_syntax3_table=("${_ble_highlight_layer_plain_buff[@]}")
+      _ble_highlight_layer_syntax_buff=("${_ble_highlight_layer_plain_buff[@]}" sentinel)
+      _ble_highlight_layer_syntax_buff[10]=prefix _ble_highlight_layer_syntax_buff[16408]=suffix
+      _ble_highlight_layer_syntax1_table[15]=4 _ble_highlight_layer_syntax2_table[16]=0
+      _ble_highlight_layer_plain_buff[15]=$'Χ\n' _ble_highlight_layer_plain_buff[16]=X
+      _ble_color_g2sgr[4]=style _ble_color_g2sgr[0]=reset
+      ble/highlight/layer:syntax/.native-compose cached &&
+        [[ ${_ble_highlight_layer_syntax_buff[10]} == prefix &&
+           ${_ble_highlight_layer_syntax_buff[15]} == $'styleΧ\n' &&
+           ${_ble_highlight_layer_syntax_buff[16]} == resetX &&
+           ${_ble_highlight_layer_syntax_buff[16408]} == suffix &&
+           ${_ble_highlight_layer_syntax_buff[iN]} == sentinel ]]
+    }
+    ble/test 'compose-partial'
+  fi
 )
 
 (

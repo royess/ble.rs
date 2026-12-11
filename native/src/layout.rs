@@ -163,6 +163,7 @@ fn width_plan(text: &str, args: &[OsString], output: &mut impl Write) -> io::Res
     };
     let (metrics, join_emoji) = parse_metrics(args)?;
     let mut seen = HashSet::new();
+    let mut width_lookups = Vec::new();
     let mut rest = text;
     let mut remaining = 256;
     while let Some(base) = rest.chars().next() {
@@ -185,8 +186,24 @@ fn width_plan(text: &str, args: &[OsString], output: &mut impl Write) -> io::Res
                 .and_then(|(end, _)| width_request(&cluster[..end], &metrics, text_selector));
             if let Some(lookup) = first.or_else(|| width_request(cluster, &metrics, text_selector))
             {
-                writeln!(output, "{}:{}", u32::from(base), lookup)?;
+                width_lookups.push((base, lookup));
                 seen.insert(base);
+            }
+        }
+        rest = &rest[cluster.len()..];
+        // match also decodes an empty string at the end of its window.
+        if !base.is_ascii() && (len >= remaining || rest.is_empty()) && seen.insert('\0') {
+            writeln!(output, "0:a")?;
+        }
+        if let Some(next) = rest.as_bytes().first().copied().filter(u8::is_ascii) {
+            // Both match and extend-ascii classify the first character after
+            // a cluster. A plain ASCII run also retries extend-ascii on the
+            // full input when a tab or LF falls just outside its window.
+            let window_control = len == remaining
+                && (base.is_ascii_graphic() || base == ' ')
+                && matches!(next, b'\n' | b'\t');
+            if (!base.is_ascii() || len > 1 || window_control) && seen.insert(char::from(next)) {
+                writeln!(output, "{next}:a")?;
             }
         }
         remaining = if len >= remaining {
@@ -194,9 +211,11 @@ fn width_plan(text: &str, args: &[OsString], output: &mut impl Write) -> io::Res
         } else {
             remaining - len
         };
-        rest = &rest[cluster.len()..];
     }
-    writeln!(output, "width-plan-v1")
+    for (base, lookup) in width_lookups {
+        writeln!(output, "{}:{}", u32::from(base), lookup)?;
+    }
+    writeln!(output, "width-plan-v2:{}", seen.len())
 }
 
 pub fn run(args: &[OsString]) -> io::Result<()> {
@@ -345,13 +364,28 @@ mod tests {
         let args = ["tpvs", "128578:p?", "128640:p?", "65038:v", "65039:v1"].map(OsString::from);
         let mut output = Vec::new();
         width_plan("🚀️ 🙂️ 🙂︎ 🙂", &args, &mut output).unwrap();
-        assert_eq!(output, b"128578:t\nwidth-plan-v1\n");
+        assert_eq!(output, b"32:a\n0:a\n128578:t\nwidth-plan-v2:3\n");
 
         // The base is in the last cell of Bash's window. It is measured
         // once without its selector, then again with the full cluster.
         output.clear();
         let text = format!("{}🙂️ 🙂︎", "a".repeat(255));
         width_plan(&text, &args, &mut output).unwrap();
-        assert_eq!(output, b"128578:n\nwidth-plan-v1\n");
+        assert_eq!(output, b"0:a\n32:a\n128578:n\nwidth-plan-v2:3\n");
+    }
+
+    #[test]
+    fn plan_tracks_ascii_lookahead_at_window_and_cluster_boundaries() {
+        let args = ["normal", "128578:p?", "65039:v2", "769:e"].map(OsString::from);
+        for (padding, control) in [(255, ""), (256, "10:a\n"), (257, "")] {
+            let text = format!("{}\n🙂️-a\u{301}\\🙂\tplain\tend", "x".repeat(padding));
+            let mut output = Vec::new();
+            width_plan(&text, &args, &mut output).unwrap();
+            let count = 4 + usize::from(padding == 256);
+            assert_eq!(
+                String::from_utf8(output).unwrap(),
+                format!("{control}45:a\n92:a\n9:a\n128578:n\nwidth-plan-v2:{count}\n")
+            );
+        }
     }
 }

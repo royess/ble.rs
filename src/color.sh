@@ -1691,6 +1691,20 @@ function ble/highlight/layer/update/shift {
           "$DMIN" "$DMAX0" "$DMAX" "$_ble_local_dstarr" 2>/dev/null; then
       return 0
     fi
+    if ((_ble_bash<30100)); then
+      # Bash 3.0 drops a slice that starts at the last array index.
+      # Slice positional parameters for the prefix and recover a one-cell tail.
+      local -a _ble_local_tail
+      ble/array#reserve-prototype 2
+      builtin eval "
+        set -- \"\${$_ble_local_srcarr[@]}\"
+        _ble_local_tail=(\"\${$_ble_local_srcarr[@]:DMAX0}\")
+        if ((!\${#_ble_local_tail[@]})) && [[ \${$_ble_local_srcarr[DMAX0]+set} ]]; then
+          _ble_local_tail=(\"\${$_ble_local_srcarr[DMAX0]}\")
+        fi
+        $_ble_local_dstarr=(\"\${@:1:DMIN}\" \"\${_ble_array_prototype[@]::DMAX-DMIN}\" \"\${_ble_local_tail[@]}\")"
+      return
+    fi
     builtin eval "
     $_ble_local_dstarr=(
       \"\${$_ble_local_srcarr[@]::DMIN}\"

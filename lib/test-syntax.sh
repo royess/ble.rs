@@ -3,7 +3,17 @@
 ble-import lib/core-syntax
 ble-import lib/core-test
 
-ble/test/start-section 'ble/syntax' 42
+ble/test/start-section 'ble/syntax' 43
+
+(
+  # The adapter is optional. In particular Bash 3.0 lacks nocasematch.
+  ble/string#repeat x 16384
+  word="\"$ret\""
+  ble/test 'ble/syntax:bash/simple-word/is-simple "$word" &&
+    ble/syntax:bash/simple-word/is-simple-noglob "$word" &&
+    ble/syntax:bash/simple-word/evaluate-path-spec "$word" / &&
+    ! ble/syntax:bash/simple-word/detect-separated-path "$word" :' stderr=
+)
 
 (
   bletest_hidden_name=outer
@@ -991,19 +1001,20 @@ ble/test/start-section 'ble/syntax/highlight' 42
 (
   function cached-styles {
     local len=8
-    local -a changes=("$@") _ble_color_g2sgr=([0]=reset [4]=style)
+    local -a changes _ble_color_g2sgr=([0]=reset [4]=style)
+    changes=("$@")
     ble/highlight/layer:syntax/.cached-styles
   }
   ble/test 'cached-styles "0 4" "7 0" "end 8" && cached-styles "end 8"'
   ble/test '! cached-styles "0 4" && ! cached-styles "8 4" "end 8" &&
     ! cached-styles "1 4" "1 0" "end 8" && ! cached-styles "1 7" "end 8" &&
     ! cached-styles "1+1 4" "end 8" && ! cached-styles "01 4" "end 8"'
-  shopt -s nocasematch
+  ((_ble_bash<30100)) || shopt -s nocasematch
   ble/test '! cached-styles "0 4" "END 8"'
 )
 
 (
-  shopt -s nocasematch
+  ((_ble_bash<30100)) || shopt -s nocasematch
   bleopt native_backend=auto
   [[ ${_ble_syntax_scope_status-} == ready ]] || ble/syntax/.enable-native-scope || :
   # Distinct Bash array names can differ only in case.

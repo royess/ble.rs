@@ -1151,7 +1151,7 @@ function ble/syntax:bash/simple-word/is-literal {
 # compgen inspects the verified adapter marker without evaluating a getter.
 # The exclusion pattern filters out longer names, with case folding disabled.
 function ble/syntax:bash/simple-word/is-simple {
-  if ((${#1}>=16384)) && [[ $- != *[aTux]* ]] && ! builtin shopt -q nocasematch &&
+  if ((${#1}>=16384&&BASH_VERSINFO[0]>=4)) && [[ $- != *[aTux]* ]] && ! builtin shopt -q nocasematch &&
       builtin compgen -A arrayvar -X '!_ble_syntax_scope_loaded' -- _ble_syntax_scope_loaded >/dev/null &&
       builtin ble/builtin/visible-global --quoted-word-match simple "$1" 2>/dev/null; then return 0; fi
   [[ $1 =~ $_ble_syntax_bash_simple_rex_word ]]
@@ -1165,7 +1165,7 @@ function ble/syntax:bash/simple-word/is-never-word {
   [[ $1 =~ $rex ]]
 }
 function ble/syntax:bash/simple-word/is-simple-noglob {
-  if ((${#1}>=16384)) && [[ $- != *[aTux]* ]] && ! builtin shopt -q nocasematch &&
+  if ((${#1}>=16384&&BASH_VERSINFO[0]>=4)) && [[ $- != *[aTux]* ]] && ! builtin shopt -q nocasematch &&
       builtin compgen -A arrayvar -X '!_ble_syntax_scope_loaded' -- _ble_syntax_scope_loaded >/dev/null &&
       builtin ble/builtin/visible-global --quoted-word-match noglob "$1" 2>/dev/null; then return 0; fi
   [[ $1 =~ $_ble_syntax_bash_simple_rex_noglob_word1 ]] && return 0
@@ -1740,7 +1740,7 @@ function ble/syntax:bash/simple-word/evaluate-path-spec {
     local rex='^'$rex_element'['$sep']?|^['$sep']'
 
   local tail=${word:fixlen} s=${word::fixlen} p= ext=0
-  while { ((${#1}>=16384)) && [[ $- != *[aTux]* ]] && ! builtin shopt -q nocasematch &&
+  while { ((${#1}>=16384&&BASH_VERSINFO[0]>=4)) && [[ $- != *[aTux]* ]] && ! builtin shopt -q nocasematch &&
           builtin compgen -A arrayvar -X '!_ble_syntax_scope_loaded' -- _ble_syntax_scope_loaded >/dev/null &&
           builtin ble/builtin/visible-global --quoted-word-match path 2>/dev/null; } || [[ $tail =~ $rex ]]; do
     local rematch=$BASH_REMATCH
@@ -1788,7 +1788,7 @@ function ble/syntax:bash/simple-word/detect-separated-path {
   local rex='^'$rex_element'/?|^/'
 
   local tail=$word head=
-  while { ((${#1}>=16384)) && [[ $- != *[aTux]* ]] && ! builtin shopt -q nocasematch &&
+  while { ((${#1}>=16384&&BASH_VERSINFO[0]>=4)) && [[ $- != *[aTux]* ]] && ! builtin shopt -q nocasematch &&
           builtin compgen -A arrayvar -X '!_ble_syntax_scope_loaded' -- _ble_syntax_scope_loaded >/dev/null &&
           builtin ble/builtin/visible-global --quoted-word-match path 2>/dev/null; } || [[ $tail =~ $rex ]]; do
     local rematch=$BASH_REMATCH

@@ -52,7 +52,7 @@ Use `--scenario queued` to send the next keystroke together with the end of the 
 
 `python-c-short` pastes a 13-line Python snippet that groups files by extension. The entire program fits in one single-quoted `python3 -c` argument under 1 KiB. `python-c-short-first` sends the same bytes as soon as the first prompt appears in a new shell. The regular case waits for one shell command to finish first. Both measure through the next editing key, before Python starts.
 
-`python-c-short-tabs` pastes the same command with a literal tab at each Python indentation level. `python-heredoc-short` pastes the space-indented snippet in a `python3 - <<'PY'` command. The quoted heredoc keeps Python quotes, braces and dollar signs literal in Bash.
+`python-c-short-double` puts the same 13 lines in a single double-quoted argument and escapes the embedded Python quotation marks. `python-c-short-tabs` uses a literal tab at each indentation level. `python-heredoc-short` pastes the space-indented snippet in a `python3 - <<'PY'` command.
 
 On Bash 4 or later, use `--scenario python-c-short-calibrating` to send the same paste when the editor begins its first idle sleep calibration. The calibrator yields to pending input between timing samples and retries the interrupted round when the editor is idle again. Each fresh shell signals the start of calibration through the PTY.
 

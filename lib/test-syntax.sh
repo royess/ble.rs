@@ -176,8 +176,12 @@ fi
         builtin ble/builtin/visible-global --hidden-unset bletest_missing
       fi
     }
-    ble/test 'scope-missing && scope-readonly && ! builtin ble/builtin/visible-global --hidden-unset bletest_scope_value'
-    ble/test 'scope-depth 19 && ! scope-depth 20'
+    # Earlier adapters built for this Bash support only the one-argument probe.
+    ble/util/assign bletest_scope_help 'builtin help ble/builtin/visible-global'
+    if [[ $bletest_scope_help == *--hidden-unset* ]]; then
+      ble/test 'scope-missing && scope-readonly && ! builtin ble/builtin/visible-global --hidden-unset bletest_scope_value'
+      ble/test 'scope-depth 19 && ! scope-depth 20'
+    fi
     ble/test '(builtin trap : CHLD; ! scope-missing)'
     function scope-nounset {
       local bleopt_native_backend=$1 _ble_local_native_scope=1 bletest_missing=value

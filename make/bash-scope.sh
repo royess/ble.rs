@@ -8,13 +8,13 @@ prefix=$(pkg-config --variable=prefix bash)
 headers=$(pkg-config --variable=headersdir bash)
 target=$prefix/bin/bash
 [[ -x $target ]] || exit 1
-for header in "$headers"/{config,variables,builtins,version}.h; do
+for header in "$headers"/{config,variables,builtins,hashlib,version}.h; do
   [[ -r $header ]] || exit 1
 done
 version=$("$target" --noprofile --norc -c '((BASH_VERSINFO[0]*100+BASH_VERSINFO[1]>=404)) && printf %s "$BASH_VERSION"')
 [[ $(< "$headers/version.h") == *"\"@(#)Bash version ${version%-*} ${version##*-} GNU\""* ]] || exit 1
 if [[ $mode == inputs ]]; then
-  printf '%s\n' "$target" "$headers"/{config,variables,builtins,version}.h
+  printf '%s\n' "$target" "$headers"/{config,variables,builtins,hashlib,version}.h
   exit
 fi
 

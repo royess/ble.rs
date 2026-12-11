@@ -51,7 +51,7 @@ Use `--scenario queued` to send the next keystroke together with the end of the 
 
 `python-c-short-tabs` pastes the same command with a literal tab at each Python indentation level. `python-heredoc-short` pastes the space-indented snippet in a `python3 - <<'PY'` command. The quoted heredoc keeps Python quotes, braces and dollar signs literal in Bash.
 
-On Bash 4 or later, use `--scenario python-c-short-calibrating` to send the same paste when the editor begins its first idle sleep calibration. This opt-in case measures how long input waits when it arrives during that task. Each fresh shell signals the start of calibration through the PTY.
+On Bash 4 or later, use `--scenario python-c-short-calibrating` to send the same paste when the editor begins its first idle sleep calibration. The calibrator yields to pending input between timing samples and retries the interrupted round when the editor is idle again. Each fresh shell signals the start of calibration through the PTY.
 
 Three larger cases paste the same 391-line Python program in one shell command. `python-c` uses a single-quoted argument, `python-c-double` uses a double-quoted argument with escaped quotation marks, and `python-heredoc` uses a quoted heredoc.
 
@@ -79,7 +79,7 @@ Use `--scenario graphemes-flags` to paste a quoted heredoc with flag pairs, an u
 
 Use `--scenario source-large` to paste the first 2,200 lines of `lib/keymap.vi.sh`, including its Japanese comments. This opt-in case exercises parser fallback beyond 65,536 characters and measures readiness for the next key. Use `--scenario source-stress` for the first 4,571 lines of the same file (150 KiB), with up to four minutes to repaint.
 
-To see where a paste spends its time on Bash 5 or later, profile one build in its default configuration. The columns time the parser, syntax highlighting, text layout, edit-buffer replacement and the full textarea render during the same paste-to-ready interval. Render time includes work done by the parser, highlighter and layout during redraw, so these columns overlap. The elapsed time also includes terminal I/O and key handling. Use the regular benchmark for speedup comparisons, since the probes add overhead.
+To see where a paste spends its time on Bash 5 or later, profile one build in its default configuration. The columns time the parser, syntax highlighting, text layout, edit-buffer replacement and the full textarea render during the same paste-to-ready interval. The profiler installs syntax probes when the editor loads its syntax module. A first-prompt paste that finishes before that module loads records zero syntax time. Render time includes work done by the parser, highlighter and layout during redraw, so these columns overlap. The elapsed time also includes terminal I/O and key handling. Use the regular benchmark for speedup comparisons, since the probes add overhead.
 
 For multiline Python commands, `native_read_s` measures the time the native paste reader spends reading and decoding the terminal packet. `native_dispatch_s` measures delivery of that packet to the editor's paste widget, including the buffer edit. Each column reads zero when that path is unused.
 

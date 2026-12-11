@@ -182,7 +182,8 @@ PTY_PHASES = ("write_input", "wait_for_marker", "followup_key")
 
 
 def phase_probes():
-    init = 'ble-import lib/core-syntax || exit 1\nexec {benchmark_fd}> "$HOME/phases"\n'
+    init = 'exec {benchmark_fd}> "$HOME/phases"\n'
+    syntax_probes = []
     for label, fn in {**PASTE_PHASES, **NATIVE_INPUT_PHASES}.items():
         probe = f"""ble/function#copy {fn} benchmark/{label} || exit 1
 function {fn} {{
@@ -193,8 +194,16 @@ function {fn} {{
   return "$benchmark_status"
 }}
 """
-        init += f"if ble/is-function {fn}; then\n{probe}fi\n" if label in NATIVE_INPUT_PHASES else probe
-    return init
+        if label in ("parser", "highlight"):
+            syntax_probes.append(probe)
+        elif label in NATIVE_INPUT_PHASES:
+            init += f"if ble/is-function {fn}; then\n{probe}fi\n"
+        else:
+            init += probe
+    # The first paste may finish before idle loading of the syntax module.
+    # Register its probes at load time to preserve the editor's startup path.
+    return (init + "function benchmark/install-syntax-probes {\n" + "".join(syntax_probes) +
+            "}\nble-import lib/core-syntax -C benchmark/install-syntax-probes || exit 1\n")
 
 
 def write_all(fd, data):

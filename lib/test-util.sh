@@ -2,7 +2,7 @@
 
 ble-import lib/core-test
 
-ble/test/start-section 'ble/util' 1334
+ble/test/start-section 'ble/util' 1335
 
 # bleopt
 
@@ -1806,6 +1806,28 @@ ble/test ble/util/is-running-in-subshell exit=1
 # ble/util/strftime
 
 # ble/util/{msleep,sleep}
+if ((_ble_bash>=40000)); then
+  (
+    # Input arrives between the two measurements of the fallback sleep
+    # backend. The idle scheduler must be able to retry the whole round.
+    ble/util/msleep/.use-read-timeout zero.open1-coreutil
+    function ble-measure/.time { ret=12000; }
+    function ble/util/is-stdin-ready { [[ $pending && $command == 'ble/bin/sleep 0' ]]; }
+    function test-calibrate {
+      local ble_util_idle_status= pending=1
+      local _ble_util_msleep_calibrate_count=0 _ble_util_msleep_switch=55
+      local _ble_util_msleep_delay1=1100 _ble_util_msleep_delay2=9200
+      ble/util/msleep/calibrate
+      (($?==148 && _ble_util_msleep_calibrate_count==0 && _ble_util_msleep_switch==55 &&
+        _ble_util_msleep_delay1==1100 && _ble_util_msleep_delay2==9200)) || return 1
+      pending=
+      ble/util/msleep/calibrate && [[ $ble_util_idle_status == R ]] &&
+        ((_ble_util_msleep_calibrate_count==1 && _ble_util_msleep_switch==22 &&
+          _ble_util_msleep_delay1==11000 && _ble_util_msleep_delay2==12000))
+    }
+    ble/test 'test-calibrate'
+  )
+fi
 if ! [[ ${CI-} == true && ${GITHUB_ACTION-} ]]; then
   ble/util/msleep/.calibrate-loop &>/dev/null
   ble/util/msleep/.calibrate-loop &>/dev/null

@@ -336,6 +336,12 @@ function ble-measure {
   for n in {1,10,100,1000,10000,100000}\*{1,2,5}; do
     [[ $prev_n ]] && ((n/prev_n<=10 && prev_utot*n/prev_n<measure_threshold*2/5 && n!=50000)) && continue
 
+    # Sleep calibration runs one sample per batch. Poll outside the timed
+    # region so that input can yield the idle task without biasing a sample.
+    if [[ ${_ble_measure_msleep_idle-} ]] && ble/util/is-stdin-ready; then
+      builtin eval -- "${_ble_bash_POSIXLY_CORRECT_local_leave-}"
+      return 148
+    fi
     local utot=0
     [[ $flags != *V* ]] && printf '%s (x%d)...' "$command" "$n" >&2
     if ! ble-measure/.time "$n" "$command"; then

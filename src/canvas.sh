@@ -2727,14 +2727,25 @@ function ble/textmap#update/.check-tab-padding {
   }
 }
 
-# At these sizes limit the native pass to a complete multiline ASCII insert.
+# A short UTF-8 paste needs enough multibyte text to amortize width planning.
+function ble/textmap#update/.has-dense-unicode {
+  local LC_ALL=C
+  ((${#1} >= $2 + 192))
+}
+
 function ble/textmap#update/.can-use-short {
   # trap -p runs in the caller to include selectively inherited traps.
   if [[ -s $1 ]]; then : >| "$1"; return 1; fi
   ((dbeg==0&&dend0==0&&dend==iN)) && [[ ${ble_textarea_short_locale+set} && $text == *$'\n'* && $- != *[Tx]* ]] &&
-    ! shopt -q extdebug && builtin test "$_ble_util_rex_isprint" = '^[ -~]+' &&
-    ble/textmap#update/.is-native-ascii "$text" &&
-    ble/textmap#update/.check-tab-padding "$text" "$it" || return 1
+    ! shopt -q extdebug && builtin test "$_ble_util_rex_isprint" = '^[ -~]+' || return 1
+  if ! ble/textmap#update/.is-native-ascii "$text"; then
+    ble/textmap#update/.has-dense-unicode "$text" "$iN" &&
+      ! builtin shopt -q localvar_inherit 2>/dev/null &&
+      "$_ble_base/bin/ble-native" layout --here-string compact-check <<< "$text" &>/dev/null &&
+      ble/textmap#update/.can-use-graphemes "$1" mixed && _ble_local_short_graphemes=1
+    return
+  fi
+  ble/textmap#update/.check-tab-padding "$text" "$it" || return 1
   local boundary _ble_local_defs
   for ((boundary=256;boundary<iN;boundary+=256)); do
     # A printable run ending at the boundary invokes the grapheme extender
@@ -2868,6 +2879,10 @@ function ble/textmap#update/.native {
     ble/util/assign-array codes '
       builtin printf %s "$span" | "$_ble_base/bin/ble-native" layout alphabet 2>/dev/null' || return 1
     local code ret kind
+    if [[ ${_ble_local_short_graphemes-} ]]; then
+      _ble_local_stock_clusters=mixed
+      local -a _ble_local_pending_widths=()
+    fi
     [[ :$bleopt_emoji_opts: == *:zwj:* ]] && ble/array#push widths zwj
     for code in "${codes[@]}"; do
       [[ $code && $code != *[!0-9]* ]] || return 1
@@ -2886,6 +2901,9 @@ function ble/textmap#update/.native {
         [[ :$bleopt_emoji_opts: == *:ri:* ]] || return 1
         kind=r ;;
       ("$_ble_unicode_GraphemeClusterBreak_ZWJ") kind=j ;;
+      ("$_ble_unicode_GraphemeClusterBreak_SpacingMark")
+        [[ $bleopt_grapheme_cluster == extended ]] || return 1
+        kind=s ;;
       ("$_ble_unicode_GraphemeClusterBreak_Extend"|"$_ble_unicode_GraphemeClusterBreak_InCB_Extend"|"$_ble_unicode_GraphemeClusterBreak_InCB_Linker")
         kind=e
         if ((code==65038||code==65039)); then
@@ -2893,10 +2911,9 @@ function ble/textmap#update/.native {
         fi ;;
       (*) return 1 ;;
       esac
-      # At the first Hangul class or mixed presentation selector, the Bash
-      # loop would resume scalar layout. A joined jamo has no width lookup
-      # of its own. Only request later widths when a cluster needs them.
-      if [[ $_ble_local_stock_clusters != mixed && ( $kind == [LVT]* ||
+      # The scalar loop measures the base of a cluster. Joined jamo and
+      # spacing marks do not need separate width lookups.
+      if [[ $_ble_local_stock_clusters != mixed && ( $kind == s || $kind == [LVT]* ||
             $kind == v && ${codes[${#codes[@]}-1]} != 6503[89] ) ]]; then
         builtin trap -p DEBUG RETURN ERR CHLD >| "$_ble_base_run/$$.$BASHPID.layout-traps" &&
           ble/textmap#update/.can-use-graphemes "$_ble_base_run/$$.$BASHPID.layout-traps" mixed || return 1
@@ -2912,7 +2929,7 @@ function ble/textmap#update/.native {
           ble/textmap#update/.can-use-graphemes "$_ble_base_run/$$.$BASHPID.layout-traps" || return 1
         _ble_local_stock_clusters=1
       fi
-      if [[ $kind == [je] || $kind == v* ]]; then
+      if [[ $kind == [jes] || $kind == v* ]]; then
         [[ $bleopt_grapheme_cluster ]] || return 1
         ble/array#push widths "$code:$kind"
         continue
@@ -3030,7 +3047,7 @@ function ble/textmap#update {
   old_ichg=("${_ble_textmap_ichg[@]}")
   ble/urange#shift --prefix=_ble_textmap_ "$dbeg" "$dend" "$dend0"
 
-  local i=$dbeg extend chunk chunk_beg=0 chunk_end=0 native_suffix=
+  local i=$dbeg extend chunk chunk_beg=0 chunk_end=0 native_suffix= _ble_local_short_graphemes=
   if ((dend-dbeg>=256&&iN-dend<=dend-dbeg&&_ble_bash>=40400)) &&
       [[ $bleopt_native_backend == auto && :$opts: != *:relative:* && -x $_ble_base/bin/ble-native ]] &&
       { ((dend-dbeg>=1024)) || {
@@ -3038,7 +3055,7 @@ function ble/textmap#update {
           ble/textmap#update/.can-use-short "$_ble_base_run/$$.$BASHPID.layout-traps"
       }; } && ble/textmap#update/.native; then
     i=$iN native_suffix=1
-    if ((dend-dbeg<1024)); then
+    if ((dend-dbeg<1024)) && [[ ! $_ble_local_short_graphemes ]]; then
       ble/array#reserve-prototype "$iN"
       ble_textarea_short_locale=${LC_ALL:-${LC_CTYPE:-${LANG:-C}}}
       # The next render callback can inspect the last printable run.

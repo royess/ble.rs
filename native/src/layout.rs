@@ -33,6 +33,39 @@ fn alphabet(text: &str, output: &mut impl Write) -> io::Result<()> {
 }
 
 #[derive(Clone, Copy)]
+enum CompactBreak {
+    Base,
+    Joiner,
+    Mark,
+    Unsupported,
+}
+include!(concat!(env!("OUT_DIR"), "/compact_breaks.rs"));
+
+// Avoid allocating shell tables and loading the adapter for a short paste
+// that will require scalar layout. The live Bash rules still decide layout.
+fn compact_check(text: &str) -> io::Result<()> {
+    let mut base = None;
+    for c in text.chars() {
+        if c.is_ascii() {
+            base = match c {
+                '\n' | '\t' => None,
+                ' '..='~' => Some(c),
+                _ => return Err(invalid()),
+            };
+        } else {
+            let i = COMPACT_BREAKS.partition_point(|&(start, _)| start <= u32::from(c));
+            match COMPACT_BREAKS[i - 1].1 {
+                CompactBreak::Base => base = Some(c),
+                CompactBreak::Mark if base.is_some() => (),
+                CompactBreak::Joiner if base.is_some_and(|c| !c.is_ascii()) => (),
+                _ => return Err(invalid()),
+            }
+        }
+    }
+    Ok(())
+}
+
+#[derive(Clone, Copy)]
 enum Hangul {
     L,
     V,
@@ -142,7 +175,9 @@ fn parse_metrics(args: &[OsString]) -> io::Result<(HashMap<char, Metric>, bool)>
         // Pending bases use zero until Bash supplies their cached width.
         // Such a base can also occur only under a fixed emoji selector.
         let width = match width {
-            "e" => Metric::Extend,
+            // Bash sends a spacing mark only in extended-grapheme mode,
+            // where GB9a attaches it to the previous display cell.
+            "e" | "s" => Metric::Extend,
             "j" => Metric::Joiner,
             "v" => Metric::Variation(None),
             "v1" => Metric::Variation(Some(1)),
@@ -275,6 +310,9 @@ pub fn run(args: &[OsString]) -> io::Result<()> {
         args
     };
     let mut output = io::BufWriter::new(io::stdout().lock());
+    if args.len() == 1 && args[0] == "compact-check" {
+        return compact_check(&text);
+    }
     if args.len() == 1 && args[0] == "alphabet" {
         alphabet(&text, &mut output)?;
         return output.flush();
@@ -402,6 +440,23 @@ pub fn run(args: &[OsString]) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn compact_layout_declines_isolated_marks_before_planning_widths() {
+        for text in ["กำลังดำเนินการ\n", "检查结果 ⚠️", "A\u{301}", "👩‍💻", "한글"]
+        {
+            assert!(compact_check(text).is_ok(), "{text:?}");
+        }
+        for text in [
+            "\u{301}注意",
+            "摘要\n\u{301}",
+            "\t\u{e33}",
+            "a\u{200d}",
+            "\u{600}A",
+        ] {
+            assert!(compact_check(text).is_err(), "{text:?}");
+        }
+    }
 
     #[test]
     fn plan_preserves_the_first_lookup_and_skips_fixed_presentations() {

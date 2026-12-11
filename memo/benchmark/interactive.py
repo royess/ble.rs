@@ -66,8 +66,8 @@ def bash_double_quote(source):
     return b'"' + escaped.replace(b"!", br'''"$'\x21'"''') + b'"'
 
 
-def status_program(symbols):
-    rows = "".join(f'    ("作业-{i:03}", "{symbols[i % len(symbols)]}"),\n' for i in range(160))
+def status_program(symbols, count=160):
+    rows = "".join(f'    ("作业-{i:03}", "{symbols[i % len(symbols)]}"),\n' for i in range(count))
     program = f"statuses = [\n{rows}]\nfor job, status in statuses:\n    print(status, job)\n"
     return program.encode("utf-8")
 
@@ -79,6 +79,11 @@ PYTHON_STATUS_REPORT = status_program(STATUS_SYMBOLS)
 PYTHON_MIXED_STATUS_REPORT = status_program(("🚀", "⚠️", "👩‍💻", "✈︎", "🛰️"))
 # The last Korean status spells 오류 with separate jamo.
 PYTHON_HANGUL_STATUS_REPORT = status_program(("대기", "처리 중", "완료", "오류"))
+PYTHON_COMPACT_STATUS_REPORT = status_program((
+    "订单等待确认，正在检查收货信息。", "处理完成，已经发送结果通知。",
+    "库存不足，请稍后重试。", "地址格式有误，请核对后重新提交。",
+), 12)
+PYTHON_THAI_STATUS_REPORT = status_program(("กำลังดำเนินการ", "รอตรวจสอบสถานะ", "ทำรายการสำเร็จ"))
 PYTHON_PREFILLS = {}
 PREFILL_MARKER = b"PYTHONPREFILLREADY"
 
@@ -89,6 +94,7 @@ SCENARIOS = {
     "chinese": (b"\x1b[200~cat <<'EOF'\n" + "这是中文测试。\n".encode() * 512
                 + b"EOF\nTAILENDPASTE \x1b[201~", b"TAILENDPASTE"),
     "python-c-short": PYTHON_SHORT_PASTE,
+    "python-c-short-paced": PYTHON_SHORT_PASTE,
     "python-c-short-double": multiline(b"python3 -c " + bash_double_quote(PYTHON_SHORT), comment_marker=True),
     "python-c-short-tabs": multiline(b"python3 -c '" + PYTHON_SHORT_TABS + b"'", comment_marker=True),
     "python-heredoc-short": multiline(b"python3 - <<'PY'\n" + PYTHON_SHORT + b"PY", comment_marker=True),
@@ -100,6 +106,8 @@ SCENARIOS = {
     "python-c-status": multiline(b"python3 -c " + bash_double_quote(PYTHON_STATUS_REPORT), comment_marker=True),
     "python-c-status-mixed": multiline(b"python3 -c " + bash_double_quote(PYTHON_MIXED_STATUS_REPORT), comment_marker=True),
     "python-c-status-hangul": multiline(b"python3 -c " + bash_double_quote(PYTHON_HANGUL_STATUS_REPORT), comment_marker=True),
+    "python-c-status-short": multiline(b"python3 -c " + bash_double_quote(PYTHON_COMPACT_STATUS_REPORT), comment_marker=True),
+    "python-c-status-thai": multiline(b"python3 -c " + bash_double_quote(PYTHON_THAI_STATUS_REPORT), comment_marker=True),
     "python-heredoc": multiline(b"python3 - <<'PY'\n" + PYTHON_PROGRAM + b"PY", comment_marker=True),
     "python-source": multiline(
         b"PYTHONPATH=memo/benchmark python3 - out <<'BLE_PYTHON_SOURCE'\n"
@@ -286,8 +294,10 @@ ble-bind -m emacs -f 'C-x C-g' benchmark-ready || exit 1
             assert int((home / "cursor").read_text()) == len(prefix.decode())
         following = b"z" if scenario == "queued" else b""
         chunks = [payload + following]
-        if scenario == "paced":
-            mid = len(payload) // 2
+        if scenario in ("paced", "python-c-short-paced"):
+            # The short case resumes an incomplete native packet; its first
+            # 280 body bytes exceed the reader's 256-byte partial threshold.
+            mid = len(PASTE_START) + 280 if scenario == "python-c-short-paced" else len(payload) // 2
             chunks = [payload[:mid], payload[mid:]]
         if phases is not None:
             wall_start = time.time()
@@ -344,7 +354,7 @@ def main():
     backends = (None, None, None) if args.modified else ("bash", "bash", "auto")
     # Calibration targets a specific idle task. The large source
     # replays can take tens of seconds on the reference build. They are opt-in.
-    default_cases = [name for name in SCENARIOS if name not in ("python-c-short-calibrating", "source-large", "source-stress")]
+    default_cases = [name for name in SCENARIOS if name not in ("python-c-short-calibrating", "python-c-short-paced", "source-large", "source-stress")]
     scenarios = args.scenario or default_cases
     for name, module in library_cases.items():
         if name not in scenarios:

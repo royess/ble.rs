@@ -643,7 +643,7 @@ ble/test/end-section
 
 #------------------------------------------------------------------------------
 
-ble/test/start-section 'ble/canvas/textmap' 51
+ble/test/start-section 'ble/canvas/textmap' 53
 
 function ble/test:canvas/textmap {
   local text=$1
@@ -853,11 +853,11 @@ if ((_ble_bash>=50300)) && [[ -x $_ble_base/bin/ble-native ]] &&
       expected=$(ascii-lookahead bash "$mode")
       ble/test 'actual=$(ascii-lookahead auto "$mode") && [[ $actual == "$expected" ]]'
     done
-    function hangul-frame {
-      local bleopt_grapheme_cluster=$2
+    function cluster-frame {
+      local bleopt_grapheme_cluster=$2 ble_textarea_short_locale=
       ble/util/is-unicode-output || return 1
       ble/util/c2w/clear-cache
-      snapshot "$1" "$prefix$hangul"
+      snapshot "$1" "$3"
       builtin printf '%s\n' "$result" "$layout_match"
       builtin declare -p _ble_util_c2w_cache _ble_unicode_GraphemeClusterBreak
     }
@@ -865,8 +865,16 @@ if ((_ble_bash>=50300)) && [[ -x $_ble_base/bin/ble-native ]] &&
     ble/string#repeat x 1023; prefix=$ret
     ble/string#repeat $'각 가ᅡᆨ 각ᆨ 맑음\t끝\n' 8; hangul=$ret'각'
     for mode in extended legacy; do
-      expected=$(hangul-frame bash "$mode")
-      ble/test 'actual=$(hangul-frame auto "$mode") && [[ $actual == "$expected" ]]'
+      expected=$(cluster-frame bash "$mode" "$prefix$hangul")
+      ble/test 'actual=$(cluster-frame auto "$mode" "$prefix$hangul") && [[ $actual == "$expected" ]]'
+    done
+    # A Thai spacing mark starts the second 256-character window. Check
+    # the width and break caches as well as every rendered cell.
+    ble/string#repeat x 255; spacing_text=$ret
+    ble/string#repeat $'กำลังดำเนินการ\tดำ\n' 19; spacing_text=$spacing_text$ret'จบ'
+    for mode in extended legacy; do
+      expected=$(cluster-frame bash "$mode" "$spacing_text")
+      ble/test 'actual=$(cluster-frame auto "$mode" "$spacing_text") && [[ $actual == "$expected" ]]'
     done
     if ((_ble_bash>=40400)); then
       # A nameref subscript may change the width on every read.

@@ -8669,6 +8669,7 @@ function ble/highlight/layer:syntax/word/.indexed-run {
   # first unhandled cell so its ordinary callback sees the original state.
   local j=$((ti-1)) first=$wend low= last= item e cell word n prefix operator span rhs value attr
   local quote_ok= cache_ok= width previous
+  local chunk= chunk_begin=-1 chunk_end=-1
   for ((;j<${#ble_highlight_tree_ends[@]};j++)); do
     e=${ble_highlight_tree_ends[j]}
     ((e>=beg&&e<=end)) || break
@@ -8682,18 +8683,23 @@ function ble/highlight/layer:syntax/word/.indexed-run {
     prefix=${item%% *} word=${item#* } n=${#word}
     [[ $prefix && $prefix != *[!0123456789]* && ${#prefix} -le 3 && $prefix != 0* ]] &&
       ((prefix>=4&&prefix<n&&n<=128&&n<=e)) || break
+    # Bash seeks multibyte strings from the beginning for each substring.
+    # Keep one window around consecutive descending source positions.
+    if ((e>chunk_end||e-n<chunk_begin)); then
+      ((chunk_end=e,chunk_begin=e-512,chunk_begin<0&&(chunk_begin=0)))
+      chunk=${text:chunk_begin:chunk_end-chunk_begin}
+    fi
     rhs=${word:prefix}
     operator='='; [[ ${word:prefix-2:2} == '+=' ]] && operator='+='
     span=$((prefix-${#operator}))
     ((span>=3)) || break
     [[ ${word::1} == '[' && ${word:1:span-2} != *[!0123456789]* &&
        ${word:span-1:${#operator}+1} == "]$operator" &&
-       ${text:e-n:n} == "$word" && ${_ble_syntax_nest[e-n]-} &&
-       $cell == "$CTX_VALI $n $((n-span)) "* && ${cell##* } == - &&
+       ${chunk:e-n-chunk_begin:n} == "$word" && ${_ble_syntax_nest[e-n]-} &&
+       $cell == "$CTX_VALI $n $((n-span)) "*' -' &&
        ${_ble_syntax_tree[e-n+span-1]% } == "nd[ $span -1 -1 -" ]] || break
-    previous=${cell#* }
-    previous=${previous#* }
-    previous=${previous#* }
+
+    previous=${cell#"$CTX_VALI $n $((n-span)) "}
     [[ ${previous% -} != *' '* ]] || break
 
     if [[ $rhs == \'* ]]; then
@@ -8702,12 +8708,12 @@ function ble/highlight/layer:syntax/word/.indexed-run {
       [[ $value != *[\'/]* ]] || break
       if [[ ! $quote_ok ]]; then
         ble/progcolor/highlight-filename/.is-quoted-literal "$rhs" || break
-        quote_ok=1
+        quote_ok=1 chunk_end=-1
       fi
       if [[ $value == *[:,]* ]]; then
         if [[ ! $cache_ok ]]; then
           ble/progcolor/highlight-filename/.stock-eval-cache || break
-          cache_ok=1
+          cache_ok=1 chunk_end=-1
         fi
         ble/progcolor/highlight-filename/.cached-indexed-literal "$rhs" || break
       fi
@@ -8715,11 +8721,16 @@ function ble/highlight/layer:syntax/word/.indexed-run {
       [[ $rhs != *[!0123456789]* ]] || break
       value=$rhs
     fi
-    [[ ! -e $value && ! -h $value && ! $value =~ ^https?:// ]] || break
+    [[ ! -e $value && ! -h $value && ! $value =~ / ]] || break
     attr="m$prefix:d,\$:d"
     _ble_syntax_tree[e-1]="${cell% *} $attr"
     [[ $last ]] || node[TE_nofs+4]=$attr
     last=$e low=$((e-n))
+    # The live bracket was checked above. Its structural node has no painter.
+    if ((low+span>=beg)) && [[ ${ble_highlight_tree_ends[j+1]-} == "$((low+span))" &&
+         ${_ble_syntax_tree[low+span-1]% } == "nd[ $span -1 -1 -" ]]; then
+      ((j++))
+    fi
   done
   [[ $last ]] || return 1
   ti=$j

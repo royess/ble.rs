@@ -5646,6 +5646,17 @@ function ble/syntax/parse/.indexed-grammar {
      $_ble_term_IFS == $' \t\n' && $_ble_syntax_bash_RexIFSs == "[$_ble_term_IFS]+" ]]
 }
 
+# After a native quoted span, keep Bash on the adjacent literal pieces of
+# this word. Resume mixed-script planning at the first expansion or new word.
+function ble/syntax/parse/.quote-series-ended {
+  if ((ctx==CTX_QUOT)); then
+    case ${text:i:1} in ('$'|'`'|'!') ;; (*) return 1 ;; esac
+  elif ((ctx==CTX_ARGI)); then
+    case ${text:i:2} in ('"'*|"'"*|"$'") return 1 ;; esac
+  fi
+  _ble_local_quote_series=
+}
+
 # Restore one complete, top-level literal argument with nested double quotes.
 function ble/syntax/parse/.native-quoted-frame {
   # Bash uses locale-dependent ranges for hex digits in ANSI-C escapes.
@@ -6187,7 +6198,7 @@ function ble/syntax/parse {
   local _ble_local_plan_dir= _ble_local_plan_flags= _ble_local_plan_nounset=0
   local _ble_local_lex_after=$i1 _ble_local_lex_wait=0 _ble_local_lex_tried= _ble_local_lex_active= _ble_local_encoding=ascii _ble_local_uchar=$'\360\237\230\200'
   local _ble_local_tmpfile
-  local _ble_local_value_rules= _ble_local_mixed_mode= _ble_local_quoted_arg_tried=
+  local _ble_local_value_rules= _ble_local_mixed_mode= _ble_local_quoted_arg_tried= _ble_local_quote_series=
   local native= _ble_local_native_scope= simple_retry=$i1 nested_retry=$i1 here_retry=$i1 quote_retry=$i1 _ble_local_indexed_retry=$i1 _ble_local_indexed_nest=-1
   if ((_ble_bash>=40400&&i2-i1>=1024)) &&
        [[ $bleopt_native_backend == auto && $_ble_syntax_lang == bash && ! $bleopt_syntax_debug &&
@@ -6271,14 +6282,29 @@ function ble/syntax/parse {
         # such as the string literals of an embedded Python program.
         if [[ $- != *T* && ${text:i:256} == *'\'*'\'*'\'*'\'* ]] &&
             ! shopt -q extdebug && ble/syntax/parse/.template-grammar check; then
-          ble/syntax/parse/.native quoted && continue
+          if ble/syntax/parse/.native quoted; then
+            # The next adjacent quote can start another long Rust span. Leave
+            # its delimiters to Bash, without starting a competing mixed plan.
+            if [[ ! $_ble_local_quote_series && ! $_ble_local_lex_tried && ${text:i:1} == '"' &&
+                  ( ${text:i+1:1} == '"' || ${text:i+1:1} == "'" || ${text:i+1:2} == "$'" ) &&
+                  $_ble_syntax_bash_histc12 == '!^' ]] && ((i2-i>=1024)); then
+              ble/util/assign/mktmp
+              if builtin trap -p DEBUG RETURN ERR CHLD >| "$_ble_local_tmpfile" && [[ ! -s $_ble_local_tmpfile ]] &&
+                   ble/syntax/parse/.template-grammar plan; then
+                _ble_local_quote_series=1
+              fi
+              ble/util/assign/rmtmp
+            fi
+            continue
+          fi
         fi
-        quote_retry=$((i+1024))
+        quote_retry=$((i+(_ble_local_quote_series?256:1024)))
       fi
     fi
     # Give the heredoc reader the first pass over its body. A command prefix
     # can use up the initial twelve steps just before its terminating newline.
     if [[ $native && ! $_ble_local_lex_tried && $_ble_syntax_bash_histc12 == '!^' ]] &&
+         { [[ ! $_ble_local_quote_series ]] || ble/syntax/parse/.quote-series-ended; } &&
          ((i2-i>=512 && ++_ble_local_lex_wait>=12 && i>=_ble_local_lex_after)) &&
          [[ $nparam != *"$_ble_term_FS@"* || ${text:i:1} != $'\n' ]] &&
          { ((_ble_local_lex_wait>12)) || ! ble/syntax/parse/.near-heredoc; }; then

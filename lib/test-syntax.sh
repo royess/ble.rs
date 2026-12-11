@@ -230,7 +230,7 @@ fi
 # Escapes in a double quote create restart points even when the entire
 # embedded program is one shell word. Insert a quote inside the parsed span.
 if ((_ble_bash>=40400)); then
-  ble/test/start-section 'ble/syntax/quoted-escapes' 7
+  ble/test/start-section 'ble/syntax/quoted-escapes' 9
   (
     function quoted-tables {
       local bleopt_native_backend=$1
@@ -271,6 +271,35 @@ if ((_ble_bash>=40400)); then
     before=$prefix'"$HOME" out'
     after=${before::at}"'"${before:at}
     ble/test 'expected=$(quoted-tables bash) && actual=$(quoted-tables auto) && [[ $actual == "$expected" ]]'
+    (
+      # A long embedded program can contain several adjacent quoted pieces.
+      # Change the boundary before the final piece and compare every restart.
+      ble/string#repeat 'rows.append({\"name\": \"sample\", \"count\": 42})'$'\n' 72
+      quoted_body=$ret quoted_join="\"\$'\\x21'\""
+      prefix='PYTHONPATH=. python3 -c "rows = []'$'\n'$quoted_body'# '$quoted_join$'\n'$quoted_body'# '
+      at=${#prefix}
+      before=$prefix$quoted_join$'\n'$quoted_body'print(len(rows))" out'
+      after=${before::at}\\${before:at}
+      ble/test '((${#before}>8192)) && expected=$(quoted-tables bash) &&
+                actual=$(quoted-tables auto) && [[ $actual == "$expected" ]]'
+      # A shell expansion between literal pieces must leave the series before
+      # calling its loader. Observe the new quote handler at subsequent offsets.
+      function ble/variable#load-user-state/variable:bletest_quote_stop {
+        printf 'expansion %s %s\n' "$i" "${_ble_local_quote_series:-ended}"
+        _ble_syntax_context_proc[_ble_ctx_QUOT]=ble/test:syntax/after-quote
+        __ble_var_set=set __ble_var_val=observed __ble_var_att=
+      }
+      function ble/test:syntax/after-quote {
+        printf 'after-quote %s\n' "$i"
+        ble/syntax:bash/ctx-quot "$@"
+      }
+      prefix=$prefix$quoted_join' next=${bletest_quote_stop}'$'\n'
+      at=${#prefix}
+      before=$prefix$quoted_body'" out'
+      after=$prefix\\$quoted_body'" out'
+      ble/test 'expected=$(quoted-tables bash) && actual=$(quoted-tables auto) &&
+                [[ $expected == *" ended"* && $expected == *"after-quote "* && $actual == "$expected" ]]'
+    )
     ble/function#copy ble/syntax:bash/check-quotes ble/test/stock-check-quotes
     function ble/syntax:bash/check-quotes {
       local start=$i

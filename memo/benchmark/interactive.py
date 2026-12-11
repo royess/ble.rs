@@ -129,7 +129,7 @@ def wait_for(fd, pattern):
 
 
 @contextmanager
-def bash_session(work, home, init):
+def bash_session(work, home, init, *, locale="C.UTF-8"):
     """Open an interactive Bash in a fresh home and reap it after the replay."""
     rc = home / "bashrc"
     rc.write_text(init)
@@ -139,7 +139,7 @@ def bash_session(work, home, init):
         fcntl.ioctl(0, termios.TIOCSWINSZ, struct.pack("HHHH", 24, 100, 0, 0))
         os.execvpe("bash", ["bash", "--noprofile", "--rcfile", str(rc), "-i"], {
             "HOME": str(home), "PATH": os.environ["PATH"], "TERM": "xterm-256color",
-            "LC_ALL": "C.UTF-8", "XDG_RUNTIME_DIR": str(home),
+            "LC_ALL": locale, "XDG_RUNTIME_DIR": str(home),
             "INPUTRC": "/dev/null", "HISTFILE": "/dev/null",
         })
     try:

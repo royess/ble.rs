@@ -14,8 +14,8 @@ from interactive import PASTE_END, PASTE_START, bash_session, wait_for
 MARK = b"PASTETESTEND"
 
 
-def replay(build, name, chunks, expected, *, vi=False, setup="", helper_failure=None):
-    """None between chunks lets the decoder's 20 ms read window expire."""
+def replay(build, name, chunks, expected, *, vi=False, setup="", helper_failure=None, locale="C.UTF-8"):
+    """A None chunk ends a read window. With expected=None, return the buffer and cursor."""
     with tempfile.TemporaryDirectory() as tmp:
         home = Path(tmp)
         init = "set -o vi\n" if vi else ""
@@ -45,7 +45,7 @@ function ble/widget/capture-paste {
 """
         keymap = "vi_imap" if vi else "emacs"
         init += f"ble-bind -m {keymap} -f 'C-x C-g' capture-paste || exit 1\nPS1='PASTE-TEST>'\n"
-        with bash_session(home, home, init) as fd:
+        with bash_session(home, home, init, locale=locale) as fd:
             wait_for(fd, b"PASTE-TEST>")
             # Finish terminal initialization before sending the test stream.
             os.write(fd, b"\x18\x07")
@@ -61,14 +61,19 @@ function ble/widget/capture-paste {
             wait_for(fd, b"PASTE-CAPTURED")
         received = (home / "received").read_bytes()
         cursor = int((home / "cursor").read_bytes())
+        if expected is None:
+            return received, cursor
+        if isinstance(expected, bytes):
+            expected = expected, len(expected.decode())
+        expected, expected_cursor = expected
         if received != expected:
             offset = next((i for i, (a, b) in enumerate(zip(received, expected)) if a != b),
                           min(len(received), len(expected)))
             raise AssertionError(f"{name}: at byte {offset}, got {received[offset:offset+24]!r}, "
                                  f"expected {expected[offset:offset+24]!r} "
                                  f"({len(received)} vs {len(expected)} bytes)")
-        if cursor != len(expected.decode()):
-            raise AssertionError(f"{name}: cursor {cursor}, expected {len(expected.decode())}")
+        if cursor != expected_cursor:
+            raise AssertionError(f"{name}: cursor {cursor}, expected {expected_cursor}")
         print(f"ok {name}")
 
 
@@ -113,6 +118,21 @@ function record-paste { ble/widget/insert-string "<$#:$1>"; }
 ble-bind -m emacs -f paste_begin custom-paste
 """
     replay(build, "custom keymap callback", [start + b"\0A\r\n" + end, None, MARK], b"<3:0>" + MARK, setup=setup)
+
+    # Bash's C-locale insertion can represent a Unicode code point using
+    # multiple bytes. Compare the exact output and cursor to its own decoder.
+    callback = """
+function ble/widget/emacs/bracketed-paste.proc {
+  local IFS=,
+  ble/widget/insert-string "<$#:$*>"
+}
+"""
+    for name, body, setup in (("valid UTF-8", b"\xc3\xa9", ""),
+                              ("invalid UTF-8", b"\xff", ""),
+                              ("custom callback", b"\xc3\xa9", callback)):
+        chunks = [start + b"one\r\n\0" + body + b"two" + end + b"\x02x\x05" + MARK]
+        reference = replay(build, name, chunks, None, locale="C", setup="bleopt native_backend=bash\n" + setup)
+        replay(build, "C locale " + name, chunks, reference, locale="C", setup=setup)
 
 
 if __name__ == "__main__":

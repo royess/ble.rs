@@ -636,7 +636,8 @@ function ble/decode/.read-tty-bytes {
 # Readline C0/isolated-ESC macro (the rest may still be buffered by Bash).
 function ble/decode/.can-read-terminal-paste {
   [[ $OSTYPE == linux* && $bleopt_native_backend == auto &&
-     $bleopt_input_encoding == UTF-8 && $_ble_util_locale_encoding == UTF-8 &&
+     $bleopt_input_encoding == UTF-8 &&
+     ( $_ble_util_locale_encoding == UTF-8 || $_ble_util_locale_ctype == c || $_ble_util_locale_ctype == posix ) &&
      ! $ble_decode_char_nest && ! $_ble_decode_keylog_chars_enabled &&
      -x $_ble_base/bin/ble-native ]] &&
     ((_ble_bash>=40400&&!_ble_debug_keylog_enabled)) || return 1
@@ -663,8 +664,10 @@ function ble/decode/.read-terminal-paste {
   packet=$("$_ble_base/bin/ble-native" paste-read ${paste_codes:+codes} 2>/dev/null) || status=$?
   [[ $packet =~ $rex ]] || return 1
   ble_paste_raw=${BASH_REMATCH[1]}
+  # The C locale uses the ordinary decoder for key codes and insertion.
+  # Keep its original bytes, including invalid UTF-8 and any following keys.
+  ((status==0)) && [[ $_ble_util_locale_encoding == UTF-8 ]] || return 0
   local offset=${#BASH_REMATCH[0]}
-  ((status==0)) || return 0
   local last=126
   if [[ ${packet:offset:5} == 'part ' ]]; then
     rex='^part ([0-9]+) ([0-9]+)'

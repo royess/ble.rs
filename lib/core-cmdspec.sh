@@ -190,8 +190,8 @@ function ble/cmdinfo/cmd:declare/chroma {
     local ref=${tree_words[i]}
     [[ $ref ]] || continue
     local progcolor_iword=$i
-    ble/progcolor/load-word-data "$ref"
-    ble/progcolor/@wattr ble/cmdinfo/cmd:declare/chroma.wattr
+    ble/progcolor/load-word-data "$ref" pending &&
+      ble/progcolor/@wattr ble/cmdinfo/cmd:declare/chroma.wattr
   done
 }
 function ble/cmdinfo/cmd:typeset/chroma  { ble/cmdinfo/cmd:declare/chroma "$@"; }

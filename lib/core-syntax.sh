@@ -7680,6 +7680,12 @@ function ble/progcolor/load-word-data {
   TE_i=${1%%:*} TE_nofs=${1#*:}
   [[ $1 != *:* ]] && TE_nofs=0
 
+  # The stock painters return 1 for completed words. Check the live cell
+  # before decoding it when processing a large command.
+  if [[ ${2-} == pending && $__ble_command_plan_safe && "${_ble_syntax_tree[TE_i-1]} " != *' - '* ]]; then
+    return 1
+  fi
+
   # node
   ble/string#split-words node "${_ble_syntax_tree[TE_i-1]}"
 
@@ -8319,8 +8325,8 @@ function ble/progcolor/default {
     local ref=${tree_words[i]}
     [[ $ref ]] || continue
     local progcolor_iword=$i
-    ble/progcolor/load-word-data "$ref"
-    ble/progcolor/word:default
+    ble/progcolor/load-word-data "$ref" pending &&
+      ble/progcolor/word:default
   done
 }
 
@@ -8485,6 +8491,47 @@ function ble/highlight/layer:syntax/update-attribute-table {
   fi
 }
 
+function ble/highlight/layer:syntax/word/.restore-command {
+  local plan=${__ble_command_refs[TE_i]-}
+  [[ $TE_nofs == 0 && $plan ]] || return 1
+  local pattern='^(0|[1-9][0-9]{0,8}) ([1-9][0-9]{0,8}) (0|[1-9][0-9]{0,8})$'
+  [[ $plan =~ $pattern ]] || return 1
+  local start=${BASH_REMATCH[1]} count=${BASH_REMATCH[2]}
+  comp_cword=${BASH_REMATCH[3]}
+  ((comp_cword<count && start+count+1<${#__ble_command_data[@]})) || return 1
+  local refs=${__ble_command_data[start]}
+  local ref_pattern='^([1-9][0-9]{0,8}:(0|[1-9][0-9]{0,8}) )+$'
+  [[ $refs =~ $ref_pattern ]] || return 1
+  ble/string#split-words tree_words "$refs"
+  ((${#tree_words[@]}==count)) && [[ ${tree_words[comp_cword]} == "$TE_i:0" ]] || return 1
+  comp_words=("${__ble_command_data[@]:start+1:count}")
+  # Validate the whole group before a painter can change any word. Table
+  # attributes can change between visits, but node boundaries remain fixed.
+  if [[ ! ${__ble_command_checked[start]-} ]]; then
+    local i ref end offset row length
+    local -a parts
+    for ((i=0;i<count;i++)); do
+      ref=${tree_words[i]} end=${ref%%:*} offset=${ref#*:}
+      ((end<=iN && offset%5==0)) || return 1
+      row=${_ble_syntax_tree[end-1]}
+      if ((offset)); then
+        ble/string#split-words parts "$row"
+        ((offset+4<${#parts[@]})) || return 1
+        length=${parts[offset+1]}
+      else
+        [[ $row == *' '* ]] || return 1
+        length=${row#* } length=${length%% *}
+      fi
+      [[ ${#comp_words[i]} == "$length" ]] || return 1
+    done
+    __ble_command_checked[start]=1
+  fi
+  local IFS=$_ble_term_IFS
+  comp_line="${comp_words[*]}"
+  local prefix="${comp_words[*]::comp_cword+1}"
+  comp_point=${#prefix}
+}
+
 function ble/highlight/layer:syntax/word/.update-attributes/.proc {
   [[ $wtype =~ ^[0-9]+$ ]] || return 1
   [[ ${node[TE_nofs+4]} == - ]] || return 1
@@ -8493,7 +8540,8 @@ function ble/highlight/layer:syntax/word/.update-attributes/.proc {
     local comp_line comp_point comp_words comp_cword tree_words
     local opts=treeinfo
     [[ $ble_highlight_native_tree ]] && opts=treeinfo:indexed
-    if ble/syntax:bash/extract-command-by-noderef "$TE_i:$TE_nofs" "$opts"; then
+    if { [[ ${__ble_command_refs[TE_i]-} ]] && ble/highlight/layer:syntax/word/.restore-command; } ||
+        ble/syntax:bash/extract-command-by-noderef "$TE_i:$TE_nofs" "$opts"; then
       local cmd=${comp_words[0]}
       ble/progcolor "$cmd"
       return 0
@@ -8577,6 +8625,7 @@ function ble/highlight/layer:syntax/word/.literal-groups {
     done
   else
     ble/highlight/layer:syntax/word/.can-group || return 1
+    __ble_command_plan_safe=1
   fi
 
   local rest word ends first last nofs direct attr type g
@@ -8662,12 +8711,19 @@ function ble/highlight/layer:syntax/word/.update-attributes {
     highlight_eval_opts=$highlight_eval_opts:timeout-carry
   fi
 
-  local ble_highlight_path_plans=
+  local ble_highlight_path_plans= __ble_command_plan_safe=
   if [[ $ble_highlight_native_tree ]]; then local -A ble_highlight_paths=(); fi
   if [[ $ble_highlight_native_tree ]] && ((${#ble_highlight_tree_ends[@]}>=32)) &&
       ! shopt -q nocasematch && ble/progcolor/highlight-filename/.default-ifs &&
       ble/highlight/layer:syntax/word/.literal-groups; then
     return 0
+  fi
+  local -a __ble_command_refs=() __ble_command_data=() __ble_command_checked=()
+  if [[ $__ble_command_plan_safe ]]; then
+    IFS=$'\n' ble/util/assign/consume 'builtin printf "%s\0%s" "$_ble_syntax_text" "${_ble_syntax_tree[*]}" |
+      "$_ble_base/bin/ble-native" highlight commands "$iN" "$CTX_CMDI" "$CTX_ARGI" "$CTX_ARGVI" "$CTX_ARGEI" "$ATTR_VAR" 2>/dev/null' \
+      'builtin mapfile -n "$((iN+1))" -t -d "" __ble_command_refs && builtin mapfile -t -d "" __ble_command_data' &&
+      ((${#__ble_command_refs[@]}==iN+1 && ${#__ble_command_data[@]})) && [[ ${__ble_command_data[-1]} == "end $((${#__ble_command_data[@]}-1))" ]] || __ble_command_refs=()
   fi
   ble/syntax/tree-enumerate-in-range "$_ble_syntax_word_umin" "$_ble_syntax_word_umax" \
     ble/highlight/layer:syntax/word/.update-attributes/.proc

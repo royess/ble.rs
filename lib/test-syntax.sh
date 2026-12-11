@@ -285,7 +285,7 @@ if ((_ble_bash>=40400)); then
   ble/test/end-section
 fi
 
-ble/test/start-section 'ble/syntax/highlight' 19
+ble/test/start-section 'ble/syntax/highlight' 21
 
 (
   function snapshot {
@@ -406,6 +406,42 @@ ble/test/start-section 'ble/syntax/highlight' 19
     expected=$(snapshot-calls bash "$input")
     ble/test '[[ $(snapshot-calls auto "$input") == "$expected" ]]'
     ble/test/rmdir
+  )
+
+  (
+    # Native command groups are only imported on Bash 4.4 or later.
+    ((_ble_bash>=40400)) || exit 0
+    function restore-command {
+      local TE_i=1 TE_nofs=0 iN=4 comp_point comp_cword comp_line
+      local -a comp_words tree_words __ble_command_checked=()
+      local -a _ble_syntax_tree=('2 1 -1 -1 -' '' '' '4 2 -1 3 -')
+      local -a __ble_command_refs=('' '0 2 0')
+      local -a __ble_command_data=('1:0 4:0 ' x 'uv' 'end 3')
+      case $1 in
+      (cursor) __ble_command_refs[1]='0 2 2' ;;
+      (offset) __ble_command_data[0]='1:0 4:5 ' ;;
+      (range) __ble_command_data[0]='1:0 9:0 ' ;;
+      (word) __ble_command_data[2]=u ;;
+      esac
+      ble/highlight/layer:syntax/word/.restore-command
+    }
+    ble/test 'restore-command && ! restore-command cursor && ! restore-command offset &&
+              ! restore-command range && ! restore-command word'
+  )
+
+  (
+    function ble/cmdinfo/cmd:bletest-command/chroma {
+      builtin printf '%s %s %q ' "$comp_cword" "$comp_point" "$comp_line"
+      builtin printf '%q ' "${comp_words[@]}" "${tree_words[@]}"
+      builtin printf '\n'
+      ble/progcolor/default
+    }
+    shopt -s expand_aliases
+    alias bletest-alias='bletest-command --through-alias'
+    ble/string#repeat $'bletest-alias "a b" "$v" "$(echo 甲)"; declare k="hello world"; printf %s "$k"\n' 18
+    input=$ret
+    expected=$(snapshot bash "$input")
+    ble/test '[[ $(snapshot auto "$input") == "$expected" ]]'
   )
 
   # Custom highlighters must still run for each command in the paste.

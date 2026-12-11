@@ -578,7 +578,11 @@ fn paint(input: &str, size: usize, styles: &[OsString], out: &mut impl Write) ->
 
 // Walk successors in the same order as the forward Bash scan. A child
 // reference ends that scan without a sibling, even if a later edge matches.
-fn node_links(input: &str, size: usize, out: &mut impl Write) -> io::Result<()> {
+fn scan_links<'a>(
+    input: &'a str,
+    size: usize,
+    mut visit: impl FnMut(usize, usize, &[&'a str]) -> io::Result<()>,
+) -> io::Result<(Vec<usize>, Vec<(usize, usize, usize)>)> {
     let mut ends = Vec::new();
     let mut seen = std::collections::HashSet::new();
     let mut links = Vec::new();
@@ -586,6 +590,9 @@ fn node_links(input: &str, size: usize, out: &mut impl Write) -> io::Result<()> 
     let mut count: usize = 0;
     for cell in input.split('\n') {
         count += 1;
+        if count > size {
+            return Err(unsupported());
+        }
         if cell.is_empty() {
             continue;
         }
@@ -596,6 +603,7 @@ fn node_links(input: &str, size: usize, out: &mut impl Write) -> io::Result<()> 
             return Err(unsupported());
         }
         for (index, node) in fields.chunks_exact(5).enumerate().rev() {
+            visit(count, index * 5, node)?;
             for (field, sibling) in [(node[2], false), (node[3], true)] {
                 let distance: isize = field.parse().map_err(|_| unsupported())?;
                 // The Bash scan starts at the next cell, skipping zero offsets.
@@ -612,6 +620,11 @@ fn node_links(input: &str, size: usize, out: &mut impl Write) -> io::Result<()> 
     if count != size {
         return Err(unsupported());
     }
+    Ok((ends, links))
+}
+
+fn node_links(input: &str, size: usize, out: &mut impl Write) -> io::Result<()> {
+    let (ends, links) = scan_links(input, size, |_, _, _| Ok(()))?;
     for end in ends.iter().rev() {
         write!(out, "{end} ")?;
     }
@@ -620,6 +633,94 @@ fn node_links(input: &str, size: usize, out: &mut impl Write) -> io::Result<()> 
         write!(out, "{from}:{end}:{offset} ")?;
     }
     writeln!(out)
+}
+
+// The command arrays are snapshots of source boundaries. Word attributes stay
+// in Bash and can change between visits.
+fn command_data(input: &str, size: usize, kinds: &[&str], out: &mut impl Write) -> io::Result<()> {
+    let (text, tree) = input.split_once('\0').ok_or_else(unsupported)?;
+    let mut offsets: Vec<_> = text.char_indices().map(|(i, _)| i).collect();
+    if offsets.len() != size {
+        return Err(unsupported());
+    }
+    offsets.push(text.len());
+    let mut commands = Vec::new();
+    let mut words = BTreeMap::new();
+    let (_, links) = scan_links(tree, size, |end, offset, node| {
+        if kinds.contains(&node[0]) {
+            let start = end.checked_sub(number(node[1])?).ok_or_else(unsupported)?;
+            let command = node[0] == kinds[0];
+            let raw = &text[offsets[start]..offsets[end]];
+            words.insert((end, offset), (raw, command, node[4] == "-"));
+            if command {
+                commands.push((end, offset));
+            }
+        }
+        Ok(())
+    })?;
+    let successors: BTreeMap<_, _> = links
+        .into_iter()
+        .map(|(from, end, offset)| (from, (end, offset)))
+        .collect();
+    let mut refs = vec![None; size + 1];
+    let mut groups = Vec::new();
+    let mut copied = 0usize;
+    let mut base = 0;
+    for cmd in commands {
+        let mut members = Vec::new();
+        let mut at = cmd;
+        let mut pending = false;
+        loop {
+            if let Some(&(raw, is_command, dirty)) = words.get(&at) {
+                if is_command && at != cmd {
+                    break;
+                }
+                members.push((at, raw));
+                pending |= dirty;
+            }
+            if at.1 != 0 {
+                break;
+            }
+            let Some(next) = successors.get(&at.0) else {
+                break;
+            };
+            at = *next;
+        }
+        if !pending {
+            continue;
+        }
+        // A nested command's text can contain all its descendants' text.
+        // Bound the total size of the source slices copied back to Bash.
+        copied += members.iter().map(|(_, raw)| raw.len()).sum::<usize>();
+        if copied > text.len().saturating_mul(2) {
+            return Err(unsupported());
+        }
+        // Bash uses its sibling walker for nonzero offsets in shared cells.
+        for (index, &((end, offset), _)) in members.iter().enumerate() {
+            if offset == 0 {
+                refs[end] = Some((base, members.len(), index));
+            }
+        }
+        base += members.len() + 1;
+        groups.push(members);
+    }
+    for r in refs {
+        if let Some((base, count, index)) = r {
+            write!(out, "{base} {count} {index}")?;
+        }
+        out.write_all(&[0])?;
+    }
+    for group in groups {
+        for &((end, offset), _) in &group {
+            write!(out, "{end}:{offset} ")?;
+        }
+        out.write_all(&[0])?;
+        for (_, raw) in group {
+            out.write_all(raw.as_bytes())?;
+            out.write_all(&[0])?;
+        }
+    }
+    write!(out, "end {base}\0")
 }
 
 pub fn run(args: &[OsString]) -> io::Result<()> {
@@ -646,6 +747,9 @@ pub fn run(args: &[OsString]) -> io::Result<()> {
             number(beg)?..=number(end)?,
             &mut output,
         )?,
+        ["commands", size, kinds @ ..] if kinds.len() == 5 => {
+            command_data(&input, number(size)?, kinds, &mut output)?;
+        }
         ["nodes", size, "links"] => node_links(&input, number(size)?, &mut output)?,
         ["nodes", size] => {
             let cells = input.split('\n');
@@ -689,6 +793,19 @@ pub fn run(args: &[OsString]) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn command_arrays_use_character_offsets_and_keep_literal_newlines() {
+        let text = "a '界\n'";
+        let tree = "2 1 -1 -1 d\n\n\n\n\n4 4 -1 5 -";
+        let mut out = Vec::new();
+        command_data(&format!("{text}\0{tree}"), 6, &["2", "4", "5", "6", "7"], &mut out).unwrap();
+        let expected = ["", "0 2 0", "", "", "", "", "0 2 1", "1:0 6:0 ", "a", "'界\n'", "end 3", ""];
+        assert_eq!(out, expected.join("\0").as_bytes());
+        out.clear();
+        assert!(command_data(concat!("a\0", "2 2 -1 -1 -"), 1, &["2"], &mut out).is_err());
+        assert!(out.is_empty());
+    }
 
     #[test]
     fn decodes_only_whole_literal_arguments() {

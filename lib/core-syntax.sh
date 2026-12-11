@@ -5643,6 +5643,24 @@ function ble/syntax/parse/.native-indexed {
     ble/syntax/parse/.template < "$_ble_local_tmpfile"
 }
 
+# The specialized heredoc reader can consume quoted data in one pass. If
+# the shell is about to reach its delimiter, let it finish this short line
+# before scanning the buffer for mixed syntax. A quoted lookalike can only
+# postpone the mixed planner up to the next newline.
+function ble/syntax/parse/.near-heredoc {
+  local header=${text:i:256}
+  [[ $header == *$'\n'* ]] || return 1
+  header=${header%%$'\n'*}
+  if ((ctx!=CTX_RDRH&&ctx!=CTX_RDRI)); then
+    [[ $header == *'<<'* ]] || return 1
+    local word=${header#*'<<'}
+    word=${word#-}
+    word=${word#"${word%%[!$' \t']*}"}
+    [[ $word == "'"* || $word == '"'* ]] || return 1
+  fi
+  _ble_local_lex_after=$((i+${#header}+1))
+}
+
 # Mixed frames can cross variable reads. Only the adapter matched to the
 # actual Bash executable can inspect a C getter without invoking it.
 function ble/syntax/parse/.mixed-ready {
@@ -6130,7 +6148,7 @@ function ble/syntax/parse {
   local -a _ble_local_templates=() _ble_local_plan_loaders=()
   local _ble_local_native_ctype=${LC_ALL:-${LC_CTYPE:-${LANG:-C}}} _ble_local_native_collate=${LC_ALL:-${LC_COLLATE:-${LANG:-C}}}
   local _ble_local_plan_dir= _ble_local_plan_flags= _ble_local_plan_nounset=0
-  local _ble_local_lex_wait=0 _ble_local_lex_tried= _ble_local_lex_active= _ble_local_encoding=ascii _ble_local_uchar=$'\360\237\230\200'
+  local _ble_local_lex_after=$i1 _ble_local_lex_wait=0 _ble_local_lex_tried= _ble_local_lex_active= _ble_local_encoding=ascii _ble_local_uchar=$'\360\237\230\200'
   local _ble_local_tmpfile
   local _ble_local_value_rules= _ble_local_mixed_mode=
   local native= _ble_local_native_scope= simple_retry=$i1 nested_retry=$i1 here_retry=$i1 quote_retry=$i1 _ble_local_indexed_retry=$i1 _ble_local_indexed_nest=-1
@@ -6195,9 +6213,12 @@ function ble/syntax/parse {
         quote_retry=$((i+1024))
       fi
     fi
-    # A short unsupported preamble often leads straight into a supported
-    # here-document. Wait for several Bash steps before scanning the buffer.
-    if [[ $native && ! $_ble_local_lex_tried && $_ble_syntax_bash_histc12 == '!^' ]] && ((i2-i>=512 && ++_ble_local_lex_wait==12)); then
+    # Give the heredoc reader the first pass over its body. A command prefix
+    # can use up the initial twelve steps just before its terminating newline.
+    if [[ $native && ! $_ble_local_lex_tried && $_ble_syntax_bash_histc12 == '!^' ]] &&
+         ((i2-i>=512 && ++_ble_local_lex_wait>=12 && i>=_ble_local_lex_after)) &&
+         [[ $nparam != *"$_ble_term_FS@"* || ${text:i:1} != $'\n' ]] &&
+         { ((_ble_local_lex_wait>12)) || ! ble/syntax/parse/.near-heredoc; }; then
       _ble_local_lex_tried=1
       ble/syntax/parse/.mixed-ready || :
       if ! ble/syntax/parse/.template-grammar plan; then

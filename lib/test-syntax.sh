@@ -252,7 +252,7 @@ fi
 # Compare a reusable function-body template, including a dirty insertion
 # in front of an existing command and a callback that changes later syntax.
 if ((_ble_bash>=40400)); then
-  ble/test/start-section 'ble/syntax/templates' 26
+  ble/test/start-section 'ble/syntax/templates' 27
   (
     function template-edit {
       local bleopt_native_backend=$1 prefix=$'echo before\n' suffix='() { echo after; }'
@@ -263,6 +263,12 @@ if ((_ble_bash>=40400)); then
     }
     ble/string#repeat $'function f:one { if [[ "$x" == ok ]]; then echo "$x"; fi; }\nfunction ns/f { return 0; }\n' 23
     input=$ret'func '
+    ble/test 'expected=$(template-edit bash) && actual=$(template-edit auto) && [[ $actual == "$expected" ]]'
+
+    # The long command prefix can trigger a mixed scan before the heredoc.
+    # After the literal body the parser must resume in the enclosing script.
+    ble/string#repeat $'print("$value")\n' 80
+    input=$'A=1 B=2 C=3 python3 -u - <<\'PY\'\n'$ret$'PY\n'$input
     ble/test 'expected=$(template-edit bash) && actual=$(template-edit auto) && [[ $actual == "$expected" ]]'
 
     # Arithmetic identifiers use the active variable attributes and the expr

@@ -2564,7 +2564,10 @@ function ble/complete/cand/unpack {
   local pack=$1
   ACTION=${pack%%:*} pack=${pack#*:}
   local text=${pack#*:}
-  IFS=, builtin eval 'pack=(${pack%%:*})'
+  pack=${pack%%:*}
+  pack=("${pack%%,*}" "${pack#*,}")
+  pack[2]=${pack[1]#*,}
+  pack[1]=${pack[1]%%,*}
   CAND=${text::pack[0]}
   INSERT=${text:pack[0]:pack[1]}
   DATA=${text:pack[0]+pack[1]}

@@ -1,6 +1,8 @@
 use std::ffi::OsString;
 use std::io::{self, BufWriter, Read, Write};
 
+const FIELD_SEPARATOR: u8 = 0x1c;
+
 fn invalid(message: &'static str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, message)
 }
@@ -32,13 +34,25 @@ fn pack(input: &[u8], utf8: bool, out: &mut impl Write) -> io::Result<()> {
         .next()
         .ok_or_else(|| invalid("missing action data"))?;
     let prefix = fields.next().ok_or_else(|| invalid("missing prefix"))?;
-    let prefix_len = char_count(prefix, utf8)?;
     let records: Vec<_> = fields.collect();
     if records.len() % 2 != 0 {
         return Err(invalid("mismatched candidate and insertion counts"));
     }
     let (candidates, insertions) = records.split_at(records.len() / 2);
-    for (&name, &word) in candidates.iter().zip(insertions) {
+    let pairs = candidates.iter().copied().zip(insertions.iter().copied());
+    write_packs(action, data, prefix, pairs, utf8, out)
+}
+
+fn write_packs<'a>(
+    action: &[u8],
+    data: &[u8],
+    prefix: &[u8],
+    pairs: impl Iterator<Item = (&'a [u8], &'a [u8])>,
+    utf8: bool,
+    out: &mut impl Write,
+) -> io::Result<()> {
+    let prefix_len = char_count(prefix, utf8)?;
+    for (name, word) in pairs {
         let name_len = char_count(name, utf8)?;
         let word_len = char_count(word, utf8)?;
         let matched = if name.starts_with(prefix) {
@@ -53,14 +67,21 @@ fn pack(input: &[u8], utf8: bool, out: &mut impl Write) -> io::Result<()> {
         out.write_all(data)?;
         out.write_all(&[0])?;
     }
-    out.flush()
+    Ok(())
 }
 
 fn common_prefix(input: &[u8], utf8: bool, out: &mut impl Write) -> io::Result<()> {
     let input = input
         .strip_suffix(&[0])
         .ok_or_else(|| invalid("truncated input"))?;
-    let mut words = input.split(|&b| b == 0);
+    write_prefix(input.split(|&b| b == 0), utf8, out)
+}
+
+fn write_prefix<'a>(
+    mut words: impl Iterator<Item = &'a [u8]>,
+    utf8: bool,
+    out: &mut impl Write,
+) -> io::Result<()> {
     let first = words.next().ok_or_else(|| invalid("missing words"))?;
     char_count(first, utf8)?;
     let mut common = first;
@@ -76,14 +97,14 @@ fn common_prefix(input: &[u8], utf8: bool, out: &mut impl Write) -> io::Result<(
         }
     }
     out.write_all(common)?;
-    out.write_all(&[0])?;
-    out.flush()
+    out.write_all(&[0])
 }
 
-// Bash can join a dense array in one expansion. Only convert the joined
-// rows when the separator count agrees with the shell's element count.
-// A filename containing the separator can use the NUL-record protocol.
-fn expand_rows(input: &[u8], headers: usize, rows: usize) -> io::Result<Vec<u8>> {
+// The count disambiguates joined rows from filenames containing FS. Headers
+// are ordinary NUL-delimited fields and may contain FS themselves.
+fn joined_rows<const HEADERS: usize, const ROWS: usize>(
+    input: &[u8],
+) -> io::Result<([&[u8]; HEADERS], [&[u8]; ROWS])> {
     let mut fields = input
         .strip_suffix(&[0])
         .ok_or_else(|| invalid("truncated completion rows"))?
@@ -93,35 +114,37 @@ fn expand_rows(input: &[u8], headers: usize, rows: usize) -> io::Result<Vec<u8>>
         .and_then(|s| std::str::from_utf8(s).ok()?.parse::<usize>().ok())
         .filter(|&n| n > 0)
         .ok_or_else(|| invalid("invalid row length"))?;
-    let mut records = Vec::with_capacity(input.len());
-    for _ in 0..headers {
-        records.extend_from_slice(fields.next().ok_or_else(|| invalid("missing header"))?);
-        records.push(0);
+    let mut headers = [&[][..]; HEADERS];
+    let mut rows = [&[][..]; ROWS];
+    for header in &mut headers {
+        *header = fields.next().ok_or_else(|| invalid("missing header"))?;
     }
-    for _ in 0..rows {
-        let row = fields
+    for row in &mut rows {
+        *row = fields
             .next()
             .ok_or_else(|| invalid("missing completion row"))?;
-        if row.iter().filter(|&&byte| byte == 0x1c).count() != count - 1 {
+        if row.iter().filter(|&&byte| byte == FIELD_SEPARATOR).count() != count - 1 {
             return Err(invalid("ambiguous completion row"));
         }
-        records.extend(row.iter().map(|&b| if b == 0x1c { 0 } else { b }));
-        records.push(0);
     }
     if fields.next().is_some() {
         return Err(invalid("unexpected completion row"));
     }
-    Ok(records)
+    Ok((headers, rows))
 }
 
-// A successful file batch carries a complete set of packs. The candidates
-// and insertions stay in the request file owned by the shell.
-fn pack_file_rows(input: &[u8], utf8: bool, out: &mut impl Write) -> io::Result<()> {
-    let records = expand_rows(input, 3, 2)?;
-    out.write_all(b"packed-v1\0")?;
-    pack(&records, utf8, out)?;
-    out.write_all(b"end-packed-v1\0")?;
-    out.flush()
+fn pack_rows(input: &[u8], utf8: bool, framed: bool, out: &mut impl Write) -> io::Result<()> {
+    let ([action, data, prefix], [names, inserts]) = joined_rows(input)?;
+    if framed {
+        out.write_all(b"packed-v1\0")?;
+    }
+    let candidates = names.split(|&byte| byte == FIELD_SEPARATOR);
+    let insertions = inserts.split(|&byte| byte == FIELD_SEPARATOR);
+    write_packs(action, data, prefix, candidates.zip(insertions), utf8, out)?;
+    if framed {
+        out.write_all(b"end-packed-v1\0")?;
+    }
+    Ok(())
 }
 
 pub fn run(args: &[OsString]) -> io::Result<()> {
@@ -138,12 +161,16 @@ pub fn run(args: &[OsString]) -> io::Result<()> {
     let mut out = BufWriter::new(io::stdout().lock());
     match operation.to_str() {
         Some("pack") => pack(&input, utf8, &mut out),
-        Some("pack-file-rows") => pack_file_rows(&input, utf8, &mut out),
-        Some("pack-rows") => pack(&expand_rows(&input, 3, 2)?, utf8, &mut out),
-        Some("prefix-rows") => common_prefix(&expand_rows(&input, 0, 1)?, utf8, &mut out),
+        Some("pack-file-rows") => pack_rows(&input, utf8, true, &mut out),
+        Some("pack-rows") => pack_rows(&input, utf8, false, &mut out),
+        Some("prefix-rows") => {
+            let ([], [row]) = joined_rows(&input)?;
+            write_prefix(row.split(|&byte| byte == FIELD_SEPARATOR), utf8, &mut out)
+        }
         Some("prefix") => common_prefix(&input, utf8, &mut out),
         _ => Err(invalid("unknown completion operation")),
-    }
+    }?;
+    out.flush()
 }
 
 #[cfg(test)]
@@ -153,23 +180,24 @@ mod tests {
     #[test]
     fn joined_rows_keep_empty_and_multiline_records() {
         let rows = b"3\0file\0tag\x1c\0\0a\nb\x1c\x1cz\0x\x1cy\x1c\0";
-        assert_eq!(
-            expand_rows(rows, 3, 2).unwrap(),
-            b"file\0tag\x1c\0\0a\nb\0\0z\0x\0y\0\0"
-        );
+        let mut actual = Vec::new();
+        pack_rows(rows, true, false, &mut actual).unwrap();
+        let mut expected = Vec::new();
+        pack(b"file\0tag\x1c\0\0a\nb\0\0z\0x\0y\0\0", true, &mut expected).unwrap();
+        assert_eq!(actual, expected);
         for bad in [&b"2\0a\x1cb\x1cc\0"[..], b"2\0a\0", b"1\0z", b"1\0a\0b\0"] {
-            assert!(expand_rows(bad, 0, 1).is_err());
+            assert!(joined_rows::<0, 1>(bad).is_err());
         }
     }
 
     #[test]
     fn file_batch_finishes_only_after_every_record() {
         let mut out = Vec::new();
-        pack_file_rows(b"2\0file\0\0\0a\x1cb\0x\x1cy\0", true, &mut out).unwrap();
+        pack_rows(b"2\0file\0\0\0a\x1cb\0x\x1cy\0", true, true, &mut out).unwrap();
         assert_eq!(out, b"packed-v1\0file:1,1,0:ax\0file:1,1,0:by\0end-packed-v1\0");
 
         out.clear();
-        assert!(pack_file_rows(b"2\0file\0\0\0a\x1c\xff\0x\x1cy\0", true, &mut out).is_err());
+        assert!(pack_rows(b"2\0file\0\0\0a\x1c\xff\0x\x1cy\0", true, true, &mut out).is_err());
         assert!(!out.ends_with(b"end-packed-v1\0"));
     }
 

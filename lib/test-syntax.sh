@@ -306,7 +306,12 @@ ble/test/start-section 'ble/syntax/highlight' 16
   ble/string#repeat $'f() { [[ left == right ]]; }\n' 40
   input=$ret
   expected=$(snapshot bash "$input")
-  ble/test '[[ $expected == *condition-hook* && $(snapshot auto "$input") == "$expected" ]]'
+  # Bash 4.4 can call this function but declare -F rejects the brackets
+  # in its name, so the stock highlighter cannot discover it.
+  condition_hook_available=
+  builtin declare -F -- 'ble/cmdinfo/cmd:[[/chroma' &>/dev/null && condition_hook_available=1
+  ble/test '[[ ( ! $condition_hook_available || $expected == *condition-hook* ) &&
+              $(snapshot auto "$input") == "$expected" ]]'
 )
 
 (

@@ -92,7 +92,10 @@ enum Metric {
     Pictograph(usize),
     Regional(usize),
     Hangul(Hangul, usize),
+    Consonant(usize),
     Extend,
+    IndicExtend,
+    Linker,
     Joiner,
     Variation(Option<usize>),
 }
@@ -112,7 +115,11 @@ fn grapheme<'a>(
         *metrics.get(&base).ok_or_else(invalid)?
     };
     let base_width = match metric {
-        Metric::Base(w) | Metric::Pictograph(w) | Metric::Regional(w) | Metric::Hangul(_, w) => w,
+        Metric::Base(w)
+        | Metric::Pictograph(w)
+        | Metric::Regional(w)
+        | Metric::Hangul(_, w)
+        | Metric::Consonant(w) => w,
         _ => return Err(invalid()), // a leading mark may need a dotted-circle glyph
     };
     let mut width = base_width;
@@ -120,6 +127,10 @@ fn grapheme<'a>(
     // GB12/13 pair immediate regional indicators from the start of a run.
     let mut adjacent_regional = matches!(metric, Metric::Regional(_));
     let mut after_joiner = false;
+    // GB9c needs a preceding consonant and at least one linker. The
+    // shell only marks consonants when the active Unicode rules allow GB9c.
+    let mut consonant = matches!(metric, Metric::Consonant(_));
+    let mut linked = false;
     let mut previous = metric;
     if !metrics.is_empty() {
         for next in text[bytes..].chars() {
@@ -138,7 +149,20 @@ fn grapheme<'a>(
                     }
                     after_joiner = false;
                 }
-                Metric::Extend => after_joiner = false,
+                Metric::Extend => {
+                    consonant = false;
+                    linked = false;
+                    after_joiner = false;
+                }
+                Metric::IndicExtend => after_joiner = false,
+                Metric::Linker => {
+                    linked = consonant;
+                    after_joiner = false;
+                }
+                Metric::Consonant(_) if linked => {
+                    linked = false;
+                    after_joiner = false;
+                }
                 Metric::Joiner if !base.is_ascii() => after_joiner = true,
                 Metric::Pictograph(_)
                     if join_emoji && after_joiner && matches!(metric, Metric::Pictograph(_)) =>
@@ -177,7 +201,11 @@ fn parse_metrics(args: &[OsString]) -> io::Result<(HashMap<char, Metric>, bool)>
         let width = match width {
             // Bash sends a spacing mark only in extended-grapheme mode,
             // where GB9a attaches it to the previous display cell.
-            "e" | "s" => Metric::Extend,
+            // Plain Extend (e.g. ZWNJ) and SpacingMark interrupt GB9c.
+            // InCB_Extend and both standard presentation selectors preserve it.
+            "s" | "z" => Metric::Extend,
+            "e" => Metric::IndicExtend,
+            "k" => Metric::Linker,
             "j" => Metric::Joiner,
             "v" => Metric::Variation(None),
             "v1" => Metric::Variation(Some(1)),
@@ -191,6 +219,7 @@ fn parse_metrics(args: &[OsString]) -> io::Result<(HashMap<char, Metric>, bool)>
                 };
                 match kind {
                     b"" => Metric::Base(width),
+                    b"c" => Metric::Consonant(width),
                     b"p" => Metric::Pictograph(width),
                     b"r" => Metric::Regional(width),
                     b"L" => Metric::Hangul(Hangul::L, width),
@@ -254,6 +283,7 @@ fn width_plan(text: &str, args: &[OsString], output: &mut impl Write) -> io::Res
                     | Metric::Pictograph(0)
                     | Metric::Regional(0)
                     | Metric::Hangul(_, 0)
+                    | Metric::Consonant(0)
             )
         ) && !seen.contains(&base)
         {
@@ -486,6 +516,34 @@ mod tests {
                 format!("{control}45:a\n92:a\n9:a\n128578:n\nwidth-plan-v2:{count}\n")
             );
         }
+    }
+
+    #[test]
+    fn indic_conjuncts_require_a_linker_and_keep_the_first_width() {
+        let args = [
+            "2325:c2", "2326:c1", "2381:k", "2364:e", "8204:z", "8205:j", "2366:s", "65039:v1",
+        ]
+        .map(OsString::from);
+        let (metrics, _) = parse_metrics(&args).unwrap();
+        for (text, width, first) in [
+            ("कख", 2, "क"),
+            ("क़ख", 2, "क़"),
+            ("क़्‍ख़्कख", 2, "क़्‍ख़्क"),
+            ("क्‌ख", 2, "क्‌"),
+            ("क्ाख", 2, "क्ा"),
+            ("क्️ख", 1, "क्️ख"),
+            ("क्खख", 2, "क्ख"),
+        ] {
+            assert_eq!(
+                grapheme(text, 'क', &metrics, false).unwrap(),
+                (width, first)
+            );
+        }
+
+        let args = ["normal", "2325:c?", "2326:c?", "2381:k"].map(OsString::from);
+        let mut output = Vec::new();
+        width_plan("क्ख ", &args, &mut output).unwrap();
+        assert_eq!(output, b"32:a\n2325:n\nwidth-plan-v2:2\n");
     }
 
     #[test]

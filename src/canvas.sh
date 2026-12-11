@@ -2701,7 +2701,7 @@ function ble/textmap#update/.can-use-graphemes {
     case $ret in
     ("$_ble_unicode_GraphemeClusterBreak_Other"|"$_ble_unicode_GraphemeClusterBreak_Pictographic"|"$_ble_unicode_GraphemeClusterBreak_Regional_Indicator") ;;
     ("$_ble_unicode_GraphemeClusterBreak_L"|"$_ble_unicode_GraphemeClusterBreak_V"|"$_ble_unicode_GraphemeClusterBreak_T"|\
-     "$_ble_unicode_GraphemeClusterBreak_LV"|"$_ble_unicode_GraphemeClusterBreak_LVT") [[ ${2-} == mixed ]] || return 1 ;;
+     "$_ble_unicode_GraphemeClusterBreak_LV"|"$_ble_unicode_GraphemeClusterBreak_LVT"|"$_ble_unicode_GraphemeClusterBreak_InCB_Consonant") [[ ${2-} == mixed ]] || return 1 ;;
     (*) return 1 ;;
     esac
   fi
@@ -2842,7 +2842,7 @@ function ble/textmap#update/.resolve-widths {
     fi
     [[ $code == [1-9]* && $code != *[!0123456789]* && ${#code} -le 7 ]] || return 1
     kind=${_ble_local_pending_widths[code]}
-    case $kind in (b|p|r|L|V|T|LV|LVT) ;; (*) return 1 ;; esac
+    case $kind in (b|p|r|L|V|T|LV|LVT|c) ;; (*) return 1 ;; esac
     [[ $_ble_local_entry == "$code:"[nt] ]] || return 1
     _ble_local_pending_widths[code]=$kind:${_ble_local_entry#*:}
   done
@@ -2898,6 +2898,7 @@ function ble/textmap#update/.native {
       ("$_ble_unicode_GraphemeClusterBreak_LV") kind=LV ;;
       ("$_ble_unicode_GraphemeClusterBreak_LVT") kind=LVT ;;
       ("$_ble_unicode_GraphemeClusterBreak_Pictographic") kind=p ;;
+      ("$_ble_unicode_GraphemeClusterBreak_InCB_Consonant") kind=c ;;
       ("$_ble_unicode_GraphemeClusterBreak_Regional_Indicator")
         [[ :$bleopt_emoji_opts: == *:ri:* ]] || return 1
         kind=r ;;
@@ -2905,7 +2906,9 @@ function ble/textmap#update/.native {
       ("$_ble_unicode_GraphemeClusterBreak_SpacingMark")
         [[ $bleopt_grapheme_cluster == extended ]] || return 1
         kind=s ;;
-      ("$_ble_unicode_GraphemeClusterBreak_Extend"|"$_ble_unicode_GraphemeClusterBreak_InCB_Extend"|"$_ble_unicode_GraphemeClusterBreak_InCB_Linker")
+      ("$_ble_unicode_GraphemeClusterBreak_Extend") kind=z ;;
+      ("$_ble_unicode_GraphemeClusterBreak_InCB_Linker") kind=k ;;
+      ("$_ble_unicode_GraphemeClusterBreak_InCB_Extend")
         kind=e
         if ((code==65038||code==65039)); then
           kind=v
@@ -2914,12 +2917,24 @@ function ble/textmap#update/.native {
       esac
       # The scalar loop measures the base of a cluster. Joined jamo and
       # spacing marks do not need separate width lookups.
-      if [[ $_ble_local_stock_clusters != mixed && ( $kind == s || $kind == [LVT]* ||
+      if [[ $code == 6503[89] && $kind != v ]]; then return 1; fi
+      # A previously measured base may occur only under a fixed selector.
+      # Leave its existing cache and renderer untouched in that case.
+      if [[ $kind == c && $_ble_local_stock_clusters != mixed &&
+            ( ${widths[1]-} || ${widths[0]-} == *:* ) && $span == *[$'\uFE0E\uFE0F']* ]]; then
+        return 1
+      fi
+      if [[ $_ble_local_stock_clusters != mixed && ( $kind == [sc] || $kind == [LVT]* ||
             $kind == v && ${codes[${#codes[@]}-1]} != 6503[89] ) ]]; then
         builtin trap -p DEBUG RETURN ERR CHLD >| "$_ble_base_run/$$.$BASHPID.layout-traps" &&
           ble/textmap#update/.can-use-graphemes "$_ble_base_run/$$.$BASHPID.layout-traps" mixed || return 1
         _ble_local_stock_clusters=mixed
         local -a _ble_local_pending_widths=()
+      fi
+      if [[ $kind == c ]]; then
+        # Bash arithmetic can evaluate a user-supplied expression on each boundary.
+        case $_ble_unicode_c2w_version in (0|[1-9]|[1-9][0-9]) ;; (*) return 1 ;; esac
+        [[ $bleopt_grapheme_cluster == extended ]] && ((_ble_unicode_c2w_version>=17)) || kind=
       fi
       if [[ $kind == v ]] && ((code==65039)) && [[ :$bleopt_emoji_opts: == *:epvs:* ]]; then
         kind=v${bleopt_emoji_width:-2}
@@ -2930,7 +2945,7 @@ function ble/textmap#update/.native {
           ble/textmap#update/.can-use-graphemes "$_ble_base_run/$$.$BASHPID.layout-traps" || return 1
         _ble_local_stock_clusters=1
       fi
-      if [[ $kind == [jes] || $kind == v* ]]; then
+      if [[ $kind == [jeszk] || $kind == v* ]]; then
         [[ $bleopt_grapheme_cluster ]] || return 1
         ble/array#push widths "$code:$kind"
         continue

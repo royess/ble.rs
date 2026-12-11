@@ -22,9 +22,7 @@ fn compact_breaks() -> String {
             .split_once('=')
             .expect("grapheme class");
         let kind = match name {
-            "Control" | "Prepend" | "HighSurrogate" | "LowSurrogate" | "InCB_Consonant" => {
-                "Unsupported"
-            }
+            "Control" | "Prepend" | "HighSurrogate" | "LowSurrogate" => "Unsupported",
             "Extend" | "InCB_Extend" | "InCB_Linker" | "SpacingMark" => "Mark",
             "ZWJ" => "Joiner",
             _ => "Base",

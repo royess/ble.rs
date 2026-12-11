@@ -84,6 +84,7 @@ PYTHON_COMPACT_STATUS_REPORT = status_program((
     "库存不足，请稍后重试。", "地址格式有误，请核对后重新提交。",
 ), 12)
 PYTHON_THAI_STATUS_REPORT = status_program(("กำลังดำเนินการ", "รอตรวจสอบสถานะ", "ทำรายการสำเร็จ"))
+PYTHON_INDIC_STATUS_REPORT = status_program(("अनुरोध की स्थिति", "उत्तर की प्रतीक्षा", "कार्य पूरा हुआ", "पुष्टि आवश्यक है"), 16)
 PYTHON_PREFILLS = {}
 PREFILL_MARKER = b"PYTHONPREFILLREADY"
 
@@ -108,6 +109,7 @@ SCENARIOS = {
     "python-c-status-hangul": multiline(b"python3 -c " + bash_double_quote(PYTHON_HANGUL_STATUS_REPORT), comment_marker=True),
     "python-c-status-short": multiline(b"python3 -c " + bash_double_quote(PYTHON_COMPACT_STATUS_REPORT), comment_marker=True),
     "python-c-status-thai": multiline(b"python3 -c " + bash_double_quote(PYTHON_THAI_STATUS_REPORT), comment_marker=True),
+    "python-c-status-indic": multiline(b"python3 -c " + bash_double_quote(PYTHON_INDIC_STATUS_REPORT), comment_marker=True),
     "python-heredoc": multiline(b"python3 - <<'PY'\n" + PYTHON_PROGRAM + b"PY", comment_marker=True),
     "python-source": multiline(
         b"PYTHONPATH=memo/benchmark python3 - out <<'BLE_PYTHON_SOURCE'\n"

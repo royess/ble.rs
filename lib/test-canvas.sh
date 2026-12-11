@@ -643,7 +643,7 @@ ble/test/end-section
 
 #------------------------------------------------------------------------------
 
-ble/test/start-section 'ble/canvas/textmap' 54
+ble/test/start-section 'ble/canvas/textmap' 58
 
 function ble/test:canvas/textmap {
   local text=$1
@@ -879,6 +879,19 @@ if ((_ble_bash>=50300)) && [[ -x $_ble_base/bin/ble-native ]] &&
     ble/string#repeat $'请在发货前核对订单数量和地址。\n' 9; compact=$ret'end'
     expected=$(cluster-frame bash extended "$compact")
     ble/test 'actual=$(cluster-frame auto extended "$compact") && [[ $actual == "$expected" ]]'
+    (
+      # GB9c joins the second consonant starting with Unicode 15.1. The first
+      # conjunct crosses a window, and an emoji selector follows a linker.
+      ble/string#repeat x 255; prefix=$ret
+      ble/string#repeat $'क्ष क़्‍ख क्‌ख क्️ख क्ाख\n' 65; conjunct=$prefix$ret'क'
+      for version in 15.0 15.1; do
+        bleopt char_width_version="$version"
+        for mode in extended legacy; do
+          expected=$(cluster-frame bash "$mode" "$conjunct")
+          ble/test 'actual=$(cluster-frame auto "$mode" "$conjunct") && [[ $actual == "$expected" ]]'
+        done
+      done
+    )
     if ((_ble_bash>=40400)); then
       # A nameref subscript may change the width on every read.
       function changing-width {

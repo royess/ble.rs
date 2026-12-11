@@ -5585,18 +5585,46 @@ ble/syntax/parse/.template-grammar initialize
 # Keep protocol data out of arithmetic evaluation until every field has the
 # shape produced by the Rust parser. Validate a whole table with one match.
 function ble/syntax/parse/.validate-template-rows {
-  local LC_ALL=C IFS=' ' number='(0|-?[1-9][0-9]{0,9})' unsigned='(0|[1-9][0-9]{0,9})'
-  [[ ${payload[*]} != *'~'* ]] || return 1
-  local ntype='(none|cmd_brace|"?\$\{|\$?\(\(|expr-paren(-ax)?|v\[)' IFS='~'
+  local LC_ALL=C number='(0|-?[1-9][0-9]{0,9})' unsigned='(0|[1-9][0-9]{0,9})'
+  local ntype='(none|cmd_brace|"?\$\{|\$?\(\(|expr-paren(-ax)?|v\[)'
   local -a records=("$unsigned( $number){5} none $unsigned"
     "(($unsigned|n$ntype) $unsigned $number $number - )+" "$unsigned" "$unsigned( $number){5} none $ntype")
-  local t data pattern
+  local t data pattern trimmed
   for ((t=0;t<4;t++)); do
-    # Bash 4.4 joins an unquoted slice with spaces regardless of IFS.
-    data="${payload[*]:t*n:n}~"
+    data=${payload[t]}
     pattern="^((${records[t]})?~)*$"
     [[ $data =~ $pattern ]] || return 1
+    # The grammar permits a tilde only as a cell terminator.
+    trimmed=${data//\~}
+    ((${#data}-${#trimmed}==n)) || return 1
   done
+}
+
+# The first explicit subscript controls where following words are written.
+# Non-whitespace IFS separators retain the empty cells between adjacent tildes.
+# Bash 3.0 cannot parse indexed compound append syntax. Define this helper
+# once on supported shells. The evaluated function text is a fixed literal.
+if ((_ble_bash>=40400)); then
+  builtin eval '
+function ble/syntax/parse/.install-template-rows {
+  local IFS="~" restore= || return 1
+  [[ $- == *f* ]] || { set -f; restore=1; }
+  _ble_syntax_stat+=([i]="${payload[0]%%~*}" ${payload[0]#*~})
+  _ble_syntax_tree+=([i]="${payload[1]%%~*}" ${payload[1]#*~})
+  _ble_syntax_attr+=([i]="${payload[2]%%~*}" ${payload[2]#*~})
+  _ble_syntax_nest+=([i]="${payload[3]%%~*}" ${payload[3]#*~})
+  [[ ! $restore ]] || set +f
+}
+'
+fi
+
+# mapfile removed the terminating newlines, so a newline cannot appear inside
+# a metadata entry. Check all entries using one compiled regular expression.
+function ble/syntax/parse/.validate-template-list {
+  local pattern=$1 IFS=$'\n'
+  shift
+  pattern="^$pattern($IFS$pattern)*$"
+  [[ $* =~ $pattern ]]
 }
 
 # The lexer has already exited before a template can be accepted. The
@@ -5619,45 +5647,37 @@ function ble/syntax/parse/.template {
   ((comment==0)) || shopt -q interactive_comments || return 1
   [[ $_ble_local_plan_flags == "$_ble_bash_set $SHELLOPTS $BASHOPTS ${histchars-} ${_ble_syntax_bash_chars[CTX_ARGI]} ${_ble_syntax_bash_chars[CTX_QUOT]} ${_ble_syntax_bash_chars[CTX_EXPR]} ${_ble_syntax_bash_chars[CTX_PWORD]} ${_ble_syntax_bash_chars[CTX_PWORDR]}" ]] || return 1
 
-  local j name q off mode ret
-  local name_pattern='^([-_./#[:alnum:]:]+|!|\{|\}|\[\[|\]\])$'
-  for ((j=0;j<na;j++)); do
-    IFS= builtin read -r name && [[ $name =~ $name_pattern ]] || return 1
-    [[ ! ${BASH_ALIASES[$name]+set} ]] || return 1
-  done
-  local -a queries=()
-  pattern='^([1-9][0-9]{0,9}|0) [0-3] ([_a-zA-Z][_a-zA-Z0-9]*|[-*@#?$!0-9])$'
-  for ((j=0;j<nq;j++)); do
-    IFS= builtin read -r q && [[ $q =~ $pattern ]] || return 1
-    off=${q%% *} name=${q##* }
-    ((off>=i&&off<i+n)) || return 1
-    if [[ $q == *' 3 '* ]]; then
-      ((off+${#name}<=i+n)) && [[ ${text:off:${#name}} == "$name" ]] || return 1
-    fi
-    if builtin declare -F -- ble/variable#load-user-state/variable:"$name" &>/dev/null; then return 1; fi
-    ble/array#push queries "$q"
-  done
-
-  local -a payload=()
-  builtin mapfile -d '' -t -n "$((4*n+2))" payload &&
-    ((${#payload[@]}==4*n+1)) && [[ ${payload[4*n]} == DONE ]] || return 1
-  ble/syntax/parse/.validate-template-rows || return 1
-  # The validated cells contain no newline. A here-string streams this
-  # in-memory snapshot into mapfile, without reopening the helper's file.
-  local original_ifs=$IFS IFS=$'\n'
-  if ! {
-    builtin mapfile -t -O "$i" -n "$n" _ble_syntax_stat &&
-    builtin mapfile -t -O "$i" -n "$n" _ble_syntax_tree &&
-    builtin mapfile -t -O "$i" -n "$n" _ble_syntax_attr &&
-    builtin mapfile -t -O "$i" -n "$n" _ble_syntax_nest &&
-    IFS= builtin read -r q && [[ $q == DONE ]]
-  } <<< "${payload[*]}"; then
-    for ((j=0;j<n;j++)); do
-      _ble_syntax_stat[i+j]=${payload[j]} _ble_syntax_tree[i+j]=${payload[n+j]}
-      _ble_syntax_attr[i+j]=${payload[2*n+j]} _ble_syntax_nest[i+j]=${payload[3*n+j]}
+  local name q off mode ret
+  local -a aliases=() queries=()
+  # The count is bounded by the checked frame size. Read each section at
+  # once. With read -r each metadata line would be read byte by byte.
+  if ((na)); then
+    builtin mapfile -t -n "$na" aliases && ((${#aliases[@]}==na)) || return 1
+    local name_pattern='([-_./#[:alnum:]:]+|!|\{|\}|\[\[|\]\])'
+    ble/syntax/parse/.validate-template-list "$name_pattern" "${aliases[@]}" || return 1
+    for name in "${aliases[@]}"; do
+      [[ ! ${BASH_ALIASES[$name]+set} ]] || return 1
     done
   fi
-  IFS=$original_ifs
+  if ((nq)); then
+    builtin mapfile -t -n "$nq" queries && ((${#queries[@]}==nq)) || return 1
+    local line='([1-9][0-9]{0,9}|0) [0-3] ([_a-zA-Z][_a-zA-Z0-9]*|[-*@#?$!0-9])'
+    ble/syntax/parse/.validate-template-list "$line" "${queries[@]}" || return 1
+    for q in "${queries[@]}"; do
+      off=${q%% *} name=${q##* }
+      ((off>=i&&off<i+n)) || return 1
+      if [[ $q == *' 3 '* ]]; then
+        ((off+${#name}<=i+n)) && [[ ${text:off:${#name}} == "$name" ]] || return 1
+      fi
+      if builtin declare -F -- ble/variable#load-user-state/variable:"$name" &>/dev/null; then return 1; fi
+    done
+  fi
+
+  local -a payload=()
+  builtin mapfile -d '' -t -n 6 payload &&
+    ((${#payload[@]}==5)) && [[ ${payload[4]} == end-rows-v1 ]] || return 1
+  ble/syntax/parse/.validate-template-rows || return 1
+  ble/syntax/parse/.install-template-rows || return 1
   local __ble_ref __ble_after lookahead
   for q in "${queries[@]}"; do
     lookahead=
@@ -5666,7 +5686,7 @@ function ble/syntax/parse/.template {
     (1) ble/syntax/highlight/vartype "$__ble_ref" newvar:global ;;
     (2) ble/syntax/highlight/vartype "$__ble_ref" readvar:expr:global ;;
     (3) ((__ble_after=off+${#__ble_ref}))
-        ble/syntax/highlight/vartype "$__ble_ref" readvar:global "${text:__ble_after}" ;;
+        ble/syntax/highlight/vartype "$__ble_ref" readvar:global "${text:__ble_after:2}" ;;
     (*) ble/syntax/highlight/vartype "$__ble_ref" readvar:global ;;
     esac
     _ble_syntax_attr[off]=$ret
@@ -6050,7 +6070,7 @@ function ble/syntax/parse {
               "${_ble_syntax_bash_chars[CTX_ARGI]}" "${_ble_syntax_bash_chars[CTX_QUOT]}" "$((i2-i))" "$i" "$_ble_bash" "$_ble_local_plan_nounset" "${_ble_syntax_bash_chars[CTX_EXPR]}" "${_ble_syntax_bash_chars[CTX_PWORD]}" "${_ble_syntax_bash_chars[CTX_PWORDR]}" "$-" "${_ble_local_plan_loaders[@]##*:}" 2>/dev/null' \
           'builtin mapfile -d "" -t -n "$((i2-i+1))" -O "$i" _ble_local_lex &&
            builtin mapfile -d "" -t -n "$((i2-i+2))" -O "$i" _ble_local_templates' &&
-         [[ ${_ble_local_lex[i2]-} == end-lex-v1 && ${_ble_local_templates[i2]-} == done-templates ]]; then
+         [[ ${_ble_local_lex[i2]-} == end-lex-v1 && ${_ble_local_templates[i2]-} == done-templates-v2 ]]; then
         builtin unset -v '_ble_local_templates[i2]' '_ble_local_lex[i2]'
         _ble_local_lex_active=1
       elif

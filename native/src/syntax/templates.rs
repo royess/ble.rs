@@ -1430,15 +1430,18 @@ pub(super) fn plan(args: &[&str]) -> io::Result<()> {
             for (pos, name, access) in &db.resolved {
                 writeln!(f, "{pos} {} {name}", *access as u8)?;
             }
+            // A single NUL-terminated block per table preserves the validated
+            // bytes for Bash. Each tilde terminates one cell, including empties.
             for tab in &db.rows {
                 for pos in p..tail.i {
                     if let Some(v) = tab.get(&pos) {
                         f.write_all(v.as_bytes())?;
                     }
-                    f.write_all(&[0])?;
+                    f.write_all(b"~")?;
                 }
+                f.write_all(&[0])?;
             }
-            f.write_all(b"DONE\0")?;
+            f.write_all(b"end-rows-v1\0")?;
             f.flush()?;
             headers[start] = state.stat();
             previous_end = tail.i - base;
@@ -1449,7 +1452,7 @@ pub(super) fn plan(args: &[&str]) -> io::Result<()> {
         output.write_all(h.as_bytes())?;
         output.write_all(&[0])?;
     }
-    output.write_all(b"done-templates\0")?;
+    output.write_all(b"done-templates-v2\0")?;
     output.flush()
 }
 

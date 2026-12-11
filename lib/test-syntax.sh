@@ -201,7 +201,7 @@ fi
 # Compare a reusable function-body template, including a dirty insertion
 # in front of an existing command and a callback that changes later syntax.
 if ((_ble_bash>=40400)); then
-  ble/test/start-section 'ble/syntax/templates' 9
+  ble/test/start-section 'ble/syntax/templates' 11
   (
     function template-edit {
       local bleopt_native_backend=$1 prefix=$'echo before\n' suffix='() { echo after; }'
@@ -263,10 +263,14 @@ if ((_ble_bash>=40400)); then
 
     function template-valid-rows {
       local n=2
-      local -a payload=('1 -1 -1 -1 -1 -1 none 1' '' '' '1 2 -1 -1 - ' 1 '' '' '1 -1 -1 -1 -1 -1 none none' DONE)
+      local -a payload=('1 -1 -1 -1 -1 -1 none 1~~' '~1 2 -1 -1 - ~' '1~~' '~1 -1 -1 -1 -1 -1 none none~')
+      [[ $1 != short ]] || payload[0]='1 -1 -1 -1 -1 -1 none 1~'
+      [[ $1 != extra ]] || payload[3]+='~'
       ble/syntax/parse/.validate-template-rows
     }
     ble/test 'template-valid-rows'
+    ble/test '! template-valid-rows short'
+    ble/test '! template-valid-rows extra'
 
     # A bad frame must return before changing any live row.
     function template-reject {

@@ -403,7 +403,7 @@ fi
 # Compare a reusable function-body template, including a dirty insertion
 # in front of an existing command and a callback that changes later syntax.
 if ((_ble_bash>=40400)); then
-  ble/test/start-section 'ble/syntax/templates' 36
+  ble/test/start-section 'ble/syntax/templates' 37
   (
     function template-edit {
       local bleopt_native_backend=$1 prefix=$'echo before\n' suffix='() { echo after; }'
@@ -589,6 +589,20 @@ if ((_ble_bash>=40400)); then
     ble/string#repeat $'function plustest() {\n  local v=0; ((v+=42)); echo "$v"\n  echo {a+b,c+d} {a,bc+def,gt} {a,+,b} end\n}\ncase x in y) true ;; esac\n' 18
     input=$ret'func '
     ble/test '(shopt -s extglob; expected=$(template-edit bash) && actual=$(template-edit auto) && [[ $actual == "$expected" ]])'
+
+    # A variable loader can inspect the current token and rewrite a later
+    # shell word in place. Every subsequent restart and color must follow it.
+    (
+      function ble/variable#load-user-state/variable:bletest_text_hook {
+        printf 'text-hook %s %s\n' "$i" "$ctx"
+        text=${text/CHANGE_IT/'# comment'}
+        __ble_var_set=set __ble_var_val=ok __ble_var_att=
+      }
+      ble/string#repeat $'function f {\n  local a=one\n  printf "%s" "$a"\n}\n' 18
+      input=$ret$'function trail {\n  echo "$bletest_text_hook"\n  echo CHANGE_IT\n}\n'$ret
+      ble/test 'expected=$(template-edit bash) && actual=$(template-edit auto) &&
+                [[ $expected == *"text-hook "* && $actual == "$expected" ]]'
+    )
 
     # Changing LC_CTYPE in a variable loader changes the units of every
     # subsequent offset. Character-indexed hints must expire at that point.

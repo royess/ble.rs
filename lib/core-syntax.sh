@@ -5986,6 +5986,18 @@ function ble/syntax/parse/.lex-step {
     ((i+=len)); return 0 ;;
   (a|v|r|q|j|o)
     [[ $kind != a ]] || ((wbegin<0)) || return 1
+    # A variable loader can inspect or change the live parser frame.
+    # Enter the ordinary handler before changing the word or nest state.
+    local _ble_local_operand=
+    case $kind in
+    (a) _ble_local_operand=${text:i:len} ;;
+    (v) _ble_local_operand=${text:i+1:len-1} ;;
+    (r) _ble_local_operand=${text:i+2:len-2} ;;
+    esac
+    if [[ $_ble_local_operand ]] &&
+         builtin declare -F -- "ble/variable#load-user-state/variable:${_ble_local_operand%%[+=]*}" &>/dev/null; then
+      return 1
+    fi
     if ((ctx==CTX_QUOT)) && [[ $kind == j || $kind == o ]]; then
       _ble_syntax_attr[i++]=$ATTR_QDEL
       ble/syntax/parse/nest-pop
@@ -6009,16 +6021,16 @@ function ble/syntax/parse/.lex-step {
     esac
     case $kind in
     (a)
-      local tail=${text:i:len}
+      local tail=$_ble_local_operand
       ble/syntax:bash/check-variable-assignment ;;
     (v)
       local ret
-      ble/syntax/highlight/vartype "${text:i+1:len-1}" readvar:global
+      ble/syntax/highlight/vartype "$_ble_local_operand" readvar:global
       ((_ble_syntax_attr[i]=CTX_PARAM,_ble_syntax_attr[i+1]=ret,i+=len)) ;;
     (r)
       local ret lookahead= ntype='${'
       ((ctx==CTX_QUOT)) && ntype='"${'
-      ble/syntax/highlight/vartype "${text:i+2:len-2}" readvar:global "${text:i+len:2}"
+      ble/syntax/highlight/vartype "$_ble_local_operand" readvar:global "${text:i+len:2}"
       ble/syntax/parse/nest-push "$CTX_PARAM" "$ntype"
       ((_ble_syntax_attr[i]=ctx,_ble_syntax_attr[i+2]=ret,i+=len))
       [[ $lookahead ]] && ble/syntax/parse/set-lookahead "$lookahead"
@@ -6271,10 +6283,10 @@ function ble/syntax/parse {
       native= _ble_local_lex=() _ble_local_templates=()
     fi
     if [[ $native && $_ble_local_value_rules == check ]]; then
-      # The callback may have installed a same-name handler or a trap.
+      # The callback may have edited the source or replaced a handler or trap.
       # Inspect traps in the parse frame so selectively inherited traps count.
       ble/util/assign/mktmp
-      if [[ $- == *T* ]] || shopt -q extdebug || shopt -q nocasematch ||
+      if ! builtin test "$text" = "$1" || [[ $- == *T* ]] || shopt -q extdebug || shopt -q nocasematch ||
            ! builtin trap -p DEBUG RETURN ERR CHLD >| "$_ble_local_tmpfile" || [[ -s $_ble_local_tmpfile ]] ||
            ! ble/syntax/parse/.template-grammar plan ||
            { [[ $_ble_syntax_bash_histc12 == '!^' ]] && ! ble/syntax/parse/.indexed-grammar; }; then

@@ -214,7 +214,7 @@ if ((_ble_bash>=40400)); then
   ble/test/end-section
 fi
 
-ble/test/start-section 'ble/syntax/highlight' 18
+ble/test/start-section 'ble/syntax/highlight' 19
 
 (
   function snapshot {
@@ -256,6 +256,9 @@ ble/test/start-section 'ble/syntax/highlight' 18
   ble/string#repeat $'    ("sensor/name", "key:value"),\n' 46
   program=$ret
   quoted="python3 -c '$program'"
+  expected_quoted=$(snapshot bash "$quoted")
+  ble/test '[[ $(snapshot auto "$quoted") == "$expected_quoted" ]]'
+  quoted='python3 -c "'${program//\"/\\\"}'"'
   expected_quoted=$(snapshot bash "$quoted")
   ble/test '[[ $(snapshot auto "$quoted") == "$expected_quoted" ]]'
   quoted="python3 -c '$program'\$HOME'$program'"

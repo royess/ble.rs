@@ -7955,7 +7955,19 @@ function ble/progcolor/highlight-filename/.is-quoted-literal {
     ble/progcolor/highlight-filename/.default-ifs
 }
 
-## @fn ble/progcolor/highlight-filename/.single.wattr p0:p1 [quoted]
+function ble/progcolor/highlight-filename/.decode-quoted-literal {
+  if ble/progcolor/highlight-filename/.is-quoted-literal "$wtxt"; then
+    ret=${wtxt:1:${#wtxt}-2}
+  elif [[ $ble_highlight_native_batch && $wtxt == \"*\" && $_ble_syntax_bash_histc12 == '!^' ]] &&
+      ble/progcolor/highlight-filename/.default-ifs; then
+    ble/util/assign/consume 'builtin printf %s "$wtxt" | "$_ble_base/bin/ble-native" highlight quoted-literal 2>/dev/null' \
+      'IFS= builtin read -r -d "" ret'
+  else
+    return 1
+  fi
+}
+
+## @fn ble/progcolor/highlight-filename/.single.wattr p0:p1 [quoted [value]]
 ##   @param[in] p0 p1
 ##     ファイル名の (コマンドライン内部における) 範囲を指定します。
 ##   @param[in] wtype
@@ -7975,8 +7987,9 @@ function ble/progcolor/highlight-filename/.single.wattr {
   if [[ $wtxt && $wtxt != *[![:alnum:]_.-]* ]]; then
     path=("$wtxt") spec=("$wtxt") value=("$wtxt") count=1
   elif [[ ${2-} == quoted ]] || ble/progcolor/highlight-filename/.is-quoted-literal "$wtxt"; then
-    # A single-quoted pathname is one component, including any quoted slash.
-    value=("${wtxt:1:${#wtxt}-2}") spec=("$wtxt") path=("${value[0]}") count=1
+    # Quoted slashes belong to the same pathname component.
+    value=("${3-${wtxt:1:${#wtxt}-2}}")
+    spec=("$wtxt") path=("${value[0]}") count=1
   elif [[ $ble_highlight_native_full && $wtxt && $wtxt != \#* && $wtxt != *[![:alnum:]_./+@:#%=-]* ]] &&
       ble/progcolor/highlight-filename/.default-ifs; then
     # Every prefix of this literal pathname expands to itself. Keep each
@@ -8095,15 +8108,16 @@ function ble/progcolor/highlight-filename.wattr {
         ble/progcolor/highlight-filename/.missing-list "${ble_highlight_paths[$p0:$p1]}"; then
       return 0
     fi
-    # A complete single-quoted word has no unquoted path separators.
+    # A complete quoted literal has no unquoted path separators.
     # Avoid applying the path and simple-word regular expressions to a
     # large pasted argument before looking up its literal filename.
-    if ((p1-p0>=1024)) && ble/progcolor/highlight-filename/.is-quoted-literal "$wtxt"; then
-      ble/progcolor/highlight-filename/.single.wattr "$p0:$p1" quoted
+    local ret
+    if ((p1-p0>=1024)) && ble/progcolor/highlight-filename/.decode-quoted-literal; then
+      ble/progcolor/highlight-filename/.single.wattr "$p0:$p1" quoted "$ret"
       (($?==148)) && return 148
       return 0
     fi
-    local ret; ble/progcolor/highlight-filename/.detect-separated-path "$wtxt"; local ext=$?
+    ble/progcolor/highlight-filename/.detect-separated-path "$wtxt"; local ext=$?
     ((ext==148)) && return 148
     if ((ext==0)); then
       local sep=$ret ranges i

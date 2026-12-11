@@ -67,7 +67,7 @@ The tab-separated output reports the baseline, control and modified times in sec
 
 Use `--scenario source-array` to paste the editor's 100-line emoji data file. Its indexed array includes numeric values and quoted strings.
 
-Use `--scenario source-large` to paste the first 2,200 lines of `lib/keymap.vi.sh`, including its Japanese comments. This opt-in case exercises parser fallback beyond 65,536 characters and measures readiness for the next key.
+Use `--scenario source-large` to paste the first 2,200 lines of `lib/keymap.vi.sh`, including its Japanese comments. This opt-in case exercises parser fallback beyond 65,536 characters and measures readiness for the next key. Use `--scenario source-stress` for the first 4,571 lines of the same file (150 KiB), with up to four minutes to repaint.
 
 To see where a paste spends its time on Bash 5 or later, profile one build in its default configuration. The columns time the parser, syntax highlighting, text layout, edit-buffer replacement and the full textarea render during the same paste-to-ready interval. Render time includes work done by the parser, highlighter and layout during redraw, so these columns overlap. The elapsed time also includes terminal I/O and key handling. Use the regular benchmark for speedup comparisons, since the probes add overhead.
 

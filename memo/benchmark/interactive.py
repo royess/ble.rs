@@ -105,6 +105,8 @@ SCENARIOS = {
                                  .read_bytes().splitlines(keepends=True)[:160])),
     "source-large": multiline(b"".join((REPO_ROOT / "lib/keymap.vi.sh")
                                        .read_bytes().splitlines(keepends=True)[:2200]), comment_marker=True),
+    "source-stress": multiline(b"".join((REPO_ROOT / "lib/keymap.vi.sh")
+                                        .read_bytes().splitlines(keepends=True)[:4571]), comment_marker=True),
     "source-array": multiline((REPO_ROOT / "src/canvas.emoji.sh").read_bytes(), comment_marker=True),
     "cd-tab": (b"cd wide/\t", b"dir00001"),
     "ls-tab": (b"ls wide/\t", b"dir00001"),
@@ -113,10 +115,10 @@ SCENARIOS = {
 }
 
 
-def wait_for(fd, pattern):
+def wait_for(fd, pattern, *, timeout=60):
     """Wait for visible output, answering the terminal queries ble.sh sends."""
     output = bytearray()
-    deadline = time.monotonic() + 60
+    deadline = time.monotonic() + timeout
     while (remaining := deadline - time.monotonic()) > 0:
         if not select.select([fd], [], [], remaining)[0]:
             break
@@ -251,7 +253,7 @@ ble-bind -m emacs -f 'C-x C-g' benchmark-ready || exit 1
                 remaining = remaining[os.write(fd, remaining):]
         if phases is not None:
             sent = time.monotonic()
-        wait_for(fd, marker)
+        wait_for(fd, marker, timeout=240 if scenario == "source-stress" else 60)
         if is_paste:
             if phases is not None:
                 visible = time.monotonic()
@@ -288,9 +290,9 @@ def main():
     args = parser.parse_args()
     builds = [(path.resolve() / "ble.sh") for path in (args.baseline, args.baseline, args.modified or args.baseline)]
     backends = (None, None, None) if args.modified else ("bash", "bash", "auto")
-    # Calibration targets a specific idle task. The large source replay
-    # takes tens of seconds on the reference build. Both are opt-in.
-    default_cases = [name for name in SCENARIOS if name not in ("python-c-short-calibrating", "source-large")]
+    # Calibration targets a specific idle task. The large source
+    # replays can take tens of seconds on the reference build. They are opt-in.
+    default_cases = [name for name in SCENARIOS if name not in ("python-c-short-calibrating", "source-large", "source-stress")]
     scenarios = args.scenario or default_cases
     if "python-c-short-calibrating" in scenarios and subprocess.run(
             ["bash", "--noprofile", "--norc", "-c", "((BASH_VERSINFO[0] >= 4))"]).returncode:

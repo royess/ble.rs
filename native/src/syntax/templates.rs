@@ -1408,6 +1408,9 @@ pub(super) fn plan(args: &[&str]) -> io::Result<()> {
         end: limit,
     };
     let mut headers = Table::default();
+    // Keep a 128-frame budget per 64 Ki characters of dirty text. The
+    // input cap limits a plan to 512 disjoint frames.
+    let frame_limit = 128 * limit.div_ceil(64 * 1024);
     let mut frame_count = 0;
     let mut previous_end = 0;
     let mut line = 0;
@@ -1418,7 +1421,7 @@ pub(super) fn plan(args: &[&str]) -> io::Result<()> {
     // Newlines are cheap places to nominate a known grammar entry. A
     // syntactic-looking line inside a quote or here-document is harmless:
     // the live parser must match both its state and the parent brace.
-    while line < limit && frame_count < 128 {
+    while line < limit && frame_count < frame_limit {
         let eol = line
             + m.chars[line..limit]
                 .iter()
@@ -1521,7 +1524,7 @@ pub(super) fn plan(args: &[&str]) -> io::Result<()> {
         parent = next_parent;
         line = eol + 1;
         for (start, ctx, child, look, outer) in seeds {
-            if frame_count >= 128 {
+            if frame_count >= frame_limit {
                 break;
             }
             if start < previous_end || start >= limit {

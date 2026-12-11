@@ -3322,6 +3322,7 @@ if ((_ble_bash>=40400)); then
   _ble_syntax_stock_state_loaders=(ble/variable#load-user-state/variable:{BASH_REMATCH,FUNCNEST,IFS,IGNOREEOF,LANG,LC_ALL,LC_COLLATE,LC_CTYPE,LC_MESSAGES,LC_NUMERIC,LC_TIME,PIPESTATUS,POSIXLY_CORRECT,PROMPT_COMMAND,PS1,_})
   ble/util/assign _ble_syntax_stock_state_defs 'builtin declare -f -- "${_ble_syntax_stock_state_loaders[@]}"'
   ble/util/assign _ble_syntax_stock_ifs_def 'builtin declare -f -- ble/variable#load-user-state/variable:IFS'
+  ble/util/assign _ble_syntax_stock_dict_getters 'builtin declare -f -- ble/gdict#get ble/dict#get'
 fi
 
 ble-import -f lib/_package

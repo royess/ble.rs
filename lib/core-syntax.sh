@@ -1544,6 +1544,9 @@ function ble/syntax:bash/simple-word/eval/.cache-load {
   builtin eval -- "$ret"
   return 0
 }
+if ((_ble_bash>=40400)); then
+  ble/util/assign _ble_syntax_stock_cache_load 'builtin declare -f -- ble/syntax:bash/simple-word/eval/.cache-load'
+fi
 
 ## @fn ble/syntax:bash/simple-word/eval word opts
 ##   @param[in] word
@@ -8642,6 +8645,19 @@ function ble/highlight/layer:syntax/word/.restore-command {
   comp_point=${#prefix}
 }
 
+# A user cache getter can change the directory or create a file. A speculative
+# lookup must leave such callbacks for the ordinary word painter.
+function ble/progcolor/highlight-filename/.stock-eval-cache {
+  local def
+  ble/util/assign def 'builtin declare -f -- ble/gdict#get ble/dict#get ble/syntax:bash/simple-word/eval/.cache-load' &&
+    builtin test "$def" = "${_ble_syntax_stock_dict_getters-}"$'\n'"${_ble_syntax_stock_cache_load-}"
+}
+function ble/progcolor/highlight-filename/.cached-indexed-literal {
+  [[ $- != *u* && $_ble_syntax_bash_simple_eval_hash == "$-:${BASHOPTS-}:$_ble_edit_lineno:$_ble_textarea_version:$PWD" &&
+     ${_ble_syntax_bash_simple_eval@a} == A &&
+     ${_ble_syntax_bash_simple_eval[x$1]-} == "ext=0 count=1 ret=$1" ]]
+}
+
 # Apply the default face to the missing basename in an indexed literal.
 # Lookup remains in the original ordered visit, after earlier hooks and edits.
 function ble/highlight/layer:syntax/word/.missing-indexed-basename {
@@ -8668,10 +8684,8 @@ function ble/highlight/layer:syntax/word/.missing-indexed-basename {
     if [[ $value == *[:,]* ]]; then
       # Detecting a separator evaluates the whole quoted source. The first
       # visit must populate the actual evaluator cache with its usual calls.
-      [[ $_ble_syntax_bash_simple_eval_hash == "$-:${BASHOPTS-}:$_ble_edit_lineno:$_ble_textarea_version:$PWD" ]] ||
-        return 1
-      local ext count ret
-      ble/syntax:bash/simple-word/eval/.cache-load "$rhs" single && ((ext==0)) || return 1
+      ble/progcolor/highlight-filename/.stock-eval-cache &&
+        ble/progcolor/highlight-filename/.cached-indexed-literal "$rhs" || return 1
     fi
   else
     return 1

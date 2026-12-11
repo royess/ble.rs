@@ -411,7 +411,7 @@ if ((_ble_bash>=40400)); then
   ble/test/end-section
 fi
 
-ble/test/start-section 'ble/syntax/highlight' 29
+ble/test/start-section 'ble/syntax/highlight' 30
 
 (
   function snapshot {
@@ -507,6 +507,15 @@ ble/test/start-section 'ble/syntax/highlight' 29
       case $mode in
       (word) _ble_syntax_bash_simple_rex_word='^xyz$' ;;
       (path) _ble_syntax_bash_simple_rex_squot=x ;;
+      (getter)
+        local bletest_calls=0
+        ble/function#copy ble/gdict#get ble/test/array-cache-get
+        function ble/gdict#get {
+          if [[ $1 == _ble_syntax_bash_simple_eval && $2 == "'x:y'" ]]; then
+            ((++bletest_calls==5)) && : > 'x:y'
+          fi
+          ble/test/array-cache-get "$@"
+        } ;;
       (match)
         ble/function#copy ble/highlight/layer:syntax/word/.update-attributes/.proc ble/test/array-paint
         function ble/highlight/layer:syntax/word/.update-attributes/.proc {
@@ -526,9 +535,13 @@ ble/test/start-section 'ble/syntax/highlight' 29
       ble/highlight/layer/update "$text" '' 0 "${#text}" 0
       builtin trap - DEBUG
       [[ $mode != trace || -e needle ]] || return 1
+      if [[ $mode == getter ]]; then
+        [[ -e x:y ]] || return 1
+        builtin printf 'cache reads %d\n' "$bletest_calls"
+      fi
       declare -p _ble_syntax_tree _ble_highlight_layer_syntax2_table _ble_highlight_layer_syntax_buff
     }
-    for mode in word path trace match; do
+    for mode in word path trace match getter; do
       ble/bin/mkdir "$mode-control" "$mode-candidate"
       expected=$(cd "$mode-control" && indexed-word-state control "$mode")
       ble/test 'actual=$(cd "$mode-candidate" && indexed-word-state auto "$mode") && [[ $actual == "$expected" ]]'

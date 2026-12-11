@@ -147,7 +147,7 @@ if ((_ble_bash>=40400)); then
   ble/test/end-section
 fi
 
-ble/test/start-section 'ble/syntax/highlight' 10
+ble/test/start-section 'ble/syntax/highlight' 12
 
 (
   function snapshot {
@@ -183,6 +183,17 @@ ble/test/start-section 'ble/syntax/highlight' 10
   input=$ret
   expected=$(snapshot bash "$input")
   ble/test '[[ $(snapshot auto "$input") == "$expected" ]]'
+
+  # Colons, commas and slashes in a pasted Python program belong to one
+  # quoted word. Also split the quote to exercise the general path parser.
+  ble/string#repeat $'    ("sensor/name", "key:value"),\n' 46
+  program=$ret
+  quoted="python3 -c '$program'"
+  expected_quoted=$(snapshot bash "$quoted")
+  ble/test '[[ $(snapshot auto "$quoted") == "$expected_quoted" ]]'
+  quoted="python3 -c '$program'\$HOME'$program'"
+  expected_quoted=$(snapshot bash "$quoted")
+  ble/test '[[ $(snapshot auto "$quoted") == "$expected_quoted" ]]'
 
   # Custom highlighters must still run for each command in the paste.
   function ble/cmdinfo/cmd:echo/chroma {

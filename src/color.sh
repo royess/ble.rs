@@ -1672,6 +1672,13 @@ function ble/highlight/layer/update/add-urange {
 function ble/highlight/layer/update/shift {
   local _ble_local_dstarr=$1
   local _ble_local_srcarr=${2:-$_ble_local_dstarr}
+  if [[ $ble_highlight_native_full && $_ble_local_srcarr == "$_ble_local_dstarr" ]] &&
+      ((DMIN==0&&DMAX0==0&&DMAX>=1024)) &&
+      builtin eval "((\${#$_ble_local_dstarr[@]}==0))"; then
+    # A paste into an empty buffer only needs a dense run of empty cells.
+    ble/array#fill-empty-batch 0 "$DMAX" "$_ble_local_dstarr" && return 0
+    builtin eval "$_ble_local_dstarr=()"
+  fi
   if ((DMIN>=0)); then
     ble/array#reserve-prototype "$((DMAX-DMIN))"
     builtin eval "

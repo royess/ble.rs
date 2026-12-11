@@ -7819,7 +7819,12 @@ function ble/progcolor/highlight-filename/.default-ifs {
     [[ $source == "$_ble_base_blesh_raw" || $source -ef $_ble_base/ble.sh ]]
 }
 
-## @fn ble/progcolor/highlight-filename/.single.wattr p0:p1
+function ble/progcolor/highlight-filename/.is-quoted-literal {
+  [[ $ble_highlight_native_batch && $1 == \'*\' && ${1:1:${#1}-2} != *\'* ]] &&
+    ble/progcolor/highlight-filename/.default-ifs
+}
+
+## @fn ble/progcolor/highlight-filename/.single.wattr p0:p1 [quoted]
 ##   @param[in] p0 p1
 ##     ファイル名の (コマンドライン内部における) 範囲を指定します。
 ##   @param[in] wtype
@@ -7838,8 +7843,7 @@ function ble/progcolor/highlight-filename/.single.wattr {
   local ret path spec ext=0 value count
   if [[ $wtxt && $wtxt != *[![:alnum:]_.-]* ]]; then
     path=("$wtxt") spec=("$wtxt") value=("$wtxt") count=1
-  elif [[ $ble_highlight_native_full && $wtxt == \'*\' && ${wtxt:1:${#wtxt}-2} != *\'* ]] &&
-      ble/progcolor/highlight-filename/.default-ifs; then
+  elif [[ ${2-} == quoted ]] || ble/progcolor/highlight-filename/.is-quoted-literal "$wtxt"; then
     # A single-quoted pathname is one component, including any quoted slash.
     value=("${wtxt:1:${#wtxt}-2}") spec=("$wtxt") path=("${value[0]}") count=1
   elif [[ $ble_highlight_native_full && $wtxt && $wtxt != \#* && $wtxt != *[![:alnum:]_./+@:#%=-]* ]] &&
@@ -7936,6 +7940,14 @@ function ble/progcolor/highlight-filename.wattr {
   fi
   if ((p0<p1)) && [[ $bleopt_highlight_filename ]]; then
     local wtxt=${text:p0:p1-p0}
+    # A complete single-quoted word has no unquoted path separators.
+    # Avoid applying the path and simple-word regular expressions to a
+    # large pasted argument before looking up its literal filename.
+    if ((p1-p0>=1024)) && ble/progcolor/highlight-filename/.is-quoted-literal "$wtxt"; then
+      ble/progcolor/highlight-filename/.single.wattr "$p0:$p1" quoted
+      (($?==148)) && return 148
+      return 0
+    fi
     local ret; ble/progcolor/highlight-filename/.detect-separated-path "$wtxt"; local ext=$?
     ((ext==148)) && return 148
     if ((ext==0)); then
@@ -8167,21 +8179,28 @@ function ble/highlight/layer:syntax/.native-attributes {
   local len=$((end-first)) initial=0
   ((first>=0&&len>=1024&&end<=iN&&${#_ble_syntax_attr[@]}==iN)) || return 1
   ((first>0)) && initial=${_ble_highlight_layer_syntax1_table[first-1]:-0}
-  local IFS=' ' id g
+  local IFS=' ' id g target=colors
   local -a colors
+  if [[ $ble_highlight_native_full ]] && ((first==0&&end==iN)); then
+    target=_ble_highlight_layer_syntax1_table
+  fi
   ble/color/initialize-faces
   ble/syntax/attr2g 0
-  ble/util/assign-array colors '{
+  ble/util/assign/consume '{
     builtin printf "%s\n" "${_ble_syntax_attr[*]:first:len}" "$g" "$initial"
     for id in "${!_ble_syntax_attr2iface[@]}"; do
       ble/syntax/attr2g "$id"
       builtin printf "%s %s\n" "$id" "$g"
     done
-  } | "$_ble_base/bin/ble-native" highlight attributes "$len" 2>/dev/null' &&
-    ((${#colors[@]}==len)) || return 1
-  if [[ $ble_highlight_native_full ]] && ((first==0&&end==iN)); then
-    _ble_highlight_layer_syntax1_table=("${colors[@]}")
+  } | "$_ble_base/bin/ble-native" highlight attributes "$len" 2>/dev/null' \
+    'builtin mapfile -t "$target"' || return 1
+  if [[ $target != colors ]]; then
+    if ((${#_ble_highlight_layer_syntax1_table[@]}!=len)); then
+      _ble_highlight_layer_syntax1_table=()
+      return 1
+    fi
   else
+    ((${#colors[@]}==len)) || return 1
     _ble_highlight_layer_syntax1_table=("${_ble_highlight_layer_syntax1_table[@]::first}" "${colors[@]}" "${_ble_highlight_layer_syntax1_table[@]:end}")
   fi
   ble/highlight/layer:syntax/touch-range "$first" "$end"
@@ -8408,7 +8427,9 @@ function ble/highlight/layer:syntax/update-word-table {
       local wlen=${node[1]}
       local wbeg=$((TE_i-wlen)) wend=$TE_i
 
-      if [[ ${node[0]} =~ ^[0-9]+$ ]]; then
+      # Top-level words do not overlap; their table range is already clear.
+      # Nested words are painted below and can still erase their parent's color.
+      if [[ ${node[4]} != d && ${node[0]} =~ ^[0-9]+$ ]]; then
         local attr=${node[4]}
         ble/highlight/layer:syntax/word/.apply-attribute "$wbeg" "$wend" "$attr"
       fi
@@ -8515,11 +8536,18 @@ function ble/highlight/layer:syntax/.native-compose {
   local IFS=' ' line idx g=0 ret
   local -a changes
   ((umin>0)) && ble/highlight/layer:syntax/getg "$((umin-1))"
-  ble/util/assign-array changes 'builtin printf "%s\n" "${_ble_highlight_layer_syntax1_table[*]:umin:len}" \
-    "${_ble_highlight_layer_syntax2_table[*]:umin:len}" "${_ble_highlight_layer_syntax3_table[*]:umin:len}" |
-    "$_ble_base/bin/ble-native" highlight transitions "$len" "${g:-0}" 2>/dev/null' || return 1
-  _ble_highlight_layer_syntax_buff=("${_ble_highlight_layer_syntax_buff[@]::umin}" \
-    "${_ble_highlight_layer_plain_buff[@]:umin:len}" "${_ble_highlight_layer_syntax_buff[@]:end}")
+  if [[ $ble_highlight_native_full ]] && ((umin==0&&end==iN)); then
+    ble/util/assign-array changes 'builtin printf "%s\n" "${_ble_highlight_layer_syntax1_table[*]}" \
+      "${_ble_highlight_layer_syntax2_table[*]}" "${_ble_highlight_layer_syntax3_table[*]}" |
+      "$_ble_base/bin/ble-native" highlight transitions "$len" 0 2>/dev/null' || return 1
+    _ble_highlight_layer_syntax_buff=("${_ble_highlight_layer_plain_buff[@]}")
+  else
+    ble/util/assign-array changes 'builtin printf "%s\n" "${_ble_highlight_layer_syntax1_table[*]:umin:len}" \
+      "${_ble_highlight_layer_syntax2_table[*]:umin:len}" "${_ble_highlight_layer_syntax3_table[*]:umin:len}" |
+      "$_ble_base/bin/ble-native" highlight transitions "$len" "${g:-0}" 2>/dev/null' || return 1
+    _ble_highlight_layer_syntax_buff=("${_ble_highlight_layer_syntax_buff[@]::umin}" \
+      "${_ble_highlight_layer_plain_buff[@]:umin:len}" "${_ble_highlight_layer_syntax_buff[@]:end}")
+  fi
   ((umax==iN)) && _ble_highlight_layer_syntax_buff[iN]=
   for line in "${changes[@]}"; do
     idx=$((umin+${line%% *})) g=${line#* }
@@ -8575,7 +8603,10 @@ function ble/highlight/layer:syntax/update {
   ble/highlight/layer:syntax/update-error-table
 
   # shift&sgr 設定
-  if ((DMIN>=0)); then
+  if [[ $ble_highlight_native_full ]]; then
+    # The whole buffer is recomposed below, including its end cell.
+    _ble_highlight_layer_syntax_buff=()
+  elif ((DMIN>=0)); then
     ble/highlight/layer/update/shift _ble_highlight_layer_syntax_buff
     if ((DMAX>0)); then
       local g sgr ch ret

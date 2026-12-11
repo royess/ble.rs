@@ -7,6 +7,14 @@ fn invalid() -> io::Error {
     )
 }
 
+// Non-canonical numbers may be octal, hex or Bash arithmetic expressions.
+fn decimal(word: &str) -> io::Result<u32> {
+    if !word.bytes().all(|b| b.is_ascii_digit()) || (word.len() > 1 && word.starts_with('0')) {
+        return Err(invalid());
+    }
+    word.parse().map_err(|_| invalid())
+}
+
 // Input starts immediately after the paste widget has consumed CSI 200~.
 // Keep the end marker for the existing widget, which dispatches to the active
 // keymap with the normalized code points (including NULs for Vi repeat).
@@ -21,12 +29,7 @@ fn normalize(input: &str) -> io::Result<Vec<u32>> {
         .split(' ')
         .peekable();
     while let Some(word) = codes.next() {
-        // Bash's arithmetic also accepts octal, hex and expressions. Leave
-        // those to Bash if a caller supplies them to ble-decode-char.
-        if !word.bytes().all(|b| b.is_ascii_digit()) || (word.len() > 1 && word.starts_with('0')) {
-            return Err(invalid());
-        }
-        let c = word.parse::<u32>().map_err(|_| invalid())?;
+        let c = decimal(word)?;
         // Macro/error flags and ble.sh's synthetic keys need decoder handling.
         if c > 0x10ffff || matches!(c, 0x07b9 | 0x07ba | 0x07bc) {
             return Err(invalid());
@@ -47,6 +50,22 @@ fn normalize(input: &str) -> io::Result<Vec<u32>> {
         }
     }
     Err(invalid())
+}
+
+pub fn insert_text() -> io::Result<()> {
+    let mut input = String::new();
+    io::stdin().lock().read_to_string(&mut input)?;
+    let mut out = io::BufWriter::new(io::stdout().lock());
+    for key in input.strip_suffix('\0').ok_or_else(invalid)?.split('\0') {
+        let c = char::from_u32(decimal(key)?).ok_or_else(invalid)?;
+        if c != '\0' {
+            let mut buf = [0; 4];
+            out.write_all(c.encode_utf8(&mut buf).as_bytes())?;
+        }
+    }
+    // Bash command substitution would strip trailing newlines.
+    out.write_all(b"\x1e")?;
+    out.flush()
 }
 
 pub fn run() -> io::Result<()> {
@@ -145,14 +164,16 @@ pub fn read_terminal(_: bool) -> io::Result<()> {
 }
 
 fn write_paste(bytes: &[u8], with_codes: bool, out: &mut impl Write) -> io::Result<()> {
-    let frame = std::str::from_utf8(bytes).map_err(|_| invalid())?;
-    let body = frame
-        .strip_suffix("\x1b[201~")
-        .or_else(|| frame.strip_suffix("\u{9b}201~"))
-        .ok_or_else(invalid)?;
-    if body.contains("\x1b[201~") || body.contains("\u{9b}201~") {
-        return Err(invalid());
-    }
+    let end = bytes
+        .windows(6)
+        .position(|s| s == b"\x1b[201~" || s == b"\xc2\x9b201~");
+    let (body, following) = match end {
+        Some(end) => (&bytes[..end], &bytes[end + 6..]),
+        None if bytes.len() >= 256 => (bytes, &[][..]),
+        None => return Err(invalid()),
+    };
+    let body = std::str::from_utf8(body).map_err(|_| invalid())?;
+    let with_codes = with_codes || end.is_none();
 
     let mut text = String::with_capacity(body.len());
     let mut codes = Vec::new();
@@ -164,7 +185,7 @@ fn write_paste(bytes: &[u8], with_codes: bool, out: &mut impl Write) -> io::Resu
         if c != '\n' || !previous_cr {
             let normalized = if c == '\r' { '\n' } else { c };
             // Bash strings omit NUL, but Vi repeat records its key code.
-            if normalized != '\0' {
+            if end.is_some() && normalized != '\0' {
                 text.push(normalized);
             }
             if with_codes {
@@ -173,12 +194,31 @@ fn write_paste(bytes: &[u8], with_codes: bool, out: &mut impl Write) -> io::Resu
         }
         previous_cr = c == '\r';
     }
+    // An older shell reader sees this extension after the raw backup and
+    // replays all bytes. An updated reader only replays the following keys.
+    if end.is_none() {
+        // A later read resumes the same widget, including CRLF folding and
+        // any incomplete terminator. The last byte is for Bash's abort check.
+        write!(
+            out,
+            "part {} {}",
+            u32::from(body.chars().next_back().unwrap()),
+            bytes[bytes.len() - 1]
+        )?;
+    } else if !following.is_empty() {
+        out.write_all(b"rest ")?;
+        for byte in following {
+            write!(out, "{byte} ")?;
+        }
+    }
     out.write_all(b"\n")?;
     if with_codes {
         out.write_all(&codes)?;
         out.write_all(b"\n")?;
     }
-    out.write_all(text.as_bytes())?;
+    if end.is_some() {
+        out.write_all(text.as_bytes())?;
+    }
     // Keep trailing newlines intact through Bash command substitution.
     out.write_all(b"\x1e")?;
     out.flush()
@@ -199,18 +239,36 @@ mod tests {
     }
 
     #[test]
-    fn terminal_frames_with_split_or_trailing_input_need_replay() {
+    fn incomplete_or_unsupported_terminal_frames_need_replay() {
         for input in [
             &b"a\x1b[20"[..],
-            b"a\x1b[201~b",
             b"\xff\x1b[201~",
-            b"a\x1b[201~b\xc2\x9b201~",
             "\u{7bc}\x1b[201~".as_bytes(),
         ] {
             let mut out = Vec::new();
             assert!(write_paste(input, true, &mut out).is_err());
             assert!(out.is_empty());
         }
+    }
+
+    #[test]
+    fn following_keys_are_replayed_verbatim_after_the_first_frame() {
+        let mut out = Vec::new();
+        write_paste(b"a\xc2\x9b201~\x00\xff\x1b[201~", true, &mut out).unwrap();
+        assert_eq!(out, b"rest 0 255 27 91 50 48 49 126 \n97 \na\x1e");
+    }
+
+    #[test]
+    fn a_paced_chunk_preserves_codepoints_and_the_last_raw_cr() {
+        let body = "文".repeat(120) + "\0\r\n\r";
+        let mut out = Vec::new();
+        write_paste(body.as_bytes(), false, &mut out).unwrap();
+        let expected = format!("part 13 13\n{}0 10 10 \n\x1e", "25991 ".repeat(120));
+        assert_eq!(out, expected.as_bytes());
+
+        let mut split = body.into_bytes();
+        split.push(0xe4);
+        assert!(write_paste(&split, false, &mut Vec::new()).is_err());
     }
 
     #[test]

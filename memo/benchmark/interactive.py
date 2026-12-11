@@ -34,6 +34,8 @@ SCENARIOS = {
                 + b"EOF\nTAILENDPASTE \x1b[201~", b"TAILENDPASTE"),
     "unique": multiline(b"".join(f"echo line-{i} part-{i} value-{i}\n".encode() for i in range(256))),
     "middle": multiline(b"echo word value\n" * 512),
+    "queued": multiline(b"echo word value\n" * 512),
+    "paced": multiline(b"echo word value\n" * 512),
     "graphemes": multiline("请检查界面宽度，混合 e\u0301 和 👩‍💻 以及 UTF-8。\n".encode() * 160),
     "source": multiline(b"".join((Path(__file__).resolve().parents[2] / "lib/keymap.emacs.sh")
                                  .read_bytes().splitlines(keepends=True)[:160])),
@@ -116,10 +118,17 @@ ble-bind -m emacs -f 'C-x C-g' benchmark-ready || exit 1
             wait_for(fd, b"BENCH-PASTE-READY")
             assert (home / "received").read_bytes() == prefix + suffix
             assert int((home / "cursor").read_text()) == len(prefix)
-        remaining = payload
+        following = b"z" if scenario == "queued" else b""
+        chunks = [payload + following]
+        if scenario == "paced":
+            mid = len(payload) // 2
+            chunks = [payload[:mid], payload[mid:]]
         start = time.monotonic()
-        while remaining:
-            remaining = remaining[os.write(fd, remaining):]
+        for index, remaining in enumerate(chunks):
+            if index:
+                time.sleep(0.060)
+            while remaining:
+                remaining = remaining[os.write(fd, remaining):]
         wait_for(fd, marker)
         if is_paste:
             os.write(fd, b"\x18\x07")
@@ -128,7 +137,8 @@ ble-bind -m emacs -f 'C-x C-g' benchmark-ready || exit 1
         if is_paste:
             expected = payload[len(PASTE_START):-len(PASTE_END)].replace(b"\r\n", b"\n").replace(b"\r", b"\n")
             cursor = int((home / "cursor").read_text())
-            if (home / "received").read_bytes() != prefix + expected + suffix or cursor != len((prefix + expected).decode()):
+            inserted = prefix + expected + following
+            if (home / "received").read_bytes() != inserted + suffix or cursor != len(inserted.decode()):
                 raise ValueError(f"{scenario}: pasted text or cursor differs from the input")
         return elapsed
 

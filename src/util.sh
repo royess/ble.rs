@@ -4376,6 +4376,8 @@ function ble/variable#print-global-definitions {
 ##     処理対象の変数名の集合を指定します。
 function ble/variable#for-global-variables {
   local __ble_proc=$1 __ble_opts=$2; shift 2
+  # A custom loader may have handled every requested name (e.g. IFS).
+  (($#)) || return 0
   local __ble_hidden_only=
   [[ :$__ble_opts: == *:hidden-only:* ]] && __ble_hidden_only=1
   (

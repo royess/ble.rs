@@ -3,7 +3,7 @@
 ble-import lib/core-syntax
 ble-import lib/core-test
 
-ble/test/start-section 'ble/syntax' 34
+ble/test/start-section 'ble/syntax' 37
 
 (
   bletest_hidden_name=outer
@@ -34,6 +34,22 @@ ble/test/start-section 'ble/syntax' 34
   input=$'cat <<-\'DELIMITER\'\n'$ret$'\tDELIMITER\necho done'
   ble/test 'expected=$(snapshot bash "$input") && actual=$(snapshot auto "$input") && [[ $actual == "$expected" ]]'
 
+  # Exercise lexical hints inside function bodies and conditionals with
+  # both global and locally shadowed variables. Compare every restart point.
+  function ble/variable#load-user-state/variable:bletest_lex {
+    __ble_var_set=set __ble_var_val=custom __ble_var_att=i
+  }
+  ble/string#repeat $'function fn:example { local x="${bletest_lex:-word}"; if [[ $x == "a b" ]]; then printf "%s" "$x"; fi; }\n' 16
+  input=$ret
+  ble/test 'expected=$(snapshot bash "$input") && actual=$(snapshot auto "$input") && [[ $actual == "$expected" ]]'
+  (
+    shopt -s expand_aliases
+    alias as_if=if
+    ble/string#repeat $'as_if [[ x ]]; then printf "a"; fi # comment\n' 26
+    input=$ret
+    ble/test 'expected=$(snapshot bash "$input") && actual=$(snapshot auto "$input") && [[ $actual == "$expected" ]]'
+  )
+
   # The original suffix changes the last pasted command into a function name.
   function snapshot-insert {
     local bleopt_native_backend=$1 prefix=$'true\n' suffix='() { echo after; }'
@@ -43,6 +59,9 @@ ble/test/start-section 'ble/syntax' 34
     declare -p "${_ble_syntax_VARNAMES[@]}"
   }
   ble/string#repeat $'echo hello\n' 100
+  input=$ret'func '
+  ble/test 'expected=$(snapshot-insert bash) && actual=$(snapshot-insert auto) && [[ $actual == "$expected" ]]'
+  ble/string#repeat $'if [[ $value ]]; then printf "%s" "${value:-fallback}"; fi\n' 25
   input=$ret'func '
   ble/test 'expected=$(snapshot-insert bash) && actual=$(snapshot-insert auto) && [[ $actual == "$expected" ]]'
 )
@@ -110,7 +129,25 @@ ble/test/start-section 'ble/syntax' 34
 
 ble/test/end-section
 
-ble/test/start-section 'ble/syntax/highlight' 3
+if ((_ble_bash>=40400)); then
+  ble/test/start-section 'ble/syntax/tree#next-sibling' 1
+  (
+    _ble_syntax_text=abcdef
+    _ble_syntax_tree=('2 1 -1 -1 -' '' '2 1 -1 -1 -' '' '' '2 1 0 -1 - n 2 -1 3 -')
+    declare -A ble_highlight_tree_next=()
+    ble_highlight_tree_links=3:6:5
+    function sibling {
+      local ret wtype wlen wbeg wend wattr
+      ble/syntax/tree#next-sibling 3 "$1" || return 1
+      printf '%s %s %s %s %s %s\n' "$ret" "$wtype" "$wlen" "$wbeg" "$wend" "$wattr"
+    }
+    ble/test 'sibling wvars:indexed && _ble_syntax_tree[5]=${_ble_syntax_tree[5]%-}42 && sibling wvars:indexed && sibling wvars' \
+      stdout=$'6:5 n 2 4 6 -\n6:5 n 2 4 6 42\n6:5 n 2 4 6 42'
+  )
+  ble/test/end-section
+fi
+
+ble/test/start-section 'ble/syntax/highlight' 9
 
 (
   function snapshot {
@@ -140,6 +177,13 @@ ble/test/start-section 'ble/syntax/highlight' 3
   expected=$(snapshot bash "$input" "$existing" 12)
   ble/test '[[ $(snapshot auto "$input" "$existing" 12) == "$expected" ]]'
 
+  # Quoted slashes, filenames separated by punctuation, ordinary globs
+  # and conditional patterns exercise different pathname expansion rules.
+  ble/string#repeat $'cmd:example \'lib/test-syntax.sh\' GNUmakefile:README.md GNUmakefile,README.md x#y\n[[ x == src/* ]] && echo lib/test-*.sh\n' 20
+  input=$ret
+  expected=$(snapshot bash "$input")
+  ble/test '[[ $(snapshot auto "$input") == "$expected" ]]'
+
   # Custom highlighters must still run for each command in the paste.
   function ble/cmdinfo/cmd:echo/chroma {
     ble/progcolor/default
@@ -147,6 +191,39 @@ ble/test/start-section 'ble/syntax/highlight' 3
   }
   expected=$(snapshot bash "$input")
   ble/test '[[ $expected == *chroma* && $(snapshot auto "$input") == "$expected" ]]'
+)
+
+(
+  function ble/variable#load-user-state/variable:IFS {
+    __ble_var_set=set __ble_var_val=: __ble_var_att=
+  }
+  function ble/variable#load-user-state/variable:bletest_loader {
+    __ble_var_set=set __ble_var_val=provided __ble_var_att=
+    ((calls++)); return 0
+  }
+  bletest_hidden_eval='one:two'
+  function hidden-eval {
+    local bletest_hidden_eval count
+    ble/syntax:bash/simple-word/eval '$bletest_hidden_eval' count:noglob
+    ret="$count:${ret[0]}:${ret[1]}"
+  }
+  ble/test 'hidden-eval' ret=2:one:two
+  word='$bletest_loader'
+  ble/test 'ble/syntax:bash/simple-word/eval "$word" noglob' ret=provided
+
+  # A user loader may observe evaluation even in a condition.
+  ble_highlight_native_full=1 bleopt_highlight_filename=1
+  text=$word wtype=$_ble_ctx_CONDI highlight_eval_opts=noglob
+  ble/test 'calls=0; ble/progcolor/highlight-filename.wattr 0 "${#text}"; ((calls==1))'
+  text=\"$word\"
+  ble/test 'calls=0; ble/progcolor/highlight-filename.wattr 0 "${#text}"; ((calls==1))'
+)
+
+(
+  function ble/decode/has-input { return 0; }
+  ble_highlight_native_full=1 bleopt_highlight_filename=1
+  text='src/*' wtype=$_ble_ctx_CONDI highlight_eval_opts=stopcheck
+  ble/test 'ble/progcolor/highlight-filename.wattr 0 "${#text}"' exit=148
 )
 
 ble/test/end-section

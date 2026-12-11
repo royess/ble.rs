@@ -19,6 +19,7 @@ fn run() -> io::Result<()> {
         Some("paste-read") if args.is_empty() => paste::read_terminal(false),
         Some("paste-read") if args.as_slice() == ["codes"] => paste::read_terminal(true),
         Some("paste") if args.is_empty() => paste::run(),
+        Some("paste-text") if args.is_empty() => paste::insert_text(),
         Some("syntax") => syntax::run(&args),
         _ => Err(io::Error::new(
             io::ErrorKind::InvalidInput,

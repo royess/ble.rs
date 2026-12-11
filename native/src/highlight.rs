@@ -16,10 +16,10 @@ fn number(s: &str) -> io::Result<usize> {
 // active aliases and command-specific highlighters.
 fn literal_word(word: &str) -> bool {
     !word.is_empty()
-        && !word.starts_with('-')
+        && !word.starts_with(['-', '#'])
         && word.chars().all(|c| {
             c.is_ascii_alphanumeric()
-                || matches!(c, '_' | '.' | '-' | '+' | '@' | '/')
+                || matches!(c, '_' | '.' | '-' | '+' | '@' | '/' | ':' | '#' | ',')
                 || (!c.is_ascii() && !c.is_control())
         })
 }
@@ -98,7 +98,7 @@ fn literal_groups(
     for ((cmd, kind, word, _), ends) in groups {
         if check_missing
             && kind == argument
-            && !word.contains('/')
+            && !word.contains(['/', ':', ','])
             && std::fs::symlink_metadata(word)
                 .is_err_and(|error| error.kind() == io::ErrorKind::NotFound)
         {
@@ -320,6 +320,52 @@ fn transitions<'a>(
     Ok(())
 }
 
+// Walk successors in the same order as the forward Bash scan. A child
+// reference ends that scan without a sibling, even if a later edge matches.
+fn node_links(input: &str, size: usize, out: &mut impl Write) -> io::Result<()> {
+    let mut ends = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    let mut links = Vec::new();
+    let mut fields = Vec::new();
+    let mut count: usize = 0;
+    for cell in input.split('\n') {
+        count += 1;
+        if cell.is_empty() {
+            continue;
+        }
+        ends.push(count);
+        fields.clear();
+        fields.extend(cell.split_ascii_whitespace());
+        if fields.is_empty() || fields.len() % 5 != 0 {
+            return Err(unsupported());
+        }
+        for (index, node) in fields.chunks_exact(5).enumerate().rev() {
+            for (field, sibling) in [(node[2], false), (node[3], true)] {
+                let distance: isize = field.parse().map_err(|_| unsupported())?;
+                // The Bash scan starts at the next cell, skipping zero offsets.
+                if distance > 0 {
+                    if let Some(source) = count.checked_sub(distance as usize) {
+                        if seen.insert(source) && sibling {
+                            links.push((source, count, index * 5));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if count != size {
+        return Err(unsupported());
+    }
+    for end in ends.iter().rev() {
+        write!(out, "{end} ")?;
+    }
+    writeln!(out)?;
+    for (from, end, offset) in links {
+        write!(out, "{from}:{end}:{offset} ")?;
+    }
+    writeln!(out)
+}
+
 pub fn run(args: &[OsString]) -> io::Result<()> {
     let mut input = String::new();
     io::stdin().read_to_string(&mut input)?;
@@ -333,6 +379,7 @@ pub fn run(args: &[OsString]) -> io::Result<()> {
             number(beg)?..=number(end)?,
             &mut output,
         )?,
+        ["nodes", size, "links"] => node_links(&input, number(size)?, &mut output)?,
         ["nodes", size] => {
             let cells = input.split('\n');
             if cells.clone().count() != number(size)? {
@@ -368,6 +415,24 @@ pub fn run(args: &[OsString]) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn indexes_the_first_forward_witness_and_ignores_same_cell_links() {
+        // End 4's inner node visits 2 as a child before its own previous
+        // link to 2 and the outer node's link to 2. End 6 cannot override it.
+        // The inner node at 6 supplies the first link from 3.
+        let tree = "2 1 -1 -1 -\n2 1 -1 -1 -\n2 1 -1 -1 -\n2 1 0 2 - n 1 2 2 -\n\n2 2 0 4 - n 1 -1 3 -\n4 1 -1 3 -";
+        let mut output = Vec::new();
+        node_links(tree, 7, &mut output).unwrap();
+        assert_eq!(output, b"7 6 4 3 2 1 \n3:6:5 4:7:0 \n");
+    }
+
+    #[test]
+    fn rejects_truncated_or_non_numeric_tree_links() {
+        assert!(node_links("2 1 -1 -1 -", 2, &mut Vec::new()).is_err());
+        assert!(node_links("2 1 -1 -", 1, &mut Vec::new()).is_err());
+        assert!(node_links("2 1 bad -1 -", 1, &mut Vec::new()).is_err());
+    }
 
     #[test]
     fn paints_flat_word_runs_and_keeps_default_cells_empty() {

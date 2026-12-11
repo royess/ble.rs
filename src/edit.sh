@@ -5390,13 +5390,20 @@ function ble/widget/batch-insert {
   done
 
   if ((index<N)); then
-    # NUL を unset してから一括で変換する
     local index0=$index ret ins
-    for ((;index<N;index++)); do
-      ((chars[index])) || builtin unset -v 'chars[index]'
-      ((N>=2000&&index%2357==0)) && ble/widget/batch-insert.progress
-    done
-    ble/util/chars2s "${chars[@]:index0}"; ins=$ret
+    if ((N-index>=1024)) && [[ $bleopt_native_backend == auto && -x $_ble_base/bin/ble-native ]] &&
+        ble/util/is-unicode-output && [[ ! $_ble_util_locale_broken ]] &&
+        ble/util/assign ins 'builtin printf "%s\0" "${chars[@]:index}" | "$_ble_base/bin/ble-native" paste-text 2>/dev/null' &&
+        [[ $ins == *$'\036' ]]; then
+      ins=${ins%$'\036'}
+    else
+      # NUL を unset してから一括で変換する
+      for ((;index<N;index++)); do
+        ((chars[index])) || builtin unset -v 'chars[index]'
+        ((N>=2000&&index%2357==0)) && ble/widget/batch-insert.progress
+      done
+      ble/util/chars2s "${chars[@]:index0}"; ins=$ret
+    fi
     ble/widget/insert-string "$ins"
   fi
 
@@ -5521,7 +5528,17 @@ function ble/widget/bracketed-paste/.can-insert-text {
 # packet only to a built-in callback whose calling convention we can fulfill.
 function ble/widget/bracketed-paste/consume-native {
   [[ $_ble_decode_char__hook == ble/widget/bracketed-paste.hook ]] &&
-    ((_ble_edit_bracketed_paste_count==0)) || return 1
+    ((!_ble_encoding_utf8_decode_mode&&${#_ble_decode_char_buffer[@]}==0)) || return 1
+  if ((_ble_edit_bracketed_paste_count)); then
+    # The pending UTF-8 character, CRLF pair or end marker may straddle
+    # reads. Let the ordinary decoder join these boundary cases.
+    [[ $paste_codes ]] && ((_ble_edit_bracketed_paste_last!=13)) || return 1
+    local j=$((_ble_edit_bracketed_paste_count-5))
+    ((j<0)) && j=0
+    for ((;j<_ble_edit_bracketed_paste_count;j++)); do
+      ((_ble_edit_bracketed_paste[j]==27||_ble_edit_bracketed_paste[j]==155)) && return 1
+    done
+  fi
   local paste_proc=$_ble_edit_bracketed_paste_proc
   case $paste_proc in
   (ble/widget/bracketed-paste.proc|ble/widget/emacs/bracketed-paste.proc)
@@ -5533,7 +5550,19 @@ function ble/widget/bracketed-paste/consume-native {
 
   local ble_paste_use_text=1
   local -a paste_keys=()
-  [[ $paste_codes ]] && ble/string#split-words paste_keys "${ble_terminal_paste[1]}"
+  [[ $paste_codes || ${ble_terminal_paste[3]} ]] && ble/string#split-words paste_keys "${ble_terminal_paste[1]}"
+  if [[ ${ble_terminal_paste[3]} ]]; then
+    ble/array#push _ble_edit_bracketed_paste "${paste_keys[@]}"
+    _ble_edit_bracketed_paste_count=${#_ble_edit_bracketed_paste[@]}
+    _ble_edit_bracketed_paste_last=${ble_terminal_paste[3]}
+    return 0
+  elif ((_ble_edit_bracketed_paste_count)); then
+    # Earlier reads may have gone through Bash. Complete as one insertion
+    # using the accumulated key codes, as the ordinary paste widget does.
+    paste_keys=("${_ble_edit_bracketed_paste[@]}" "${paste_keys[@]}")
+    _ble_edit_bracketed_paste=()
+    ble_paste_use_text=
+  fi
   _ble_decode_char__hook=
   _ble_edit_bracketed_paste_proc=
   ble-decode/widget/.call-async-read '"$paste_proc" "${paste_keys[@]}"' ''

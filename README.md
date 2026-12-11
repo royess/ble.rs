@@ -42,6 +42,8 @@ python3 memo/benchmark/interactive.py /path/to/previous/out out \
   --rounds 3 --scenario paste --scenario middle --scenario source
 ```
 
+Use `--scenario queued` to send the next keystroke together with the end of the paste. Use `--scenario paced` to send a paste in two pieces with a 60 ms gap. The reported time includes that gap.
+
 The tab-separated output reports the baseline, control and modified times in seconds for the paired comparison used by [fast-anything](https://github.com/EL4CTEO/fast-anything).
 
 For configuration and inherited behavior, see the [upstream README](https://github.com/akinomyoga/ble.sh#readme) and [manual](https://github.com/akinomyoga/ble.sh/wiki/Manual-%C2%A71-Introduction).

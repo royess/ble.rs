@@ -635,17 +635,36 @@ function ble/decode/.can-read-terminal-paste {
 }
 
 # The first line contains decimal input bytes. It can be replayed even if the
-# native process fails. The optional second line contains normalized Vi key
-# codes. A final record separator preserves trailing newlines in pasted text.
+# native process fails. An optional "rest" field holds bytes read after the
+# terminator. A final record separator preserves trailing newlines in the text.
 function ble/decode/.read-terminal-paste {
   local LC_ALL=C packet status=0 rex='^paste-raw-v2 ([0-9 ]+)'
   packet=$("$_ble_base/bin/ble-native" paste-read ${paste_codes:+codes} 2>/dev/null) || status=$?
   [[ $packet =~ $rex ]] || return 1
   ble_paste_raw=${BASH_REMATCH[1]}
   local offset=${#BASH_REMATCH[0]}
-  if ((status==0)) && [[ ${packet:offset:1} == $'\n' && ${packet: -1} == $'\036' ]]; then
+  ((status==0)) || return 0
+  local last=126
+  if [[ ${packet:offset:5} == 'part ' ]]; then
+    rex='^part ([0-9]+) ([0-9]+)'
+    [[ ${packet:offset} =~ $rex ]] || return 0
+    ble_terminal_paste[3]=${BASH_REMATCH[1]} last=${BASH_REMATCH[2]}
+    ((offset+=${#BASH_REMATCH[0]}))
+  elif [[ ${packet:offset:5} == 'rest ' ]]; then
+    rex='^rest ([0-9 ]+)'
+    [[ ${packet:offset} =~ $rex ]] || return 0
+    local following=${BASH_REMATCH[1]% } consumed=${#BASH_REMATCH[0]}
+    last=${following##* }
+    ble_terminal_paste[2]=$following
+    ((offset+=consumed))
+  fi
+  # Leave possible abort sequences to the complete buffered-byte check.
+  # A validated end-of-paste marker cannot itself be an encoded abort key.
+  ((last==bleopt_decode_abort_char)) && return 0
+  if [[ ${ble_terminal_paste[2]}${ble_terminal_paste[3]} ]] && ((last==126||last==117)); then return 0; fi
+  if [[ ${packet:offset:1} == $'\n' && ${packet: -1} == $'\036' ]]; then
     ((offset++))
-    if [[ $paste_codes ]]; then
+    if [[ $paste_codes || ${ble_terminal_paste[3]} ]]; then
       # Offsets and an anchored match keep large packets linear time in Bash.
       rex='^([0-9 ]*)'$'\n'
       [[ ${packet:offset} =~ $rex ]] || return 0
@@ -735,9 +754,9 @@ ble/debug/leakvar#check $"leakvar" H0-begin
          ble/decode/.can-read-terminal-paste; then
       local -a ble_terminal_paste=()
       local paste_codes= ret
-      [[ $_ble_decode_keymap == vi_* ]] && paste_codes=1
+      [[ $_ble_decode_keymap == vi_* || $_ble_decode_char__hook ]] && paste_codes=1
       ble/decode/.read-terminal-paste || return 0
-      if [[ $_ble_decode_char__hook || ! ${ble_terminal_paste[0]+set} ]]; then
+      if [[ ! ${ble_terminal_paste[0]+set} ]]; then
         # Retry the entire batch in the ordinary decoder, including its
         # last-byte abort check, UTF-8 state and data after the terminator.
         ble/string#split-words ret "$ble_paste_raw"
@@ -800,7 +819,7 @@ ble/debug/leakvar#check $"leakvar" H1-PROLOGUE
 #%end.i
 
   # abort #D0998
-  if ble-decode/.check-abort "$1"; then
+  if [[ ! $ble_paste_raw ]] && ble-decode/.check-abort "$1"; then
     ble_paste_raw=
     _ble_decode_char__hook=
     _ble_decode_input_buffer=()
@@ -823,8 +842,11 @@ ble/debug/leakvar#check $"leakvar" H2-abort
     # Process the introducer now. The ordinary epilogue must still see new
     # input and wake from idle as soon as the next key arrives.
     ble_decode_char_sync=1 ble/decode/.dispatch-bytes
-    if ! ble/function#try ble/widget/bracketed-paste/consume-native; then
-      # Custom bindings and editing modes may need ordinary decoder events.
+    if ble/function#try ble/widget/bracketed-paste/consume-native; then
+      ble_paste_raw=${ble_terminal_paste[2]}
+    fi
+    if [[ $ble_paste_raw ]]; then
+      # Replay following keys, or the whole input for custom bindings.
       ble/string#split-words chars "$ble_paste_raw"
       ble/decode/.dispatch-bytes
     fi

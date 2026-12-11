@@ -81,6 +81,18 @@ def main():
            b"A\n\nBC" + MARK)
     replay(build, "adjacent frames and following keys", [start + b"a" + end + start + b"b" + end + MARK],
            b"ab" + MARK)
+    # A cursor movement following the terminator must act on the inserted
+    # text. The last two UTF-8 bytes arrive after the first terminal read.
+    replay(build, "large paste with queued cursor movement and split UTF-8",
+           [start + text + b"xy" + end + b"\x02\xe4", None, b"\xb8\xad\x05" + MARK],
+           lines + b"x" + "中".encode() + b"y" + MARK)
+    replay(build, "paced paste with a CRLF boundary and a split end marker",
+           [start + text + b"\r", None, b"\n" + text + end[:3], None, end[3:] + MARK],
+           lines + b"\n" + lines + MARK)
+    replay(build, "undo a paced paste as a single edit",
+           [start + text, None, text + end, None, b"\x1f", None, MARK], MARK)
+    replay(build, "queued abort discards the whole buffered paste",
+           [start + text + end + b"z", None, MARK], MARK, setup="bleopt decode_abort_char=122\n")
     replay(build, "failed native reader", [start + text + MARK + end], lines + MARK, helper_failure="after read")
     replay(build, "unavailable native reader", [start + b"a\n\n" + end, None, MARK],
            b"a\n\n" + MARK, helper_failure="before read")

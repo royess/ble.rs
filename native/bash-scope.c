@@ -4,6 +4,8 @@
 #include "variables.h"
 #include <string.h>
 #include <stdio.h>
+#include <limits.h>
+#include <regex.h>
 #include <stdlib.h>
 #include <errno.h>
 
@@ -171,6 +173,75 @@ static int list_functions(const char *prefix) {
   return fflush(stdout) != 0;
 }
 
+#if defined(BLE_RUST_TEXT) && defined(HANDLE_MULTIBYTE) && (OPTIMIZE_SEQUENTIAL_ARRAY_ASSIGNMENT || defined(ALT_ARRAY_IMPLEMENTATION))
+/* Bash matches the last table itself to retain BASH_REMATCH. Check the other
+   three grammars and every count before writing any ordinary indexed array.
+   Sparse frames can then keep the empty cells already present in the parser. */
+static int import_rows(WORD_LIST *args) {
+  static const char *const names[] = {
+    "_ble_syntax_stat", "_ble_syntax_tree", "_ble_syntax_attr", "_ble_syntax_nest"
+  };
+  long offset, count;
+  if (!args) return 0; /* Capability query. */
+  WORD_LIST *count_arg = args->next;
+  if (!args->word || !count_arg || !count_arg->word ||
+      !decimal_offset(args->word->word, &offset) || !decimal_offset(count_arg->word->word, &count) ||
+      !count || count > 262144 || offset > INT_MAX - count)
+    return 1;
+  args = count_arg->next;
+  SHELL_VAR *payload = var_lookup("payload", shell_variables);
+  if (!payload || payload->attributes != (att_array | att_local) || !payload->value ||
+      payload->dynamic_value || payload->assign_func)
+    return 1;
+  ARRAY *tables[4];
+  const char *blocks[4];
+  size_t capacity = 0;
+  for (unsigned t = 0; t < 4; ++t) {
+    SHELL_VAR *var = var_lookup(names[t], shell_variables);
+    if (!var || var->attributes != att_array || !var->value || var->dynamic_value || var->assign_func)
+      return 1;
+    tables[t] = array_cell(var);
+    blocks[t] = array_reference(array_cell(payload), t);
+    if (!blocks[t]) return 1;
+    const char *p = blocks[t], *end;
+    long cells = 0;
+    while ((end = strchr(p, '~'))) {
+      if ((size_t)(end - p) > capacity) capacity = end - p;
+      ++cells;
+      p = end + 1;
+    }
+    if (*p || cells != count) return 1;
+    if (t < 3) {
+      regex_t regex;
+      if (!args || !args->word || regcomp(&regex, args->word->word, REG_EXTENDED | REG_NOSUB)) return 1;
+      int rc = regexec(&regex, blocks[t], 0, NULL, 0);
+      regfree(&regex);
+      if (rc) return 1;
+      args = args->next;
+    }
+  }
+  if (args) return 1;
+  char *row = malloc(capacity + 1);
+  if (!row) return 1;
+  for (unsigned t = 0; t < 4; ++t) {
+    const char *cell = blocks[t];
+    for (long pos = offset; pos < offset + count; ++pos) {
+      const char *end = strchr(cell, '~');
+      size_t len = end - cell;
+      const char *old = array_reference(tables[t], pos);
+      if (!old || strlen(old) != len || memcmp(old, cell, len)) {
+        memcpy(row, cell, len);
+        row[len] = 0;
+        array_insert(tables[t], pos, row);
+      }
+      cell = end + 1;
+    }
+  }
+  free(row);
+  return 0;
+}
+#endif
+
 static int visible_global(WORD_LIST *args) {
   static int signals[4];
   static int initialized;
@@ -188,6 +259,9 @@ static int visible_global(WORD_LIST *args) {
     if (signals[i] < 0 || signal_is_trapped(signals[i])) return 1;
 
 #if defined(BLE_RUST_TEXT) && defined(HANDLE_MULTIBYTE)
+#if OPTIMIZE_SEQUENTIAL_ARRAY_ASSIGNMENT || defined(ALT_ARRAY_IMPLEMENTATION)
+  if (!strcmp(args->word->word, "--import-rows")) return import_rows(args->next);
+#endif
   if (!strcmp(args->word->word, "--word-slice")) return word_slice(args->next);
   if (!strcmp(args->word->word, "--parse-tail")) return parse_tail(args->next);
 #endif
@@ -206,9 +280,10 @@ static char *doc[] = {"Succeed when NAME is a directly visible, ordinary global 
                       "--passive-reads accepts parameter names with no dynamic or indirect bindings.",
                       "--function-prefix prints matching visible functions as sorted NUL records.",
                       "--word-slice bounds|node copies a UTF-8 word for the active syntax highlighter.",
+                      "--import-rows verifies and installs large syntax parser tables.",
                       "--parse-tail OFFSET copies the UTF-8 parser suffix into its local tail when supported.", 0};
 /* The loader requests a symbol tagged with the digest of its own executable. */
 struct builtin BLE_SCOPE_STRUCT = {
   "ble/builtin/visible-global", visible_global, BUILTIN_ENABLED, doc,
-  "ble/builtin/visible-global [--hidden-unset] NAME | --passive-reads [NAME ...] | --function-prefix PREFIX | --parse-tail OFFSET | --word-slice bounds|node", 0
+  "ble/builtin/visible-global [--hidden-unset] NAME | --passive-reads [NAME ...] | --function-prefix PREFIX | --parse-tail OFFSET | --word-slice bounds|node | --import-rows [OFFSET COUNT REGEX REGEX REGEX]", 0
 };

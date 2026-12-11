@@ -287,7 +287,11 @@ def main():
     parser.add_argument("modified", type=Path, nargs="?",
                         help="second build (omit to compare Bash and Rust in the same build)")
     parser.add_argument("--rounds", type=int, default=3)
-    library_cases = ("python-dataclasses-c-double", "python-dataclasses-heredoc")
+    library_cases = {
+        "python-dataclasses-c-double": "dataclasses",
+        "python-dataclasses-heredoc": "dataclasses",
+        "python-mock-c-double": "unittest.mock",
+    }
     parser.add_argument("--scenario", choices=(*SCENARIOS, *library_cases), action="append")
     parser.add_argument("--profile-paste", action="store_true",
                         help="time parsing, highlighting, layout, buffer edits and rendering (one build, Bash 5+)")
@@ -298,23 +302,26 @@ def main():
     # replays can take tens of seconds on the reference build. They are opt-in.
     default_cases = [name for name in SCENARIOS if name not in ("python-c-short-calibrating", "source-large", "source-stress")]
     scenarios = args.scenario or default_cases
-    if any(name in scenarios for name in library_cases):
-        import dataclasses
+    for name, module in library_cases.items():
+        if name not in scenarios:
+            continue
+        import importlib
         import inspect
         try:
-            source = inspect.getsource(dataclasses).encode("utf-8")
-        except (OSError, TypeError) as error:
-            parser.error(f"the dataclasses cases require the installed Python module source ({error})")
-        SCENARIOS["python-dataclasses-c-double"] = multiline(
-            b"python3 -c " + bash_double_quote(source), comment_marker=True,
-            marker=f"DATACLASSES-PASTE-{len(source)}".encode())
-        delimiter = b"BLE_BENCH_PYTHON"
-        while delimiter in source.splitlines():
-            delimiter += b"_"
-        SCENARIOS["python-dataclasses-heredoc"] = multiline(
-            b"python3 - <<'" + delimiter + b"'\n" + source
-            + (b"" if source.endswith(b"\n") else b"\n") + delimiter,
-            comment_marker=True, marker=f"DATACLASSES-STDIN-{len(source)}".encode())
+            source = inspect.getsource(importlib.import_module(module)).encode("utf-8")
+        except (ImportError, OSError, TypeError) as error:
+            parser.error(f"{name} requires the installed {module} source ({error})")
+        if name.endswith("-heredoc"):
+            delimiter = b"BLE_BENCH_PYTHON"
+            while delimiter in source.splitlines():
+                delimiter += b"_"
+            command = (b"python3 - <<'" + delimiter + b"'\n" + source
+                       + (b"" if source.endswith(b"\n") else b"\n") + delimiter)
+            marker = "DATACLASSES-STDIN"
+        else:
+            command = b"python3 -c " + bash_double_quote(source)
+            marker = module.rsplit(".", 1)[-1].upper() + "-PASTE"
+        SCENARIOS[name] = multiline(command, comment_marker=True, marker=f"{marker}-{len(source)}".encode())
     if "python-c-short-calibrating" in scenarios and subprocess.run(
             ["bash", "--noprofile", "--norc", "-c", "((BASH_VERSINFO[0] >= 4))"]).returncode:
         parser.error("python-c-short-calibrating needs the Bash 4+ idle scheduler")

@@ -419,7 +419,7 @@ fi
 # Compare a reusable function-body template, including a dirty insertion
 # in front of an existing command and a callback that changes later syntax.
 if ((_ble_bash>=40400)); then
-  ble/test/start-section 'ble/syntax/templates' 38
+  ble/test/start-section 'ble/syntax/templates' 39
   (
     function template-edit {
       local bleopt_native_backend=$1 prefix=$'echo before\n' suffix='() { echo after; }'
@@ -677,6 +677,28 @@ if ((_ble_bash>=40400)); then
     ble/test '! template-long-rows short && ! template-long-rows extra'
     ble/test '! template-long-rows shift'
     ble/test '! template-long-rows marker'
+
+    function template-import-rows {
+      local bleopt_native_backend=auto i=1 n=1024 zeros ret
+      { [[ $_ble_syntax_scope_status == ready ]] || ble/syntax/.enable-native-scope; } &&
+        builtin ble/builtin/visible-global --import-rows 2>/dev/null || return 0
+      ble/string#repeat '~' "$n"; zeros=$ret
+      local -a payload=("$zeros" "$zeros" "bad$zeros" "$zeros")
+      _ble_syntax_stat=(left stale) _ble_syntax_tree=(left stale)
+      _ble_syntax_attr=(left stale) _ble_syntax_nest=(left stale)
+      _ble_syntax_attr[i+n]=right
+      local before
+      before=$(declare -p _ble_syntax_stat _ble_syntax_tree _ble_syntax_attr _ble_syntax_nest)
+      ! ble/syntax/parse/.import-native-template-rows &&
+        [[ $(declare -p _ble_syntax_stat _ble_syntax_tree _ble_syntax_attr _ble_syntax_nest) == "$before" ]] || return 1
+      payload[2]=7$zeros
+      ble/syntax/parse/.import-native-template-rows &&
+        [[ ${_ble_syntax_attr[0]} == left && ${_ble_syntax_attr[1]} == 7 &&
+           ${_ble_syntax_attr[i+n]} == right && ${_ble_syntax_tree[1]} == '' &&
+           ${_ble_syntax_tree[n]+set} && ${#_ble_syntax_tree[@]} -eq n+1 ]] &&
+        [[ ${BASH_REMATCH[0]} == "$zeros" ]]
+    }
+    ble/test '(template-import-rows)'
 
     # A bad frame must return before changing any live row.
     function template-reject {

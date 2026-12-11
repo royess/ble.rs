@@ -5802,13 +5802,31 @@ function ble/syntax/parse/.count-template-rows {
   done
 }
 
+function ble/syntax/parse/.template-row-patterns {
+  local number='(0|-?[1-9][0-9]{0,9})' unsigned='(0|[1-9][0-9]{0,9})'
+  local ntype='(none|cmd_brace|"?\$\{|\$?\(\(|expr-paren(-ax)?|[dv]\[|glob_ctx='"($CTX_PWORD|$CTX_PWORDR))"
+  records=("$unsigned( $number){5} none $unsigned"
+    "(($unsigned|n$ntype) $unsigned $number $number - )+" "$unsigned" "$unsigned( $number){5} none $ntype")
+}
+
+function ble/syntax/parse/.import-native-template-rows {
+  [[ $bleopt_native_backend == auto && $- != *[Tx]* ]] && ! shopt -q extdebug &&
+    { [[ ${_ble_syntax_scope_status-} == ready ]] || ble/syntax/.enable-native-scope; } || return 1
+  local LC_ALL=C
+  local -a records
+  ble/syntax/parse/.template-row-patterns
+  local pattern="^((${records[3]})?~)*$"
+  [[ ${payload[3]} =~ $pattern ]] &&
+    builtin ble/builtin/visible-global --import-rows "$i" "$n" \
+      "^~*(${records[0]}~+)*$" "^~*(${records[1]}~+)*$" "^~*(${records[2]}~+)*$" 2>/dev/null
+}
+
 # Keep protocol data out of arithmetic evaluation until every field has the
 # shape produced by the Rust parser. Validate a whole table with one match.
 function ble/syntax/parse/.validate-template-rows {
-  local LC_ALL=C number='(0|-?[1-9][0-9]{0,9})' unsigned='(0|[1-9][0-9]{0,9})'
-  local ntype='(none|cmd_brace|"?\$\{|\$?\(\(|expr-paren(-ax)?|[dv]\[|glob_ctx='"($CTX_PWORD|$CTX_PWORDR))"
-  local -a records=("$unsigned( $number){5} none $unsigned"
-    "(($unsigned|n$ntype) $unsigned $number $number - )+" "$unsigned" "$unsigned( $number){5} none $ntype")
+  local LC_ALL=C
+  local -a records
+  ble/syntax/parse/.template-row-patterns
   local t data pattern trimmed _ble_local_rows_counted=
   if ((n>=1024)) && ble/util/assign/consume 'builtin printf "%s!~" "${payload[@]::4}"' 'ble/syntax/parse/.count-template-rows'; then
     _ble_local_rows_counted=1
@@ -5910,8 +5928,11 @@ function ble/syntax/parse/.template {
   local -a payload=()
   builtin mapfile -d '' -t -n 6 payload &&
     ((${#payload[@]}==5)) && [[ ${payload[4]} == end-rows-v1 ]] || return 1
-  ble/syntax/parse/.validate-template-rows || return 1
-  ble/syntax/parse/.install-template-rows || return 1
+  # Normal source templates are capped at 8192 above. Only a long quoted
+  # argument can amortize importing these sparse rows through the Bash ABI.
+  if ((n<65536)) || ! ble/syntax/parse/.import-native-template-rows; then
+    ble/syntax/parse/.validate-template-rows && ble/syntax/parse/.install-template-rows || return 1
+  fi
   local __ble_ref __ble_after lookahead
   for q in "${queries[@]}"; do
     lookahead=

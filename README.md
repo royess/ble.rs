@@ -30,7 +30,7 @@ source ./out/ble.sh
 
 The submodule override points the fork's relative `contrib` URL back to the upstream repository. The build puts the helper at `out/bin/ble-native`. A plain `make` detects Cargo automatically. The resulting installation runs without a Rust toolchain.
 
-On Linux, a C compiler and matching Bash development headers discoverable through `pkg-config bash` also build `ble-native-scope.so`. This adapter lets the editor check Bash's live variable table and find registered syntax and highlighting hooks during a large paste. With Rust available at build time, it also extracts text from large UTF-8 buffers for the Bash parser and filename highlighter using their current character offsets. It loads only in the exact Bash executable used for the build. Other Bash builds use the shell's usual parser and variable access for these operations.
+On Linux, a C compiler and matching Bash development headers discoverable through `pkg-config bash` also build `ble-native-scope.so`. This adapter lets the editor check Bash's live variable table and find registered syntax and highlighting hooks during a large paste. With Rust available at build time, it also extracts text from large UTF-8 buffers for the Bash parser and filename highlighter using their current character offsets. For quoted arguments of at least 65,536 characters, it can copy changed entries from the Rust parser into Bash's syntax tables. It loads only in the exact Bash executable used for the build. Other Bash builds use the shell's usual parser and variable access for these operations.
 
 In the trial session, use `bleopt native_backend=bash` to select Bash and `bleopt native_backend=auto` to re-enable the helper. Run `exit` to leave the session.
 
@@ -60,6 +60,8 @@ Three cases paste the full `memo/benchmark/test_paste.py` script, including Unic
 `python-driver-c` and `python-driver-c-double` paste the benchmark driver itself as a single argument exceeding 15 KB. A leading Python assignment supplies the script path normally provided by `__file__`. Its apostrophes exercise an early join in the `shlex.quote` version.
 
 For a larger paste, compare `--scenario python-dataclasses-c-double` and `--scenario python-dataclasses-heredoc`. Both use the installed Python standard library's entire `dataclasses` module. The first passes the source to `python3 -c` in a double-quoted argument. The second feeds it to `python3 -` through a quoted heredoc. Use the same Python interpreter for both builds so the source bytes match. The benchmark verifies the buffer and cursor after the next keypress, before executing the command.
+
+`--scenario python-mock-c-double` uses the full `unittest.mock` module in a single double-quoted argument. On CPython 3.14 the program exceeds 100 KB.
 
 ```bash
 python3 memo/benchmark/interactive.py out --rounds 5 \

@@ -20,6 +20,35 @@ pub unsafe extern "C" fn ble_utf8_tail(text: *const c_char, offset: usize) -> *c
     text.wrapping_add(at)
 }
 
+/// Return the start and byte length of a character-indexed word in valid UTF-8.
+///
+/// # Safety
+/// `text` must remain a valid C string until the caller copies the word.
+/// `size` must point to writable storage separate from the input.
+#[no_mangle]
+pub unsafe extern "C" fn ble_utf8_word(
+    text: *const c_char,
+    offset: usize,
+    length: usize,
+    size: *mut usize,
+) -> *const c_char {
+    // SAFETY: The adapter borrows the current scalar and passes its own size.
+    let source = unsafe { CStr::from_ptr(text) };
+    let Ok(s) = source.to_str() else {
+        return ptr::null();
+    };
+    let mut chars = s.char_indices();
+    let start = chars.nth(offset).map_or(s.len(), |(i, _)| i);
+    let end = if length == 0 {
+        start
+    } else {
+        chars.nth(length - 1).map_or(s.len(), |(i, _)| i)
+    };
+    // SAFETY: The caller supplies a writable size separate from the string.
+    unsafe { *size = end - start };
+    text.wrapping_add(start)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -35,5 +64,29 @@ mod tests {
         let invalid = CStr::from_bytes_with_nul(b"a\xff\0").unwrap();
         // SAFETY: The C string is terminated, though its contents are not UTF-8.
         assert!(unsafe { ble_utf8_tail(invalid.as_ptr(), 0) }.is_null());
+    }
+
+    #[test]
+    fn word_slices_use_character_offsets_and_clip_at_the_end() {
+        let text = CStr::from_bytes_with_nul("a界😀\n\n\0".as_bytes()).unwrap();
+        for (start, length, expected) in [
+            (1, 2, "界😀"),
+            (0, 0, ""),
+            (3, usize::MAX, "\n\n"),
+            (usize::MAX, 1, ""),
+        ] {
+            let mut n = 0;
+            // SAFETY: text and the independent output length live throughout this call.
+            let ptr = unsafe { ble_utf8_word(text.as_ptr(), start, length, &mut n) };
+            assert!(!ptr.is_null());
+            // SAFETY: The returned range borrows the still-live input.
+            let bytes = unsafe { std::slice::from_raw_parts(ptr.cast::<u8>(), n) };
+            assert_eq!(bytes, expected.as_bytes());
+        }
+        let invalid = CStr::from_bytes_with_nul(b"hi\xff\0").unwrap();
+        let mut n = 7;
+        // SAFETY: Invalid UTF-8 does not affect the C string's termination.
+        assert!(unsafe { ble_utf8_word(invalid.as_ptr(), 0, 2, &mut n) }.is_null());
+        assert_eq!(n, 7);
     }
 }

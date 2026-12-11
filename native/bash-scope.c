@@ -17,20 +17,63 @@ extern int signal_is_trapped(int);
 extern int locale_mb_cur_max;
 extern const char *ble_utf8_tail(const char *, size_t);
 
+extern const char *ble_utf8_word(const char *, size_t, size_t, size_t *);
+
+static int decimal_offset(const char *number, long *offset) {
+  if (!number || !*number || (*number == '0' && number[1]) ||
+      strspn(number, "0123456789") != strlen(number)) return 0;
+  errno = 0;
+  *offset = strtol(number, NULL, 10);
+  return errno != ERANGE;
+}
+
+static int local_scalar(SHELL_VAR *var) {
+  return var && var->attributes == att_local && var->value && !var->dynamic_value && !var->assign_func;
+}
+
+/* Inspect the live source and range without running Bash's arithmetic evaluator
+   or a dynamic getter. Unsupported bindings keep the original local assignment. */
+static int word_slice(WORD_LIST *args) {
+  if (!args || !args->word || args->next || locale_mb_cur_max <= 1 ||
+      strcmp(nl_langinfo(CODESET), "UTF-8")) return 1;
+  int bounds = !strcmp(args->word->word, "bounds");
+  if (!bounds && strcmp(args->word->word, "node")) return 1;
+  SHELL_VAR *src = var_lookup("text", shell_variables);
+  SHELL_VAR *dst = var_lookup("_ble_local_word_slice", shell_variables);
+  SHELL_VAR *a = var_lookup(bounds ? "p0" : "wbeg", shell_variables);
+  SHELL_VAR *b = var_lookup(bounds ? "p1" : "wlen", shell_variables);
+  /* The node painter also expands wend before assigning the word. */
+  if (!bounds && !local_scalar(var_lookup("wend", shell_variables))) return 1;
+  long start, span;
+  if (!local_scalar(src) || !local_scalar(a) || !local_scalar(b) ||
+      !dst || !local_p(dst) || dst->context != src->context ||
+      (dst->attributes & ~(att_local | att_invisible)) || dst->dynamic_value || dst->assign_func ||
+      !decimal_offset(a->value, &start) || !decimal_offset(b->value, &span)) return 1;
+  if (bounds) {
+    if (span < start) return 1;
+    span -= start;
+  }
+  size_t len;
+  const char *word = ble_utf8_word(src->value, (size_t)start, (size_t)span, &len);
+  if (!word) return 1;
+  char *copy = malloc(len + 1);
+  if (!copy) return 1;
+  memcpy(copy, word, len);
+  copy[len] = 0;
+  int ok = bind_variable_value(dst, copy, 0) != NULL;
+  free(copy);
+  return !ok;
+}
+
 /* The parser repeatedly takes ${text:i} before dispatching a token to
    Bash. Borrow its source directly and write only its ordinary local tail. */
 static int parse_tail(WORD_LIST *args) {
   if (!args || !args->word || args->next || locale_mb_cur_max <= 1 ||
       strcmp(nl_langinfo(CODESET), "UTF-8")) return 1;
-  const char *number = args->word->word;
-  if (!*number || (*number == '0' && number[1]) ||
-      strspn(number, "0123456789") != strlen(number)) return 1;
-  errno = 0;
-  long offset = strtol(number, NULL, 10);
-  if (errno == ERANGE) return 1;
-
+  long offset;
+  if (!decimal_offset(args->word->word, &offset)) return 1;
   SHELL_VAR *src = var_lookup("text", shell_variables), *dst = var_lookup("tail", shell_variables);
-  if (!src || src->attributes != att_local || !src->value || src->dynamic_value || src->assign_func ||
+  if (!local_scalar(src) ||
       !dst || !local_p(dst) || dst->context != variable_context ||
       (dst->attributes & ~(att_local | att_invisible)) || dst->dynamic_value || dst->assign_func ||
       (unsigned long)offset > strlen(src->value))
@@ -145,6 +188,7 @@ static int visible_global(WORD_LIST *args) {
     if (signals[i] < 0 || signal_is_trapped(signals[i])) return 1;
 
 #if defined(BLE_RUST_TEXT) && defined(HANDLE_MULTIBYTE)
+  if (!strcmp(args->word->word, "--word-slice")) return word_slice(args->next);
   if (!strcmp(args->word->word, "--parse-tail")) return parse_tail(args->next);
 #endif
   if (!strcmp(args->word->word, "--function-prefix"))
@@ -161,9 +205,10 @@ static char *doc[] = {"Succeed when NAME is a directly visible, ordinary global 
                       "--hidden-unset succeeds for an absent global hidden by ordinary locals.",
                       "--passive-reads accepts parameter names with no dynamic or indirect bindings.",
                       "--function-prefix prints matching visible functions as sorted NUL records.",
+                      "--word-slice bounds|node copies a UTF-8 word for the active syntax highlighter.",
                       "--parse-tail OFFSET copies the UTF-8 parser suffix into its local tail when supported.", 0};
 /* The loader requests a symbol tagged with the digest of its own executable. */
 struct builtin BLE_SCOPE_STRUCT = {
   "ble/builtin/visible-global", visible_global, BUILTIN_ENABLED, doc,
-  "ble/builtin/visible-global [--hidden-unset] NAME | --passive-reads [NAME ...] | --function-prefix PREFIX | --parse-tail OFFSET", 0
+  "ble/builtin/visible-global [--hidden-unset] NAME | --passive-reads [NAME ...] | --function-prefix PREFIX | --parse-tail OFFSET | --word-slice bounds|node", 0
 };

@@ -8423,7 +8423,12 @@ function ble/progcolor/highlight-filename/.decode-quoted-literal {
 ##   @param[in] wtype
 function ble/progcolor/highlight-filename/.single.wattr {
   local p0=${1%%:*} p1=${1#*:}
-  local wtxt=${text:p0:p1-p0}
+  if [[ ${ble_highlight_native_slice-} && $bleopt_native_backend == auto ]] &&
+      builtin ble/builtin/visible-global --word-slice bounds 2>/dev/null; then
+    local wtxt=$_ble_local_word_slice
+  else
+    local wtxt=${text:p0:p1-p0}
+  fi
 
   # alias はシェル展開等を行う前に判定するべき
   if ((wtype==CTX_CMDI)) && ble/alias#active "$wtxt"; then
@@ -8522,7 +8527,12 @@ function ble/progcolor/highlight-filename.wattr {
   if [[ $ble_highlight_native_full && $bleopt_highlight_filename ]] &&
       ! ((wtype==CTX_CMDI||wtype==CTX_ARGI||wtype==CTX_ARGEI||wtype==CTX_VALI||
          wtype==ATTR_VAR||wtype==CTX_RDRF||wtype==CTX_RDRS||wtype==CTX_RDRD||wtype==CTX_RDRD2)); then
-    local wtxt=${text:p0:p1-p0}
+    if [[ ${ble_highlight_native_slice-} && $bleopt_native_backend == auto ]] &&
+        builtin ble/builtin/visible-global --word-slice bounds 2>/dev/null; then
+      local wtxt=$_ble_local_word_slice
+    else
+      local wtxt=${text:p0:p1-p0}
+    fi
     if [[ $wtxt != *'$'* && $wtxt =~ $_ble_syntax_bash_simple_rex_noglob_word1 ]] &&
         ble/progcolor/highlight-filename/.default-ifs; then
       return 0
@@ -8550,7 +8560,12 @@ function ble/progcolor/highlight-filename.wattr {
     fi
   fi
   if ((p0<p1)) && [[ $bleopt_highlight_filename ]]; then
-    local wtxt=${text:p0:p1-p0}
+    if [[ ${ble_highlight_native_slice-} && $bleopt_native_backend == auto ]] &&
+        builtin ble/builtin/visible-global --word-slice bounds 2>/dev/null; then
+      local wtxt=$_ble_local_word_slice
+    else
+      local wtxt=${text:p0:p1-p0}
+    fi
     if [[ $ble_highlight_path_plans && $_ble_syntax_bash_histc12 == '!^' && ${ble_highlight_paths[$p0:$p1]-} &&
           ! $bleopt_slow_path && ! ${_ble_syntax_highlight_lscolors[0]} && $OSTYPE != cygwin* && $OSTYPE != msys* ]] &&
         ((wtype==CTX_ARGI||wtype==CTX_ARGEI||wtype==CTX_VALI||wtype==ATTR_VAR||wtype==CTX_RDRS)) &&
@@ -8638,7 +8653,12 @@ function ble/progcolor/word:default/impl.wattr {
   else
     # @var p0 p1
     #   文字列を切り出す範囲。
-    local p0=$wbeg p1=$wend wtxt=${text:wbeg:wlen}
+    if [[ ${ble_highlight_native_slice-} && $bleopt_native_backend == auto ]] &&
+        builtin ble/builtin/visible-global --word-slice node 2>/dev/null; then
+      local p0=$wbeg p1=$wend wtxt=$_ble_local_word_slice
+    else
+      local p0=$wbeg p1=$wend wtxt=${text:wbeg:wlen}
+    fi
 
     # 変数代入
     if ((wtype==ATTR_VAR||wtype==CTX_VALI)); then
@@ -9567,11 +9587,16 @@ function ble/highlight/layer:syntax/update {
   fi
 #%end
 
-  local ble_highlight_native_batch= ble_highlight_native_full= _ble_local_native_scope=
+  local ble_highlight_native_batch= ble_highlight_native_full= ble_highlight_native_slice= _ble_local_native_scope=
   if ((_ble_bash>=40400&&DMIN>=0&&DMAX-DMIN>=1024)) &&
       [[ $player == plain && $_ble_syntax_lang == bash && $bleopt_native_backend == auto && -x $_ble_base/bin/ble-native ]]; then
     ble_highlight_native_batch=1 _ble_local_native_scope=1
-    ((DMIN==0&&DMAX0==0&&DMAX==iN)) && ble_highlight_native_full=1
+    ((DMIN==0&&DMAX0==0&&DMAX==iN)) && {
+      if ((iN>=32768)) && [[ ${_ble_syntax_scope_status-} == ready && $- != *[uTx]* ]]; then
+        local _ble_local_word_slice 2>/dev/null && ble_highlight_native_slice=1
+      fi
+      ble_highlight_native_full=1
+    }
   fi
   ble/cmdspec/initialize # load chroma
   ble/highlight/layer:syntax/update-attribute-table

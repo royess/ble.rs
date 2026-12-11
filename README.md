@@ -30,7 +30,7 @@ source ./out/ble.sh
 
 The submodule override points the fork's relative `contrib` URL back to the upstream repository. The build puts the helper at `out/bin/ble-native`. A plain `make` detects Cargo automatically. The resulting installation runs without a Rust toolchain.
 
-On Linux, a C compiler and matching Bash development headers discoverable through `pkg-config bash` also build `ble-native-scope.so`. This adapter lets the editor check Bash's live variable table and find registered syntax and highlighting hooks during a large paste. With Rust available at build time, it also locates the unparsed suffix of a large UTF-8 buffer before a Bash syntax handler takes over. It loads only in the exact Bash executable used for the build. Other Bash builds use the shell's usual parser and variable access for these operations.
+On Linux, a C compiler and matching Bash development headers discoverable through `pkg-config bash` also build `ble-native-scope.so`. This adapter lets the editor check Bash's live variable table and find registered syntax and highlighting hooks during a large paste. With Rust available at build time, it also extracts text from large UTF-8 buffers for the Bash parser and filename highlighter using their current character offsets. It loads only in the exact Bash executable used for the build. Other Bash builds use the shell's usual parser and variable access for these operations.
 
 In the trial session, use `bleopt native_backend=bash` to select Bash and `bleopt native_backend=auto` to re-enable the helper. Run `exit` to leave the session.
 

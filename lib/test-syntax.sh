@@ -183,7 +183,7 @@ fi
 (
   if (( _ble_bash >= 40400 )) &&
       { [[ $_ble_syntax_scope_status == ready ]] || ble/syntax/.enable-native-scope; }; then
-    ble/test/start-section 'ble/syntax/visible-global' 15
+    ble/test/start-section 'ble/syntax/visible-global' 16
     declare -g bletest_scope_value=global
     function scope-shadow {
       local bletest_scope_value
@@ -245,6 +245,17 @@ fi
       ! builtin ble/builtin/visible-global --parse-tail 010 && [[ $tail == untouched ]]
     }
     ble/test 'scope-parser-tail'
+    function scope-highlight-word {
+      local text=$'前😀abc\n\n' _ble_local_word_slice=untouched p0=1 p1=3
+      if builtin ble/builtin/visible-global --word-slice bounds; then
+        [[ $_ble_local_word_slice == "${text:p0:p1-p0}" ]] || return 1
+      else
+        [[ $_ble_local_word_slice == untouched ]] || return 1
+      fi
+      _ble_local_word_slice=untouched p0='p1-2'
+      ! builtin ble/builtin/visible-global --word-slice bounds && [[ $_ble_local_word_slice == untouched ]]
+    }
+    ble/test 'scope-highlight-word'
     function scope-nounset {
       local bleopt_native_backend=$1 _ble_local_native_scope=1 bletest_missing=value
       local __ble_var_set __ble_var_val __ble_var_att

@@ -7,7 +7,7 @@
 ## What runs in Rust
 
 - On supported Linux terminals, Rust reads a bracketed paste in batches and normalizes line endings. The active Vi or Emacs keymap handles insertion, undo and repeat.
-- Rust parses runs of ordinary shell words, separators and literal heredoc bodies into the editor's incremental syntax tables. Bash resumes parsing at the first unsupported construct. Rust also batches word highlighting and combines the resulting colors with the displayed text.
+- Rust parses runs of ordinary shell words, separators and literal heredoc bodies into the editor's incremental syntax tables. For mixed shell source, it scans a buffer once for tokens that Bash can apply in the current parsing context. Rust also groups words for highlighting and combines the resulting colors with the displayed text. Bash resolves aliases, shell variables and custom highlighters.
 - Rust lays out long spans of text using ble.sh's character widths, tab stops, wrapping and emoji settings. It handles supported combining marks and ZWJ emoji sequences. Other grapheme clusters use the Bash layout engine.
 - When Tab completion produces many candidates, Rust packs their names and quoted insertions and computes their common prefix. Bash still generates the candidates and runs the selected command.
 

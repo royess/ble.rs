@@ -147,7 +147,7 @@ if ((_ble_bash>=40400)); then
   ble/test/end-section
 fi
 
-ble/test/start-section 'ble/syntax/highlight' 9
+ble/test/start-section 'ble/syntax/highlight' 10
 
 (
   function snapshot {
@@ -191,6 +191,17 @@ ble/test/start-section 'ble/syntax/highlight' 9
   }
   expected=$(snapshot bash "$input")
   ble/test '[[ $expected == *chroma* && $(snapshot auto "$input") == "$expected" ]]'
+
+  # Closers can share a tree cell with the command or operand they end.
+  function ble/decode/has-input { return 1; }
+  function ble/cmdinfo/cmd:[[/chroma {
+    ble/progcolor/default
+    printf 'condition-hook\n'
+  }
+  ble/string#repeat $'f() { [[ left == right ]]; }\n' 40
+  input=$ret
+  expected=$(snapshot bash "$input")
+  ble/test '[[ $expected == *condition-hook* && $(snapshot auto "$input") == "$expected" ]]'
 )
 
 (

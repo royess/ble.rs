@@ -338,12 +338,14 @@ function ble/syntax/tree-enumerate-in-range {
     if [[ $indexed ]]; then
       ((TE_i=ble_highlight_tree_ends[ti++],TE_i>=beg&&TE_i>0)) || break
       ((TE_i<=end)) || continue
+      [[ "${_ble_syntax_tree[TE_i-1]} " == *' - '* ]] || continue
     fi
     ((TE_i>0)) && [[ ${_ble_syntax_tree[TE_i-1]} ]] || continue
     ble/string#split-words node "${_ble_syntax_tree[TE_i-1]}"
     local flagUpdateNode=
     for ((TE_nofs=0;TE_nofs<${#node[@]};TE_nofs+=_ble_syntax_TREE_WIDTH)); do
       local wtype=${node[TE_nofs]} wlen=${node[TE_nofs+1]} wattr=${node[TE_nofs+4]}
+      [[ ! $indexed || $wattr == - && $wtype != *[!0-9]* ]] || continue
       local wbeg=$((wlen<0?wlen:TE_i-wlen)) wend=$TE_i
       "${@:3}"
     done
@@ -8227,9 +8229,8 @@ function ble/highlight/layer:syntax/word/.update-attributes/.proc {
   ble/progcolor/word:default
 }
 
-## Identical literal basenames in a single render share a classification.
-## Resolve each class with the normal Bash highlighter, which knows about the
-## user's functions, aliases, filesystem and active colors.
+## Resolve literal words and syntax-only nodes in groups. The shell supplies
+## active faces and checks aliases, command-specific hooks and pending input.
 function ble/highlight/layer:syntax/word/.literal-groups {
   local -a groups
   local file_check=default
@@ -8238,21 +8239,22 @@ function ble/highlight/layer:syntax/word/.literal-groups {
     file_check=check-missing
   fi
   IFS=$'\n' ble/util/assign-array groups 'builtin printf "%s\0" "$text" "${_ble_syntax_tree[*]}" "${_ble_syntax_attr[*]}" |
-    "$_ble_base/bin/ble-native" highlight literal "$CTX_CMDI" "$CTX_ARGI" "$file_check" 2>/dev/null' &&
+    "$_ble_base/bin/ble-native" highlight literal "$CTX_CMDI" "$CTX_ARGI" "$CTX_CONDI" "$CTX_FNAMEI" "$file_check" 2>/dev/null' &&
     ((${#groups[@]})) || return 1
 
-  local group cmd rest word ends first last
+  local group cmd rest word ends first last nofs
   local remaining=${groups[0]} previous_cmd= allowed_cmd=
   local "${_ble_syntax_progcolor_vars[@]/%/=}" # WA #D1570 checked
   local e entry begin
   local -a locations
   for group in "${groups[@]:1}"; do
-    cmd=${group%% *} rest=${group#* } rest=${rest#* }
+    cmd=${group%% *} rest=${group#* } nofs=${rest%% *} rest=${rest#* }
     word=${rest%% *} ends=${rest#* } first=${ends%% *} last=${ends##* }
     if [[ $cmd != "$previous_cmd" ]]; then
       previous_cmd=$cmd allowed_cmd=1
       if ble/alias#active "$cmd" || ble/is-function ble/cmdinfo/cmd:"$cmd"/chroma ||
-        { [[ $cmd == */?* ]] && ble/is-function ble/cmdinfo/cmd:"${cmd##*/}"/chroma; }; then
+        { [[ $cmd == */?* ]] && ble/is-function ble/cmdinfo/cmd:"${cmd##*/}"/chroma; } ||
+        { [[ $cmd == '[[' ]] && ble/decode/has-input; }; then
         allowed_cmd= remaining=partial
       fi
     fi
@@ -8263,20 +8265,22 @@ function ble/highlight/layer:syntax/word/.literal-groups {
     fi
 
     ble/string#split-words locations "$ends"
-    ble/progcolor/load-word-data "$first"
+    ble/progcolor/load-word-data "$first:$nofs"
     begin=$wbeg
     if [[ $word == - ]]; then
-      # All of these literal argument names were absent from this directory.
+      # Rust proved these words have the default semantic color.
       wattr=d
     else
+      [[ $wattr == - ]] || { remaining=partial; continue; }
       ble/progcolor/word:default
       wattr=${_ble_syntax_tree[first-1]##* }
       [[ $wattr && $wattr != - ]] || { remaining=partial; continue; }
     fi
     for e in "${locations[@]}"; do
       if [[ $word != - && $e == "$first" ]]; then continue; fi
-      entry=${_ble_syntax_tree[e-1]% - *}
-      _ble_syntax_tree[e-1]="$entry $wattr"
+      entry=${_ble_syntax_tree[e-1]% }
+      [[ ${entry##* } == - ]] || continue
+      _ble_syntax_tree[e-1]="${entry% *} $wattr"
     done
     ble/syntax/urange#update color_ "$begin" "$last"
   done

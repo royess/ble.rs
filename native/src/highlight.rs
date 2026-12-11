@@ -11,9 +11,8 @@ fn number(s: &str) -> io::Result<usize> {
     s.parse().map_err(|_| unsupported())
 }
 
-// Group literal basenames by their actual parsed context. The caller runs the
-// normal shell classifier on one representative per group, after checking the
-// active aliases and command-specific highlighters.
+// Group literal words by parsed context. The shell checks active aliases and
+// command-specific highlighters before using a representative's color.
 fn literal_word(word: &str) -> bool {
     !word.is_empty()
         && !word.starts_with(['-', '#'])
@@ -28,6 +27,8 @@ fn literal_groups(
     input: &str,
     command: &str,
     argument: &str,
+    condition: &str,
+    function_name: &str,
     check_missing: bool,
     out: &mut impl Write,
 ) -> io::Result<()> {
@@ -50,39 +51,58 @@ fn literal_groups(
         if entry.is_empty() {
             continue;
         }
-        let mut fields = entry.split_ascii_whitespace();
-        let kind = fields.next().ok_or_else(unsupported)?;
-        let len = number(fields.next().ok_or_else(unsupported)?)?;
-        let begin = end.checked_sub(len).ok_or_else(unsupported)?;
-        let byte_end = *offsets.get(end).ok_or_else(unsupported)?;
-        let word = &text[offsets[begin]..byte_end];
-        let child = fields.next();
-        let prev = fields.next().ok_or_else(unsupported)?;
-        let attr = fields.next().ok_or_else(unsupported)?;
-        // Follow the very same previous-sibling offsets that Bash uses to
-        // recover the command for an argument. Unknown contexts stay in Bash.
-        commands[end] = if kind == command {
+        let row: Vec<_> = entry.split_ascii_whitespace().collect();
+        if row.is_empty() || row.len() % 5 != 0 || end > attrs.len() {
+            return Err(unsupported());
+        }
+        let at = |length: &str| -> io::Result<(usize, &str)> {
+            let begin = end.checked_sub(number(length)?).ok_or_else(unsupported)?;
+            Ok((begin, &text[offsets[begin]..offsets[end]]))
+        };
+        // Previous-sibling links in the compact tree reference its first node.
+        commands[end] = if row[0] == command {
+            let (_, word) = at(row[1])?;
             literal_word(word).then_some(word)
         } else {
-            prev.parse::<usize>()
+            row[3]
+                .parse::<usize>()
                 .ok()
                 .and_then(|distance| end.checked_sub(distance))
                 .and_then(|previous| commands[previous])
         };
-        if fields.next().is_some()
-            || !matches!(child, Some("-1"))
-            || (kind != command && kind != argument)
-            || attr != "-"
-            || !literal_word(word)
-        {
-            remaining = true;
+        // The last node can be changed by replacing its trailing attribute.
+        // Other pending numeric nodes in this cell still need the shell.
+        let index = row.len() - 5;
+        remaining |= row[..index]
+            .chunks_exact(5)
+            .any(|n| n[0].bytes().all(|b| b.is_ascii_digit()) && n[4] == "-");
+        let kind = row[index];
+        if row[index + 4] != "-" || !kind.bytes().all(|b| b.is_ascii_digit()) {
             continue;
         }
-        if let Some(cmd) = commands[end] {
-            groups
-                .entry((cmd, kind, word, attrs[begin]))
-                .or_insert_with(Vec::new)
-                .push(end);
+        let (begin, word) = at(row[index + 1])?;
+        let leaf = row[index + 2] == "-1";
+        let group = if leaf
+            && kind == condition
+            && (literal_word(word) || word.bytes().all(|c| matches!(c, b'-' | b'!' | b'=' | b']')))
+        {
+            // Condition literals have neither filename coloring nor expansion.
+            Some(("[[", kind, "-", "", index))
+        } else if leaf && kind == function_name && literal_word(word) {
+            // Literal function definitions all use the same user-configured face.
+            Some(("function", kind, ".", "", index))
+        } else if leaf
+            && kind == command
+            && (literal_word(word) || matches!(word, "{" | "}" | "[["))
+        {
+            Some((word, kind, word, attrs[begin], index))
+        } else if index == 0 && leaf && kind == argument && literal_word(word) {
+            commands[end].map(|cmd| (cmd, kind, word, attrs[begin], index))
+        } else {
+            None
+        };
+        if let Some(key) = group {
+            groups.entry(key).or_insert_with(Vec::new).push(end);
             words += 1;
         } else {
             remaining = true;
@@ -95,7 +115,7 @@ fn literal_groups(
     // Absent basename arguments all receive the default word color. lstat
     // keeps dangling symlinks in the group that Bash will resolve normally.
     let mut missing = BTreeMap::<_, Vec<_>>::new();
-    for ((cmd, kind, word, _), ends) in groups {
+    for ((cmd, kind, word, _, index), ends) in groups {
         if check_missing
             && kind == argument
             && !word.contains(['/', ':', ','])
@@ -105,7 +125,7 @@ fn literal_groups(
             missing.entry(cmd).or_default().extend(ends);
             continue;
         }
-        write!(out, "{cmd} {kind} {word}")?;
+        write!(out, "{cmd} {index} {word}")?;
         for end in ends {
             write!(out, " {end}")?;
         }
@@ -113,7 +133,7 @@ fn literal_groups(
     }
     for (cmd, mut missing) in missing {
         missing.sort_unstable();
-        write!(out, "{cmd} {argument} -")?;
+        write!(out, "{cmd} 0 -")?;
         for end in missing {
             write!(out, " {end}")?;
         }
@@ -394,11 +414,13 @@ pub fn run(args: &[OsString]) -> io::Result<()> {
                 writeln!(output, "{end}")?;
             }
         }
-        ["literal", command, argument, mode] => {
+        ["literal", command, argument, condition, function_name, mode] => {
             literal_groups(
                 &input,
                 command,
                 argument,
+                condition,
+                function_name,
                 *mode == "check-missing",
                 &mut output,
             )?;
@@ -415,6 +437,28 @@ pub fn run(args: &[OsString]) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn groups_pending_syntax_words_at_their_actual_offsets() {
+        let text = "} ]] f ".repeat(8);
+        let mut tree = vec![""; text.len()];
+        for pos in (0..text.len()).step_by(7) {
+            tree[pos] = "nclose 1 -1 -1 - 2 1 -1 -1 -";
+            tree[pos + 3] = "nclose 2 -1 -1 - 33 2 -1 -1 -";
+            tree[pos + 5] = "22 1 -1 -1 -";
+        }
+        let attrs = vec![""; text.len()].join("\n");
+        let input = format!("{text}\0{}\0{attrs}\0", tree.join("\n"));
+        let mut output = Vec::new();
+        literal_groups(&input, "2", "4", "33", "22", false, &mut output).unwrap();
+        let result = String::from_utf8(output).unwrap();
+        assert!(result.starts_with("full\n"));
+        assert!(result.lines().any(|line| line.starts_with("} 5 } 1 8 ")));
+        assert!(result.lines().any(|line| line.starts_with("[[ 5 - 4 11 ")));
+        assert!(result
+            .lines()
+            .any(|line| line.starts_with("function 0 . 6 13 ")));
+    }
 
     #[test]
     fn indexes_the_first_forward_witness_and_ignores_same_cell_links() {

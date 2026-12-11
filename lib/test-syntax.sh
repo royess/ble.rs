@@ -297,7 +297,7 @@ fi
 # Escapes in a double quote create restart points even when the entire
 # embedded program is one shell word. Insert a quote inside the parsed span.
 if ((_ble_bash>=40400)); then
-  ble/test/start-section 'ble/syntax/quoted-escapes' 11
+  ble/test/start-section 'ble/syntax/quoted-escapes' 12
   (
     function quoted-tables {
       local bleopt_native_backend=$1
@@ -396,6 +396,22 @@ if ((_ble_bash>=40400)); then
     before=$prefix"\"'\"'' out"
     after=${before::at}"'"${before:at}
     ble/test 'expected=$(quoted-tables bash) && actual=$(quoted-tables auto) && [[ $actual == "$expected" ]]'
+  )
+  (
+    [[ -x $_ble_base/bin/ble-native ]] || exit 0
+    function quoted-frame {
+      builtin printf %s "$1" |
+        "$_ble_base/bin/ble-native" syntax quoted-frame ascii 0 "${#1}" -1 -1 1 >/dev/null 2>&1
+    }
+    # Both words cross the old 64 Ki character limit. Dense escapes stay
+    # on the escaped-run path to avoid importing thousands of restart rows.
+    ble/string#repeat $'plain line\n' 6600
+    body='"'$ret
+    ble/string#repeat "\"\$'\\x21'\"" 8
+    body=$body$ret
+    ble/string#repeat '\"' 4200
+    sparse=$body'"' dense=$body$ret'"'
+    ble/test 'quoted-frame "$sparse" && ! quoted-frame "$dense"'
   )
   ble/test/end-section
 fi

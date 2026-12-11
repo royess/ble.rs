@@ -4,7 +4,6 @@ use super::*;
 
 const DOUBLE_SPECIALS: &str = "$\"`\\!";
 const SMALL_FRAME: usize = 8192;
-const MAX_QUOTED_CHARS: usize = 65_536;
 const MIN_LARGE_JOINS: usize = 8;
 const RESTARTS_PER_JOIN: usize = 1024;
 
@@ -67,7 +66,7 @@ pub(in super::super) fn argument_frame(args: &[&str]) -> io::Result<()> {
     };
     let start = number(start)?;
     let limit = number(limit)?;
-    if limit > MAX_QUOTED_CHARS || start > i32::MAX as usize - limit - 1 || *prev != "-1" {
+    if limit > MAX_CHARS || start > i32::MAX as usize - limit - 1 || *prev != "-1" {
         return Err(err());
     }
     let mut text = String::new();
@@ -90,6 +89,11 @@ pub(in super::super) fn argument_frame(args: &[&str]) -> io::Result<()> {
             .filter(|s| matches!(s[0], '"' | '\'') && matches!(s[1], '"' | '\'' | '$'))
             .count();
         let backslashes = text.bytes().filter(|&b| b == b'\\').count();
+        // Very large sparse programs benefit from importing one frame. Keep
+        // dense inputs on the existing escaped-run path before building rows.
+        if limit > 65_536 && backslashes + possible_joins > 4096 {
+            return Err(err());
+        }
         if possible_joins < MIN_LARGE_JOINS || backslashes > possible_joins * RESTARTS_PER_JOIN {
             return Err(err());
         }

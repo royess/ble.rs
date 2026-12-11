@@ -21,6 +21,8 @@ mod ids {
     include!(concat!(env!("OUT_DIR"), "/syntax_ids.rs"));
 }
 use ids::*;
+const MAX_CHARS: usize = 256 * 1024;
+
 fn err() -> io::Error {
     io::Error::new(
         io::ErrorKind::InvalidData,
@@ -1372,7 +1374,6 @@ pub(super) fn plan(args: &[&str]) -> io::Result<()> {
         return Err(err());
     };
     let (limit, base) = (number(limit)?, number(base)?);
-    const MAX_CHARS: usize = 256 * 1024;
     if limit > MAX_CHARS || base > i32::MAX as usize - MAX_CHARS {
         return Err(err());
     }

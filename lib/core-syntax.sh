@@ -5669,7 +5669,8 @@ function ble/syntax/parse/.long-quoted-argument {
     local _ble_local_quote_prefix=${text:i+1:260}
     [[ ${_ble_local_quote_prefix::256} != *\'* || ${_ble_local_quote_prefix#*\'} == \"\'\"\'* ]] ;;
   ('"')
-    [[ $inest == -1 && $tprev == -1 && $((iN-i)) -le 65536 &&
+    # Importing larger row tables on Bash 4.4 can outweigh the parse saving.
+    [[ $inest == -1 && $tprev == -1 && $((iN-i)) -le $((_ble_bash>=50000?262144:65536)) &&
        ( $((iN-i)) -le 8192 || $text == *\"[\"\'\$]* ) ]] ;;
   (*) return 1 ;;
   esac
@@ -5857,7 +5858,7 @@ function ble/syntax/parse/.template {
   IFS= builtin read -r header && [[ $header =~ $pattern ]] || return 1
   local n next wb wt nest child prev look pending first last spill comment nq na
   IFS=' ' builtin read -r n next wb wt nest child prev look pending first last spill comment nq na <<< "$header"
-  ((n>0&&n<=65536&&i+n<=i2&&next>0&&next<=1024&&
+  ((n>0&&n<=262144&&i+n<=i2&&next>0&&next<=1024&&
     wb>=-1&&wb<=i+n&&wt>=-1&&nest>=-1&&nest<=i+n&&child>=-1&&child<=i+n&&prev>=-1&&prev<=i+n&&
     look>=i&&look<=iN+2&&pending>=0&&pending<=1&&first>=-1&&first<=i+n&&last>=first&&last<=i+n&&
     nq>=0&&nq<=2*n&&na>=0&&na<=n)) || return 1

@@ -2722,11 +2722,11 @@ function ble/textmap#update/.native {
       ble/array#push widths "$code:$kind$ret"
     done
   fi
-  local erase1=${_ble_term_ech//'%d'/1}
+  local erase1=${_ble_term_ech//'%d'/1} newline=$_ble_term_el$_ble_term_nl
   ble/util/assign/consume '
     builtin printf %s "$span" |
       "$_ble_base/bin/ble-native" layout "$cols" "$x" "$y" "$((xenl!=0))" "$it" "$dbeg" \
-        "$_ble_term_el$_ble_term_nl" "$_ble_term_cr" "${erase1:- }" "${widths[@]}" 2>/dev/null' \
+        "$newline" "$_ble_term_cr" "${erase1:- }" "${widths[@]}" 2>/dev/null' \
     'ble/textmap#update/.read-native' || return 1
   # The plain layer clears LC_ALL for its ASCII range comparisons. Keep its
   # original character indexing if that would switch multibyte encodings.
@@ -2735,6 +2735,7 @@ function ble/textmap#update/.native {
         ble/textmap#update/.is-native-ascii "$text"; }; then
     ble_textarea_native_plain_beg=$dbeg
     ble_textarea_native_plain_text=$text
+    ble_textarea_native_plain_format=$it:$newline
   fi
 }
 

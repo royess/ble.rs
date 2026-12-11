@@ -643,7 +643,7 @@ ble/test/end-section
 
 #------------------------------------------------------------------------------
 
-ble/test/start-section 'ble/canvas/textmap' 16
+ble/test/start-section 'ble/canvas/textmap' 18
 
 function ble/test:canvas/textmap {
   local text=$1
@@ -678,9 +678,13 @@ function ble/test:canvas/textmap {
 
 (
   function snapshot {
-    local bleopt_native_backend=$1
+    local bleopt_native_backend=$1 bleopt_tab_width=${bleopt_tab_width-} _ble_term_el=$_ble_term_el
     ble_textarea_native_plain_beg=-1
     COLUMNS=9 ble/test:canvas/textmap "$2"
+    case ${3-} in
+    (tab) bleopt_tab_width=3 ;;
+    (newline) _ble_term_el=$'\e[k' ;;
+    esac
     local DMIN=0 DMAX=${#2} DMAX0=0
     _ble_highlight_layer_plain_buff=()
     ble/highlight/layer:plain/update "$2"
@@ -692,6 +696,15 @@ function ble/test:canvas/textmap {
   snapshot auto "$input"
   ble/test '[[ $result == "$expected" ]]'
   ble/test '(( _ble_bash<40400 )) || [[ ! -x $_ble_base/bin/ble-native ]] || ((ble_textarea_native_plain_beg==0))'
+  (
+    shopt -s nocasematch
+    bleopt_tab_width=8 _ble_term_el=$'\e[K'
+    for format in tab newline; do
+      snapshot bash "$input" "$format"; expected=$result
+      snapshot auto "$input" "$format"
+      ble/test 'builtin test "$result" = "$expected"'
+    done
+  )
   snapshot auto "$input"$'\001'
   ble/test '((ble_textarea_native_plain_beg<0))'
   ble/string#repeat $'abcdefgh界中\t\n' 96

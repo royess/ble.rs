@@ -1816,9 +1816,10 @@ function ble/highlight/layer:plain/update/.getch {
 ## @fn ble/highlight/layer:<layerName>/update text pbuff
 function ble/highlight/layer:plain/update {
   if ((DMIN>=0&&${ble_textarea_native_plain_beg:--1}>=0&&DMIN>=ble_textarea_native_plain_beg)) &&
-      [[ $1 == "$ble_textarea_native_plain_text" ]] &&
+      builtin test "$1" = "$ble_textarea_native_plain_text" &&
+      builtin test "${ble_textarea_native_plain_format-}" = "${bleopt_tab_width:-$_ble_term_it}:$_ble_term_el$_ble_term_nl" &&
       ((DMAX-ble_textarea_native_plain_beg<=${#ble_textarea_native_plain[@]})); then
-    # Reuse the plain glyphs produced alongside the positions in this render.
+    # A syntax callback between layout and painting can change the tab width.
     _ble_highlight_layer_plain_buff=(
       "${_ble_highlight_layer_plain_buff[@]::DMIN}"
       "${ble_textarea_native_plain[@]:DMIN-ble_textarea_native_plain_beg:DMAX-DMIN}"

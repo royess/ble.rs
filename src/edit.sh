@@ -3769,7 +3769,7 @@ function ble/textarea#render {
 
   # 配置情報の更新
   local render_opts=
-  local ble_textarea_native_plain_beg=-1 ble_textarea_native_plain_text=
+  local ble_textarea_native_plain_beg=-1 ble_textarea_native_plain_text= ble_textarea_native_plain_format=
   local -a ble_textarea_native_plain=()
   [[ $rps1_enabled ]] && render_opts=relative
   COLUMNS=$cols ble/textmap#update "$text" "$render_opts" # [ref] x y

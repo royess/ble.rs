@@ -5760,6 +5760,17 @@ function ble/syntax/parse/.template-grammar {
 }
 ble/syntax/parse/.template-grammar initialize
 
+# Skip each table's n cells in buffered C code. Each marker is a record
+# outside all four grammars, so a short table cannot borrow a cell from
+# the next one. No live parser arrays are touched during this pass.
+function ble/syntax/parse/.count-template-rows {
+  local _ble_local_row_table
+  local -a _ble_local_row_marker
+  for _ble_local_row_table in 0 1 2 3; do
+    builtin mapfile -t -d '~' -s "$n" -n 1 _ble_local_row_marker && [[ ${_ble_local_row_marker[0]-} == '!' ]] || return 1
+  done
+}
+
 # Keep protocol data out of arithmetic evaluation until every field has the
 # shape produced by the Rust parser. Validate a whole table with one match.
 function ble/syntax/parse/.validate-template-rows {
@@ -5767,14 +5778,24 @@ function ble/syntax/parse/.validate-template-rows {
   local ntype='(none|cmd_brace|"?\$\{|\$?\(\(|expr-paren(-ax)?|[dv]\[|glob_ctx='"($CTX_PWORD|$CTX_PWORDR))"
   local -a records=("$unsigned( $number){5} none $unsigned"
     "(($unsigned|n$ntype) $unsigned $number $number - )+" "$unsigned" "$unsigned( $number){5} none $ntype")
-  local t data pattern trimmed
+  local t data pattern trimmed _ble_local_rows_counted=
+  if ((n>=1024)) && ble/util/assign/consume 'builtin printf "%s!~" "${payload[@]::4}"' 'ble/syntax/parse/.count-template-rows'; then
+    _ble_local_rows_counted=1
+  fi
   for ((t=0;t<4;t++)); do
     data=${payload[t]}
-    pattern="^((${records[t]})?~)*$"
+    if [[ $_ble_local_rows_counted ]] && ((t<3)); then
+      pattern="^~*(${records[t]}~+)*$"
+    else
+      # Keep the original final match and its BASH_REMATCH captures.
+      pattern="^((${records[t]})?~)*$"
+    fi
     [[ $data =~ $pattern ]] || return 1
     # The grammar permits a tilde only as a cell terminator.
-    trimmed=${data//\~}
-    ((${#data}-${#trimmed}==n)) || return 1
+    if [[ ! $_ble_local_rows_counted ]]; then
+      trimmed=${data//\~}
+      ((${#data}-${#trimmed}==n)) || return 1
+    fi
   done
 }
 

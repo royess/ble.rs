@@ -57,6 +57,8 @@ Three cases paste the full `memo/benchmark/test_paste.py` script, including Unic
 
 `python-driver-c` and `python-driver-c-double` paste the benchmark driver itself as a single argument exceeding 15 KB. A leading Python assignment supplies the script path normally provided by `__file__`. Its apostrophes exercise an early join in the `shlex.quote` version.
 
+Use `--scenario python-dataclasses-c-double` for a larger real-world `python3 -c` command. It pastes the installed Python standard library's entire `dataclasses` module as one double-quoted argument. The source and its size depend on the Python version, so use the same interpreter for both builds. The benchmark verifies the buffer and cursor after the next keypress, before executing the command.
+
 ```bash
 python3 memo/benchmark/interactive.py out --rounds 5 \
   --scenario python-c-short --scenario python-c-short-first --scenario python-c --scenario python-c-double --scenario python-heredoc \

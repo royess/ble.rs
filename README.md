@@ -49,6 +49,8 @@ Use `--scenario queued` to send the next keystroke together with the end of the 
 
 `python-c-short` pastes a 13-line Python snippet that groups files by extension. The entire program fits in one single-quoted `python3 -c` argument under 1 KiB. `python-c-short-first` sends the same bytes as soon as the first prompt appears in a new shell. The regular case waits for one shell command to finish first. Both measure through the next editing key, before Python starts.
 
+On Bash 4 or later, use `--scenario python-c-short-calibrating` to send the same paste when the editor begins its first idle sleep calibration. This opt-in case measures how long input waits when it arrives during that task. Each fresh shell signals the start of calibration through the PTY.
+
 Three larger cases paste the same 391-line Python program in one shell command. `python-c` uses a single-quoted argument, `python-c-double` uses a double-quoted argument with escaped quotation marks, and `python-heredoc` uses a quoted heredoc.
 
 Three cases paste the full `memo/benchmark/test_paste.py` script, including Unicode text and embedded shell snippets. `python-source` uses a quoted heredoc. `python-source-c` uses `shlex.quote` to pass the script as one `python3 -c` argument. `python-source-c-double` passes the same bytes in a double-quoted argument with shell metacharacters escaped and exclamation marks quoted separately for interactive Bash. All three use the same terminal and buffer checks as the generated cases.

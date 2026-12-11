@@ -74,6 +74,7 @@ SCENARIOS = {
                 + b"EOF\nTAILENDPASTE \x1b[201~", b"TAILENDPASTE"),
     "python-c-short": PYTHON_SHORT_PASTE,
     "python-c-short-first": PYTHON_SHORT_PASTE,
+    "python-c-short-calibrating": PYTHON_SHORT_PASTE,
     "python-c": multiline(b"python3 -c '" + PYTHON_PROGRAM + b"'", comment_marker=True),
     "python-c-double": multiline(
         b"python3 -c " + bash_double_quote(PYTHON_PROGRAM), comment_marker=True),
@@ -182,6 +183,18 @@ def measure(work, home, build, scenario, backend=None, *, phases=None):
         init += f"bleopt native_backend={backend} || exit 1\n"
     if phases is not None:
         init += phase_probes()
+    during_calibration = scenario == "python-c-short-calibrating"
+    if during_calibration:
+        init += r"""
+ble/function#copy ble/util/msleep/calibrate benchmark/calibrate || exit 1
+function ble/util/msleep/calibrate {
+  if [[ ! ${benchmark_calibrating-} ]]; then
+    benchmark_calibrating=1
+    builtin printf '\e]2;BENCH-CALIBRATING\a' > /dev/tty
+  fi
+  benchmark/calibrate "$@"
+}
+"""
     payload, marker = SCENARIOS[scenario]
     is_paste = payload.startswith(PASTE_START)
     if is_paste:
@@ -196,8 +209,8 @@ function ble/widget/benchmark-ready {
 ble-bind -m emacs -f 'C-x C-g' benchmark-ready || exit 1
 """
     with bash_session(work, home, init) as fd:
-        wait_for(fd, b"START>")
-        if scenario != "python-c-short-first":
+        wait_for(fd, b"BENCH-CALIBRATING" if during_calibration else b"START>")
+        if scenario != "python-c-short-first" and not during_calibration:
             # Start the regular scenarios after a command has completed.
             os.write(fd, b"PS1='BENCH-${PWD##*/}>'\r")
             wait_for(fd, PROMPT)
@@ -265,10 +278,15 @@ def main():
     args = parser.parse_args()
     builds = [(path.resolve() / "ble.sh") for path in (args.baseline, args.baseline, args.modified or args.baseline)]
     backends = (None, None, None) if args.modified else ("bash", "bash", "auto")
-    scenarios = args.scenario or SCENARIOS
+    # The calibration probe targets a specific idle task and is opt-in.
+    default_cases = [name for name in SCENARIOS if name != "python-c-short-calibrating"]
+    scenarios = args.scenario or default_cases
+    if "python-c-short-calibrating" in scenarios and subprocess.run(
+            ["bash", "--noprofile", "--norc", "-c", "((BASH_VERSINFO[0] >= 4))"]).returncode:
+        parser.error("python-c-short-calibrating needs the Bash 4+ idle scheduler")
     if args.profile_paste:
         paste_cases = [name for name, (data, _) in SCENARIOS.items() if data.startswith(PASTE_START)]
-        scenarios = args.scenario or paste_cases
+        scenarios = args.scenario or [name for name in default_cases if name in paste_cases]
         if args.modified or any(name not in paste_cases for name in scenarios):
             parser.error("--profile-paste takes one build directory and paste scenarios")
         if subprocess.run(["bash", "--noprofile", "--norc", "-c", '[[ ${EPOCHREALTIME-} == *.* ]]']).returncode:

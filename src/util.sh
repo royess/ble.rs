@@ -4761,10 +4761,12 @@ function ble/util/msleep {
 }
 
 _ble_util_msleep_calibrate_count=0
+# Measuring a millisecond sleep can include the small loop overhead. An
+# explicit zero base avoids benchmarking an empty loop during the first idle.
 function ble/util/msleep/.calibrate-loop {
   local _ble_measure_threshold=10000
   local ret nsec _ble_measure_count=1 v=0
-  _ble_util_msleep_delay=0 ble-measure -q 'ble/util/msleep 1'
+  _ble_util_msleep_delay=0 ble-measure -q -B 0 'ble/util/msleep 1'
   local delay=$((nsec/1000-1000)) count=$_ble_util_msleep_calibrate_count
   ((count<=0||delay<_ble_util_msleep_delay)) && _ble_util_msleep_delay=$delay # 最小値
   # ((_ble_util_msleep_delay=(count*_ble_util_msleep_delay+delay)/(count+1))) # 平均値
@@ -4812,11 +4814,11 @@ function ble/util/msleep/.use-read-timeout {
       local _ble_measure_threshold=10000
       local ret nsec _ble_measure_count=1 v=0
 
-      _ble_util_msleep_delay1=0 ble-measure 'ble/util/msleep 1'
+      _ble_util_msleep_delay1=0 ble-measure -B 0 'ble/util/msleep 1'
       local delay=$((nsec/1000-1000)) count=$_ble_util_msleep_calibrate_count
       ((count<=0||delay<_ble_util_msleep_delay1)) && _ble_util_msleep_delay1=$delay # 最小値
 
-      _ble_util_msleep_delay2=0 ble-measure 'ble/util/msleep/.core2'
+      _ble_util_msleep_delay2=0 ble-measure -B 0 'ble/util/msleep/.core2'
       local delay=$((nsec/1000))
       ((count<=0||delay<_ble_util_msleep_delay2)) && _ble_util_msleep_delay2=$delay # 最小値
     } ;;
@@ -4892,11 +4894,11 @@ function ble/util/msleep/.use-read-timeout {
           local ret nsec _ble_measure_count=1
 
           _ble_util_msleep_switch=200
-          _ble_util_msleep_delay1=0 ble-measure 'ble/util/msleep 1'
+          _ble_util_msleep_delay1=0 ble-measure -B 0 'ble/util/msleep 1'
           local delay=$((nsec/1000-1000)) count=$_ble_util_msleep_calibrate_count
           ((count<=0||delay<_ble_util_msleep_delay1)) && _ble_util_msleep_delay1=$delay # 最小値を選択
 
-          _ble_util_msleep_delay2=0 ble-measure 'ble/bin/sleep 0'
+          _ble_util_msleep_delay2=0 ble-measure -B 0 'ble/bin/sleep 0'
           local delay=$((nsec/1000))
           ((count<=0||delay<_ble_util_msleep_delay2)) && _ble_util_msleep_delay2=$delay # 最小値を選択
           ((_ble_util_msleep_switch=_ble_util_msleep_delay2/1000+10))

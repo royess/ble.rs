@@ -49,9 +49,11 @@ Use `--scenario queued` to send the next keystroke together with the end of the 
 
 These cases paste the same 391-line Python program in one shell command. `python-c` uses a single-quoted argument, `python-c-double` uses a double-quoted argument with escaped quotation marks, and `python-heredoc` uses a quoted heredoc. Timing ends while the command is still in the editor, before Python starts.
 
+`python-source` pastes the full `memo/benchmark/test_paste.py` script as one quoted heredoc. It exercises real Python control flow, Unicode text, and embedded shell snippets. All four cases verify the captured text and cursor after the next key.
+
 ```bash
 python3 memo/benchmark/interactive.py out --rounds 5 \
-  --scenario python-c --scenario python-c-double --scenario python-heredoc
+  --scenario python-c --scenario python-c-double --scenario python-heredoc --scenario python-source
 ```
 
 The tab-separated output reports the baseline, control and modified times in seconds for the paired comparison used by [fast-anything](https://github.com/EL4CTEO/fast-anything).

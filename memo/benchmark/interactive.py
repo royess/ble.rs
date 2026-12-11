@@ -50,6 +50,9 @@ SCENARIOS = {
     "python-c-double": multiline(
         b'python3 -c "' + PYTHON_PROGRAM.replace(b'"', b'\\"') + b'"', comment_marker=True),
     "python-heredoc": multiline(b"python3 - <<'PY'\n" + PYTHON_PROGRAM + b"PY", comment_marker=True),
+    "python-source": multiline(
+        b"PYTHONPATH=memo/benchmark python3 - out <<'BLE_PYTHON_SOURCE'\n"
+        + (REPO_ROOT / "memo/benchmark/test_paste.py").read_bytes() + b"\nBLE_PYTHON_SOURCE", comment_marker=True),
     "unique": multiline(b"".join(f"echo line-{i} part-{i} value-{i}\n".encode() for i in range(256))),
     "file-args": multiline(b"".join(f"echo file{i:05} missing{i:05}\n".encode("ascii") for i in range(256))),
     "middle": multiline(b"echo word value\n" * 512),

@@ -279,11 +279,12 @@ static int write_color_range(WORD_LIST *args) {
      invoking a getter or following an arithmetic reference. */
   SHELL_VAR *start = var_lookup("umin", shell_variables), *length = var_lookup("len", shell_variables);
   SHELL_VAR *ifs = var_lookup("IFS", shell_variables);
+  int full = args && args->word && !args->next && !strcmp(args->word->word, "full");
   long begin, count;
-  if (args || !local_scalar(start) || !local_scalar(length) || !local_scalar(ifs) ||
+  if ((args && !full) || !local_scalar(start) || !local_scalar(length) || !local_scalar(ifs) ||
       strcmp(ifs->value, " ") || !decimal_offset(start->value, &begin) ||
       !decimal_offset(length->value, &count) || count < 16384 || count > INT_MAX ||
-      begin > INT_MAX - count) return 1;
+      begin > INT_MAX - count || (full && begin != 0)) return 1;
   long end = begin + count;
   const char *names[] = {"_ble_highlight_layer_syntax1_table", "_ble_highlight_layer_syntax2_table",
                          "_ble_highlight_layer_syntax3_table"};
@@ -291,7 +292,7 @@ static int write_color_range(WORD_LIST *args) {
   for (int k = 0; k < 3; ++k) {
     SHELL_VAR *var = var_lookup(names[k], shell_variables);
     if (!var || local_p(var) || !(layers[k] = copyable_array(var)) ||
-        array_num_elements(layers[k]) < end) return 1;
+        array_num_elements(layers[k]) < end || (full && array_num_elements(layers[k]) != end)) return 1;
   }
   for (int k = 0; k < 3; ++k) {
     for (long i = begin; i < end; ++i) {
@@ -440,7 +441,7 @@ static char *doc[] = {"Succeed when NAME is a directly visible, ordinary global 
                       "--function-prefix prints matching visible functions as sorted NUL records.",
                       "--word-slice bounds|node copies a UTF-8 word for the active syntax highlighter.",
                       "--copy-cells SRC DST [SIZE [MAX_OLD_SIZE | BEGIN END COUNT]] copies dense indexed cells.",
-                      "--write-color-range streams the current cached paint range to the Rust transition reader.",
+                      "--write-color-range [full] streams a range or three complete color tables to Rust.",
                       "--clear-word-colors ARRAY BEGIN END fills a dense range with the default word color.",
                       "--splice-cells BEGIN OLD_END NEW_END ARRAY [LENGTH] shifts a dense editor array near its end.",
                       "Use suffix for OLD_END to refill from the corresponding prototype positions.",
@@ -449,5 +450,5 @@ static char *doc[] = {"Succeed when NAME is a directly visible, ordinary global 
 /* The loader requests a symbol tagged with the digest of its own executable. */
 struct builtin BLE_SCOPE_STRUCT = {
   "ble/builtin/visible-global", visible_global, BUILTIN_ENABLED, doc,
-  "ble/builtin/visible-global [--hidden-unset] NAME | --passive-reads [NAME ...] | --function-prefix PREFIX | --parse-tail OFFSET | --word-slice bounds|node | --copy-cells SRC DST [SIZE [MAX_OLD_SIZE | BEGIN END COUNT]] | --write-color-range | --clear-word-colors ARRAY BEGIN END | --splice-cells BEGIN OLD_END NEW_END ARRAY [LENGTH] | --import-rows [OFFSET COUNT REGEX REGEX REGEX]", 0
+  "ble/builtin/visible-global [--hidden-unset] NAME | --passive-reads [NAME ...] | --function-prefix PREFIX | --parse-tail OFFSET | --word-slice bounds|node | --copy-cells SRC DST [SIZE [MAX_OLD_SIZE | BEGIN END COUNT]] | --write-color-range [full] | --clear-word-colors ARRAY BEGIN END | --splice-cells BEGIN OLD_END NEW_END ARRAY [LENGTH] | --import-rows [OFFSET COUNT REGEX REGEX REGEX]", 0
 };

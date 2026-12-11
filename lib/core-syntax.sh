@@ -9593,6 +9593,15 @@ function ble/highlight/layer:syntax/.native-compose {
     local query='builtin printf "%s\n" "${_ble_highlight_layer_syntax1_table[*]}" \
       "${_ble_highlight_layer_syntax2_table[*]}" "${_ble_highlight_layer_syntax3_table[*]}" |
       "$_ble_base/bin/ble-native" highlight transitions "$len" 0 "${mode[@]}" 2>/dev/null'
+    if [[ ${_ble_syntax_scope_status-} == ready && $- != *[Tx]* ]] && ! shopt -q extdebug && ! shopt -q localvar_inherit 2>/dev/null &&
+        builtin ble/builtin/visible-global --passive-reads len query _ble_textmap_width_functions 2>/dev/null &&
+        [[ $len == [1-9]* && $len != *[!0-9]* ]] &&
+        ((len>=16384)) && builtin test "$_ble_textmap_width_functions" = "$(ble/textmap#update/.width-functions)"; then
+      query='{ builtin ble/builtin/visible-global --write-color-range full 2>/dev/null ||
+        builtin printf "%s\n" "${_ble_highlight_layer_syntax1_table[*]}" \
+          "${_ble_highlight_layer_syntax2_table[*]}" "${_ble_highlight_layer_syntax3_table[*]}"; } |
+        "$_ble_base/bin/ble-native" highlight transitions "$len" 0 "${mode[@]}" 2>/dev/null'
+    fi
     while :; do
       if ble/util/assign-array changes "$query"; then
         [[ ${changes[0]-} == 'styles '* ]] || break

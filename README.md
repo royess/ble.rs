@@ -33,7 +33,7 @@ The submodule override points the fork's relative `contrib` URL back to the upst
 
 On Linux, a C compiler and matching Bash development headers discoverable through `pkg-config bash` also build `ble-native-scope.so`. This adapter lets the editor check Bash's live variable table and find registered syntax and highlighting hooks during a large paste. With Rust available at build time, it also extracts text from large UTF-8 buffers for the Bash parser and filename highlighter using their current character offsets. For quoted arguments of at least 65,536 characters, it can copy changed entries from the Rust parser into Bash's syntax tables. When a small edit changes a long quoted argument, the adapter can shift existing Bash arrays in place and clear obsolete word colors. It loads only in the exact Bash executable used for the build. Other Bash builds use the shell's usual parser and variable access for these operations.
 
-During redraw the adapter also copies large, densely indexed glyph arrays directly between editor layers. For edits inside a long command it can stream the changed ranges of the three color tables to Rust, which computes the color transitions.
+During redraw the adapter also copies large, densely indexed glyph arrays directly between editor layers. For color updates of at least 16,384 characters, it can stream the three color tables to Rust. A full paste streams whole tables, and a subsequent edit can stream just the affected range.
 
 In the trial session, use `bleopt native_backend=bash` to select Bash and `bleopt native_backend=auto` to re-enable the helper. Run `exit` to leave the session.
 

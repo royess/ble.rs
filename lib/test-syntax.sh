@@ -243,7 +243,7 @@ fi
 (
   if (( _ble_bash >= 40400 )) &&
       { [[ $_ble_syntax_scope_status == ready ]] || ble/syntax/.enable-native-scope; }; then
-    ble/test/start-section 'ble/syntax/visible-global' 20
+    ble/test/start-section 'ble/syntax/visible-global' 21
     declare -g bletest_scope_value=global
     function scope-shadow {
       local bletest_scope_value
@@ -282,6 +282,22 @@ fi
                  builtin unset -f ble/cmdinfo/cmd:bletest/chroma && check-functions)'
       ble/test '(local -a hooks; builtin trap : CHLD; ! ble/syntax/.native-function-list hooks ble/cmdinfo/cmd:)'
       ble/test '(local -a hooks; function ble/util/compgen { :; }; ! ble/syntax/.native-function-list hooks ble/cmdinfo/cmd:)'
+    fi
+    if [[ $bletest_scope_help == *'--write-color-range [full]'* ]]; then
+      scope-write-full-colors() (
+        local umin=0 len=16384 IFS=' ' expected actual
+        ble/array#reserve-prototype "$len"
+        _ble_highlight_layer_syntax1_table=("${_ble_array_prototype[@]::len}")
+        _ble_highlight_layer_syntax2_table=("${_ble_highlight_layer_syntax1_table[@]}")
+        _ble_highlight_layer_syntax3_table=("${_ble_highlight_layer_syntax1_table[@]}")
+        _ble_highlight_layer_syntax1_table[0]=0 _ble_highlight_layer_syntax3_table[len-1]=42
+        expected=$(builtin printf '%s\n' "${_ble_highlight_layer_syntax1_table[*]}" \
+          "${_ble_highlight_layer_syntax2_table[*]}" "${_ble_highlight_layer_syntax3_table[*]}")
+        actual=$(builtin ble/builtin/visible-global --write-color-range full) && [[ $actual == "$expected" ]] || return 1
+        _ble_highlight_layer_syntax3_table[len]=suffix
+        ! actual=$(builtin ble/builtin/visible-global --write-color-range full) && [[ ! $actual ]]
+      )
+      ble/test 'scope-write-full-colors'
     fi
     if [[ $bletest_scope_help == *--copy-cells* ]]; then
       function scope-copy-cells {

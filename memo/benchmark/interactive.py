@@ -23,6 +23,8 @@ PASTE_START = b"\x1b[200~"
 PASTE_END = b"\x1b[201~"
 REPO_ROOT = Path(__file__).resolve().parents[2]
 PYTHON_SOURCE = (REPO_ROOT / "memo/benchmark/test_paste.py").read_bytes()
+# Python -c supplies no __file__. Let the pasted driver locate its fixtures.
+PYTHON_DRIVER = b'__file__ = "memo/benchmark/interactive.py"\n' + Path(__file__).read_bytes()
 
 # A complete clipboard-sized command with one literal Python argument.
 PYTHON_SHORT = b"""from collections import Counter
@@ -51,10 +53,10 @@ PYTHON_PROGRAM = (
 )
 
 
-def multiline(body, *, comment_marker=False):
+def multiline(body, *, comment_marker=False, marker=b"TAILENDPASTE"):
     # A final shell comment keeps single-command fixtures executable as written.
-    last_line = b"\n# TAILENDPASTE " if comment_marker else b"\nTAILENDPASTE "
-    return (PASTE_START + body + last_line + PASTE_END, b"TAILENDPASTE")
+    last_line = (b"\n# " if comment_marker else b"\n") + marker + b" "
+    return (PASTE_START + body + last_line + PASTE_END, marker)
 
 
 def bash_double_quote(source):
@@ -87,6 +89,9 @@ SCENARIOS = {
         + b" out", comment_marker=True),
     "python-source-c-double": multiline(
         b"PYTHONPATH=memo/benchmark python3 -c " + bash_double_quote(PYTHON_SOURCE) + b" out", comment_marker=True),
+    "python-driver-c-double": multiline(
+        b"python3 -c " + bash_double_quote(PYTHON_DRIVER) + b" --help", comment_marker=True,
+        marker=f"DRIVER-PASTE-{len(PYTHON_DRIVER)}".encode()),
     "unique": multiline(b"".join(f"echo line-{i} part-{i} value-{i}\n".encode() for i in range(256))),
     "file-args": multiline(b"".join(f"echo file{i:05} missing{i:05}\n".encode("ascii") for i in range(256))),
     "middle": multiline(b"echo word value\n" * 512),

@@ -5839,13 +5839,15 @@ function ble/syntax/parse/.template {
   IFS= builtin read -r header && [[ $header =~ $pattern ]] || return 1
   local n next wb wt nest child prev look pending first last spill comment nq na
   IFS=' ' builtin read -r n next wb wt nest child prev look pending first last spill comment nq na <<< "$header"
-  ((n>0&&n<=8192&&i+n<=i2&&next>0&&next<=1024&&
+  ((n>0&&n<=65536&&i+n<=i2&&next>0&&next<=1024&&
     wb>=-1&&wb<=i+n&&wt>=-1&&nest>=-1&&nest<=i+n&&child>=-1&&child<=i+n&&prev>=-1&&prev<=i+n&&
     look>=i&&look<=iN+2&&pending>=0&&pending<=1&&first>=-1&&first<=i+n&&last>=first&&last<=i+n&&
     nq>=0&&nq<=2*n&&na>=0&&na<=n)) || return 1
   [[ ${_ble_syntax_context_proc[next]-} && ( $spill == - || $spill != -* ) ]] || return 1
   if [[ ${1-} == quoted-argument ]]; then
     case ${text:i+n:1} in (''|' '|$'\t'|$'\n'|';'|'|'|'&') ;; (*) return 1 ;; esac
+  elif ((n>8192)); then
+    return 1
   fi
   local expected
   IFS= builtin read -r expected || return 1
@@ -6283,10 +6285,13 @@ function ble/syntax/parse {
         ((inest<0?(simple_retry=i+1024):(nested_retry=i+1024)))
       elif ((ctx==CTX_ARGX)) && [[ ! $_ble_local_lex_active && ! $nparam &&
              ${text:i:128} == *$'\n'* && ( ${text:i:1} == \' && ${text:i+1:256} != *\'* ||
-             ${text:i:1} == \" && $inest == -1 && $tprev == -1 && $((iN-i)) -le 8192 ) &&
+             ${text:i:1} == \" && $inest == -1 && $tprev == -1 && $((iN-i)) -le 65536 &&
+               ( $((iN-i)) -le 8192 || $text == *\"[\"\'\$]* ) ) &&
              $_ble_local_quoted_arg_tried != *"${text:i:1}"* ]]; then
         # A long argument may follow an assignment that ended the simple batch.
         # Adjacent quoted pieces still form one word, with a restart at each quote.
+        # Above 8 Ki characters, a single double-quoted span already batches
+        # its escapes cheaply. Nominate a larger frame only for possible joins.
         _ble_local_quoted_arg_tried+=${text:i:1}
         if [[ $- != *T* && $_ble_syntax_bash_histc12 == '!^' &&
               ${_ble_syntax_bash_command_BeginCtx[ctx]} == "$CTX_ARGI" &&

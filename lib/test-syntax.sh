@@ -245,7 +245,7 @@ fi
 # Escapes in a double quote create restart points even when the entire
 # embedded program is one shell word. Insert a quote inside the parsed span.
 if ((_ble_bash>=40400)); then
-  ble/test/start-section 'ble/syntax/quoted-escapes' 9
+  ble/test/start-section 'ble/syntax/quoted-escapes' 10
   (
     function quoted-tables {
       local bleopt_native_backend=$1
@@ -296,6 +296,15 @@ if ((_ble_bash>=40400)); then
       before=$prefix$quoted_join$'\n'$quoted_body'print(len(rows))" out'
       after=${before::at}\\${before:at}
       ble/test '((${#before}>8192)) && expected=$(quoted-tables bash) &&
+                actual=$(quoted-tables auto) && [[ $actual == "$expected" ]]'
+      # Reopen the same shell argument sixteen times. Edit the eighth join.
+      ble/string#repeat 'row = [\"name\", 42]'$'\n' 32
+      ble/string#repeat "$ret$quoted_join" 8
+      middle='VAR=1 python3 -c "'$'\n'$ret
+      before=$middle$ret'pass" out'
+      at=$((${#middle}-${#quoted_join}))
+      after=${before::at}\\${before:at}
+      ble/test '((${#before}>8192&&${#before}<65536)) && expected=$(quoted-tables bash) &&
                 actual=$(quoted-tables auto) && [[ $actual == "$expected" ]]'
       # A shell expansion between literal pieces must leave the series before
       # calling its loader. Observe the new quote handler at subsequent offsets.

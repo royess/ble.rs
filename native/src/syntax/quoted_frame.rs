@@ -3,9 +3,20 @@
 use super::*;
 
 const DOUBLE_SPECIALS: &str = "$\"`\\!";
+const SMALL_FRAME: usize = 8192;
+const MAX_QUOTED_CHARS: usize = 65_536;
+const MIN_LARGE_JOINS: usize = 8;
+const RESTARTS_PER_JOIN: usize = 1024;
 
-fn parse_argument(db: &mut Store, chars: &[char], base: usize, cur: &mut State, limit: usize) -> Option<()> {
+fn parse_argument(
+    db: &mut Store,
+    chars: &[char],
+    base: usize,
+    cur: &mut State,
+    limit: usize,
+) -> Option<usize> {
     let available = &chars[..limit.min(chars.len())];
+    let mut joins = 0;
     loop {
         let rest = available.get(cur.i - base..)?;
         let first = *rest.first()?;
@@ -41,8 +52,11 @@ fn parse_argument(db: &mut Store, chars: &[char], base: usize, cur: &mut State, 
             }
         }
         let tail = &chars[cur.i - base..];
-        if cur.ctx != CTX_QUOT && (tail.is_empty() || super::super::word_boundary(tail[0])) {
-            return cur.endword(db, tail, &mut [-1, -1]).then_some(());
+        if cur.ctx != CTX_QUOT {
+            if tail.is_empty() || super::super::word_boundary(tail[0]) {
+                return cur.endword(db, tail, &mut [-1, -1]).then_some(joins);
+            }
+            joins += 1;
         }
     }
 }
@@ -53,18 +67,33 @@ pub(in super::super) fn argument_frame(args: &[&str]) -> io::Result<()> {
     };
     let start = number(start)?;
     let limit = number(limit)?;
-    if limit > 8192 || start > i32::MAX as usize - 8193 || *prev != "-1" {
+    if limit > MAX_QUOTED_CHARS || start > i32::MAX as usize - limit - 1 || *prev != "-1" {
         return Err(err());
     }
     let mut text = String::new();
     io::stdin()
         .lock()
-        .take(4 * 8193 + 1)
+        .take((4 * (limit + 1) + 1) as u64)
         .read_to_string(&mut text)?;
     if !matches!(*encoding, "utf8" | "ascii") || (*encoding == "ascii" && !text.is_ascii()) {
         return Err(err());
     }
     let chars: Vec<_> = text.chars().collect();
+    if chars.len() > limit + 1 {
+        return Err(err());
+    }
+    // One long quoted run already batches escapes. Avoid building four
+    // tables unless repeated joins can amortize their import into Bash.
+    if limit > SMALL_FRAME {
+        let possible_joins = chars
+            .windows(2)
+            .filter(|s| matches!(s[0], '"' | '\'') && matches!(s[1], '"' | '\'' | '$'))
+            .count();
+        let backslashes = text.bytes().filter(|&b| b == b'\\').count();
+        if possible_joins < MIN_LARGE_JOINS || backslashes > possible_joins * RESTARTS_PER_JOIN {
+            return Err(err());
+        }
+    }
     let mut cur = State {
         i: start,
         ctx: CTX_ARGX,
@@ -75,11 +104,18 @@ pub(in super::super) fn argument_frame(args: &[&str]) -> io::Result<()> {
         prev: -1,
         look: look.parse().map_err(|_| err())?,
     };
-    if !(-1..=start as i64).contains(&cur.child) || !(-1..=start as i64 + 8193).contains(&cur.look) {
+    if !(-1..=start as i64).contains(&cur.child)
+        || !(-1..=start as i64 + limit.max(SMALL_FRAME) as i64 + 1).contains(&cur.look)
+    {
         return Err(err());
     }
     let mut db = Store::default();
-    parse_argument(&mut db, &chars, start, &mut cur, limit).ok_or_else(err)?;
+    let joins = parse_argument(&mut db, &chars, start, &mut cur, limit).ok_or_else(err)?;
+    if limit > SMALL_FRAME
+        && (joins < MIN_LARGE_JOINS || db.rows[0].len() > joins * RESTARTS_PER_JOIN)
+    {
+        return Err(err());
+    }
     if cur.i < start + 256 || cur.wb >= 0 || cur.nest >= 0 {
         return Err(err());
     }

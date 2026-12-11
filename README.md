@@ -59,6 +59,8 @@ Use `--scenario source-array` to paste the editor's 100-line emoji data file. It
 
 To see where a paste spends its time on Bash 5 or later, profile one build in its default configuration. The columns time the parser, syntax highlighting, text layout, edit-buffer replacement and the full textarea render during the same paste-to-ready interval. Render time includes work done by the parser, highlighter and layout during redraw, so these columns overlap. The elapsed time also includes terminal I/O and key handling. Use the regular benchmark for speedup comparisons, since the probes add overhead.
 
+For multiline Python commands, `native_read_s` measures the time the native paste reader spends reading and decoding the terminal packet. `native_dispatch_s` measures delivery of that packet to the editor's paste widget, including the buffer edit. Each column reads zero when that path is unused.
+
 ```bash
 python3 memo/benchmark/interactive.py out --profile-paste --rounds 3 \
   --scenario source --scenario python-c --scenario python-c-double --scenario python-heredoc

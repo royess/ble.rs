@@ -115,12 +115,17 @@ PASTE_PHASES = {
     "buffer_edit": "ble-edit/content/replace",
     "render": "ble/textarea#render",
 }
+# Older builds and the Bash reader can replay the same paste without these.
+NATIVE_INPUT_PHASES = {
+    "native_read": "ble/decode/.read-terminal-paste",
+    "native_dispatch": "ble/widget/bracketed-paste/consume-native",
+}
 
 
 def phase_probes():
     init = 'ble-import lib/core-syntax || exit 1\nexec {benchmark_fd}> "$HOME/phases"\n'
-    for label, fn in PASTE_PHASES.items():
-        init += f"""ble/function#copy {fn} benchmark/{label} || exit 1
+    for label, fn in {**PASTE_PHASES, **NATIVE_INPUT_PHASES}.items():
+        probe = f"""ble/function#copy {fn} benchmark/{label} || exit 1
 function {fn} {{
   local benchmark_started=$EPOCHREALTIME
   benchmark/{label} "$@"
@@ -129,6 +134,7 @@ function {fn} {{
   return "$benchmark_status"
 }}
 """
+        init += f"if ble/is-function {fn}; then\n{probe}fi\n" if label in NATIVE_INPUT_PHASES else probe
     return init
 
 
@@ -234,12 +240,13 @@ def main():
             (wide / f"dir{i:05}").mkdir()
         # Without a distinct prefix the first cd Tab can just insert "dir0".
         (wide / "other").mkdir()
-        columns = ["elapsed", *PASTE_PHASES] if args.profile_paste else ["baseline", "control", "modified"]
+        columns = (["elapsed", *PASTE_PHASES, *NATIVE_INPUT_PHASES] if args.profile_paste
+                   else ["baseline", "control", "modified"])
         print("scenario", "round", *(f"{name}_s" for name in columns), sep="\t", flush=True)
         for scenario in scenarios:
             for r in range(args.rounds):
                 if args.profile_paste:
-                    phases = dict.fromkeys(PASTE_PHASES, 0.0)
+                    phases = dict.fromkeys(columns[1:], 0.0)
                     with tempfile.TemporaryDirectory(dir=tmp) as home:
                         elapsed = measure(work, Path(home), builds[0], scenario, phases=phases)
                     print(scenario, r + 1, *(f"{s:.6f}" for s in (elapsed, *phases.values())), sep="\t", flush=True)

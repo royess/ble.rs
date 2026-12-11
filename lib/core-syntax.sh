@@ -8858,7 +8858,7 @@ function ble/highlight/layer:syntax/.paint-glyphs {
   for g in "${colors[@]}"; do
     ret=${_ble_color_g2sgr[g]}
     [[ $ret ]] || ble/color/g2sgr "$g"
-    styles+=("$ret")
+    styles[${#styles[@]}]=$ret
   done
   local IFS=$'\037'
   ble/util/assign/consume 'builtin printf "%s\0%s" "${changes[1]}" "${_ble_highlight_layer_plain_buff[*]}" |

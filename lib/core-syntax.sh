@@ -5508,6 +5508,8 @@ function ble/syntax/parse/.native {
         [[ $reserved == *" ${BASH_ALIASES[$name]} "* ]] && ble/array#push args "$name"
       done
     fi
+  elif [[ $op == quoted ]]; then
+    args=("$inest" "$tprev" "$ATTR_QESC" "${_ble_syntax_bash_chars[CTX_QUOT]}")
   else
     local delimiter
     ble/syntax:bash/ctx-heredoc-word/unescape-delimiter "${nparam:2}"
@@ -5936,7 +5938,7 @@ function ble/syntax/parse {
   local -a _ble_local_templates=()
   local _ble_local_plan_dir= _ble_local_plan_flags= _ble_local_plan_nounset=0
   local _ble_local_lex_wait=0 _ble_local_lex_tried= _ble_local_lex_active= _ble_local_encoding=ascii _ble_local_uchar=$'\360\237\230\200'
-  local native= simple_retry=$i1 nested_retry=$i1 here_retry=$i1
+  local native= simple_retry=$i1 nested_retry=$i1 here_retry=$i1 quote_retry=$i1
   if ((_ble_bash>=40400&&i2-i1>=1024)) &&
        [[ $bleopt_native_backend == auto && $_ble_syntax_lang == bash && ! $bleopt_syntax_debug &&
           -x $_ble_base/bin/ble-native ]] && ! shopt -q nocasematch && ble/syntax/parse/.template-grammar check; then
@@ -5954,6 +5956,13 @@ function ble/syntax/parse {
       elif ((i>=here_retry&&ctx==CTX_HERE0)); then
         ble/syntax/parse/.native heredoc && continue
         here_retry=$((i+1024))
+      elif ((ctx==CTX_QUOT&&i>=quote_retry&&wtype==-1)) && [[ ! $nparam && ${text:i:1} == '\' ]]; then
+        # Short quoted words are cheaper in Bash. Batch dense escape runs,
+        # such as the string literals of an embedded Python program.
+        if [[ ${text:i:256} == *'\'*'\'*'\'*'\'* ]] && ble/syntax/parse/.template-grammar check; then
+          ble/syntax/parse/.native quoted && continue
+        fi
+        quote_retry=$((i+1024))
       fi
     fi
     # A short unsupported preamble often leads straight into a supported

@@ -282,6 +282,46 @@ fn heredoc(batch: &mut Batch, text: &str, args: &[&str]) -> io::Result<()> {
     Ok(())
 }
 
+// Bash has already opened the double quote. Record a restart point at each
+// escape or run of ordinary characters, leaving the next expansion or closing
+// delimiter for its live context handler.
+fn quoted(batch: &mut Batch, text: &str, args: &[&str]) -> io::Result<()> {
+    let [nest, prev, escape, specials] = args else {
+        return Err(invalid());
+    };
+    let (nest, prev, escape) = (num(nest)?, num(prev)?, num(escape)?);
+    // Other history characters may change the meaning of a bracket class.
+    if !matches!(*specials, "$\"`\\" | "$\"`\\!") {
+        return Err(invalid());
+    }
+    let mut rest = text;
+    while !rest.is_empty() {
+        let (bytes, len, attr) = if let Some(after) = rest.strip_prefix('\\') {
+            let Some(c) = after.chars().next() else { break };
+            let attr = if matches!(c, '\\' | '`' | '$' | '\n' | '"') {
+                escape
+            } else {
+                batch.ctx
+            };
+            (1 + c.len_utf8(), 2, attr)
+        } else {
+            let bytes = rest.find(|c| specials.contains(c)).unwrap_or(rest.len());
+            if bytes == 0 {
+                break;
+            }
+            (bytes, rest[..bytes].chars().count(), batch.ctx)
+        };
+        if batch.size + len > batch.limit {
+            break;
+        }
+        batch.stat(nest, prev, "none");
+        batch.attr.push(batch.size, attr);
+        batch.size += len;
+        rest = &rest[bytes..];
+    }
+    Ok(())
+}
+
 // A lexical hint describes one possible step. The same character can open
 // a comment, be quoted or be literal here-document data. Bash selects a
 // hint using the real parser state at its original character position.
@@ -556,6 +596,7 @@ pub fn run(args: &[OsString]) -> io::Result<()> {
     match *op {
         "simple" => batch.simple(&text, mode_args)?,
         "heredoc" => heredoc(&mut batch, &text, mode_args)?,
+        "quoted" => quoted(&mut batch, &text, mode_args)?,
         _ => return Err(invalid()),
     }
     if batch.size < MIN_BATCH {

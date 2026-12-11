@@ -148,6 +148,28 @@ if ((_ble_bash>=40400)); then
 fi
 
 
+# Escapes in a double quote create restart points even when the entire
+# embedded program is one shell word. Insert a quote inside the parsed span.
+if ((_ble_bash>=40400)); then
+  ble/test/start-section 'ble/syntax/quoted-escapes' 1
+  (
+    function quoted-tables {
+      local bleopt_native_backend=$1
+      ble/syntax/initialize-vars
+      ble/syntax/parse "$before" ''
+      declare -p "${_ble_syntax_VARNAMES[@]}"
+      ble/syntax/parse "$after" '' "$at" "$((at+1))" "$at"
+      declare -p "${_ble_syntax_VARNAMES[@]}"
+    }
+    ble/string#repeat 'row \" \\ \$ \` \q \界 '$'\\\n' 80
+    before='echo "'$ret'${HOME}" tail'
+    at=$((${#before}/2))
+    after=${before::at}'"'${before:at}
+    ble/test 'expected=$(quoted-tables bash) && actual=$(quoted-tables auto) && [[ $actual == "$expected" ]]'
+  )
+  ble/test/end-section
+fi
+
 # Compare a reusable function-body template, including a dirty insertion
 # in front of an existing command and a callback that changes later syntax.
 if ((_ble_bash>=40400)); then

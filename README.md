@@ -44,11 +44,11 @@ python3 memo/benchmark/interactive.py /path/to/previous/out out \
 
 Use `--scenario queued` to send the next keystroke together with the end of the paste. Use `--scenario paced` to send a paste in two pieces with a 60 ms gap. The reported time includes that gap.
 
-To measure a single shell command containing a multiline Python program, run both cases below. They paste the same 391-line program as a single-quoted argument to `python3 -c` and as a quoted heredoc to `python3 -`. Timing ends while the command is still in the editor, before Python starts.
+These cases paste the same 391-line Python program in one shell command. `python-c` uses a single-quoted argument, `python-c-double` uses a double-quoted argument with escaped quotation marks, and `python-heredoc` uses a quoted heredoc. Timing ends while the command is still in the editor, before Python starts.
 
 ```bash
 python3 memo/benchmark/interactive.py out --rounds 5 \
-  --scenario python-c --scenario python-heredoc
+  --scenario python-c --scenario python-c-double --scenario python-heredoc
 ```
 
 The tab-separated output reports the baseline, control and modified times in seconds for the paired comparison used by [fast-anything](https://github.com/EL4CTEO/fast-anything).

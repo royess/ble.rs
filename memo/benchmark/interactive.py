@@ -21,7 +21,7 @@ PROMPT = b"BENCH-work>"
 PASTE_START = b"\x1b[200~"
 PASTE_END = b"\x1b[201~"
 
-# Keep the Python input identical in the long argument and the heredoc.
+# All three shell quoting forms pass the same program to Python.
 PYTHON_PROGRAM = (
     b"rows = [\n"
     + b"".join(f'    ("sensor-{i % 16:02d}", {i}),\n'.encode("ascii") for i in range(384))
@@ -45,6 +45,8 @@ SCENARIOS = {
     "chinese": (b"\x1b[200~cat <<'EOF'\n" + "这是中文测试。\n".encode() * 512
                 + b"EOF\nTAILENDPASTE \x1b[201~", b"TAILENDPASTE"),
     "python-c": multiline(b"python3 -c '" + PYTHON_PROGRAM + b"'", comment_marker=True),
+    "python-c-double": multiline(
+        b'python3 -c "' + PYTHON_PROGRAM.replace(b'"', b'\\"') + b'"', comment_marker=True),
     "python-heredoc": multiline(b"python3 - <<'PY'\n" + PYTHON_PROGRAM + b"PY", comment_marker=True),
     "unique": multiline(b"".join(f"echo line-{i} part-{i} value-{i}\n".encode() for i in range(256))),
     "file-args": multiline(b"".join(f"echo file{i:05} missing{i:05}\n".encode("ascii") for i in range(256))),

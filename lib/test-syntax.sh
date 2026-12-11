@@ -230,7 +230,7 @@ fi
 # Escapes in a double quote create restart points even when the entire
 # embedded program is one shell word. Insert a quote inside the parsed span.
 if ((_ble_bash>=40400)); then
-  ble/test/start-section 'ble/syntax/quoted-escapes' 1
+  ble/test/start-section 'ble/syntax/quoted-escapes' 4
   (
     function quoted-tables {
       local bleopt_native_backend=$1
@@ -244,6 +244,26 @@ if ((_ble_bash>=40400)); then
     before='echo "'$ret'${HOME}" tail'
     at=$((${#before}/2))
     after=${before::at}'"'${before:at}
+    ble/test 'expected=$(quoted-tables bash) && actual=$(quoted-tables auto) && [[ $actual == "$expected" ]]'
+    # shlex.quote joins closed quoted pieces into one shell argument. Edits
+    # at a piece boundary must resume with the same word and previous sibling.
+    ble/string#repeat $'row 界\n' 200
+    prefix="VAR=1 python3 -c '$ret'"
+    before=$prefix"\"'\"''\"end\" out"
+    at=${#prefix}
+    after=${before::at}"'"${before:at}
+    ble/test 'expected=$(quoted-tables bash) && actual=$(quoted-tables auto) && [[ $actual == "$expected" ]]'
+    before=$prefix'"$HOME" out'
+    after=${before::at}"'"${before:at}
+    ble/test 'expected=$(quoted-tables bash) && actual=$(quoted-tables auto) && [[ $actual == "$expected" ]]'
+    ble/function#copy ble/syntax:bash/check-quotes ble/test/stock-check-quotes
+    function ble/syntax:bash/check-quotes {
+      local start=$i
+      ble/test/stock-check-quotes "$@" || return 1
+      _ble_syntax_attr[start]=$_ble_attr_ERR
+    }
+    before=$prefix"\"'\"'' out"
+    after=${before::at}"'"${before:at}
     ble/test 'expected=$(quoted-tables bash) && actual=$(quoted-tables auto) && [[ $actual == "$expected" ]]'
   )
   ble/test/end-section

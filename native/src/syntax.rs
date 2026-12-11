@@ -181,18 +181,7 @@ impl Batch {
                     let mut after_colon = false;
                     for (k, c) in word.chars().enumerate() {
                         if k > 0 && (after_colon || c == ':') {
-                            let i = self.pos() + k as isize;
-                            self.look = self.look.max(i + 1);
-                            self.stat.push(
-                                self.size + k,
-                                format_args!(
-                                    "{word_type} {k} {} {} -1 {} none {}",
-                                    self.ctx,
-                                    distance(i, nest),
-                                    distance(i, self.child),
-                                    self.look - i
-                                ),
-                            );
+                            self.word_stat(k, word_type, nest);
                             self.attr.push(self.size + k, word_type);
                         }
                         after_colon = c == ':';
@@ -219,6 +208,79 @@ impl Batch {
         }
         Ok(())
     }
+
+    // Inside an unfinished word Bash stores its outer context and sibling.
+    fn word_stat(&mut self, offset: usize, word_type: isize, nest: isize) {
+        let i = self.pos() + offset as isize;
+        self.look = self.look.max(i + 1);
+        self.stat.push(
+            self.size + offset,
+            format_args!(
+                "{word_type} {offset} {} {} -1 {} none {}",
+                self.ctx,
+                distance(i, nest),
+                distance(i, self.child),
+                self.look - i
+            ),
+        );
+    }
+
+    // A shell-quoted script can contain many adjacent literal pieces. They
+    // share one argument node but each opening quote is a parser restart.
+    fn quoted_argument(&mut self, text: &str, args: &[&str]) -> io::Result<()> {
+        let [nest, prev, argi, qdel, quot, specials] = args else {
+            return Err(invalid());
+        };
+        let (nest, prev, argi, qdel, quot) =
+            (num(nest)?, num(prev)?, num(argi)?, num(qdel)?, num(quot)?);
+        let mut rest = text;
+        let mut offset = 0;
+        self.stat(nest, prev, "none");
+        while rest.starts_with(['\'', '"']) {
+            let (part, tail) = literal_quote(rest, specials).ok_or_else(invalid)?;
+            let len = part.chars().count();
+            if offset + len > self.limit {
+                return Err(invalid());
+            }
+            if offset > 0 {
+                self.word_stat(offset, argi, nest);
+            }
+            self.attr.push(offset, qdel);
+            if len > 2 {
+                self.attr.push(offset + 1, quot);
+            }
+            offset += len;
+            self.attr.push(offset - 1, qdel);
+            rest = tail;
+        }
+        if offset == 0 || !(rest.is_empty() || rest.starts_with(word_boundary)) {
+            return Err(invalid());
+        }
+        self.size = offset;
+        let end = self.pos();
+        self.tree.push(
+            offset - 1,
+            format_args!("{argi} {offset} -1 {} - ", distance(end, self.child)),
+        );
+        self.first_word = end;
+        self.last_word = end;
+        self.child = end;
+        Ok(())
+    }
+}
+
+/// Split off one closed quoted piece with no expansion or escape handling.
+fn literal_quote<'a>(text: &'a str, specials: &str) -> Option<(&'a str, &'a str)> {
+    let q = text.as_bytes()[0] as char;
+    let close = text[1..].find(q)? + 1;
+    if q == '"' && text[1..close].contains(|c| specials.contains(c)) {
+        return None;
+    }
+    Some(text.split_at(close + 1))
+}
+
+fn word_boundary(c: char) -> bool {
+    matches!(c, ' ' | '\t' | '\n' | ';' | '|' | '&')
 }
 
 // Recognize whole literal words only. Expansions, incomplete quotes and
@@ -228,21 +290,15 @@ fn literal_word<'a>(
     specials: &str,
     double_quote_specials: &str,
 ) -> Option<(&'a str, &'a str, bool)> {
-    let delimiter = |c| matches!(c, ' ' | '\t' | '\n' | ';' | '|' | '&');
     let quoted = text.starts_with(['\'', '"']);
     let end = if quoted {
-        let q = text.as_bytes()[0] as char;
-        let close = text[1..].find(q)? + 1;
-        if q == '"' && text[1..close].contains(|c| double_quote_specials.contains(c)) {
+        let (part, tail) = literal_quote(text, double_quote_specials)?;
+        if !tail.is_empty() && !tail.starts_with(word_boundary) {
             return None;
         }
-        let tail = &text[close + 1..];
-        if !tail.is_empty() && !tail.starts_with(delimiter) {
-            return None;
-        }
-        close + 1
+        part.len()
     } else {
-        let end = text.find(delimiter).unwrap_or(text.len());
+        let end = text.find(word_boundary).unwrap_or(text.len());
         if text[..end].contains(|c| (c != ':' && specials.contains(c)) || c == '=' || c == '+') {
             return None;
         }
@@ -598,6 +654,7 @@ pub fn run(args: &[OsString]) -> io::Result<()> {
     let mut out = io::BufWriter::new(io::stdout().lock());
     match *op {
         "simple" => batch.simple(&text, mode_args)?,
+        "quoted-argument" => batch.quoted_argument(&text, mode_args)?,
         "heredoc" => heredoc(&mut batch, &text, mode_args)?,
         "quoted" => quoted(&mut batch, &text, mode_args)?,
         _ => return Err(invalid()),

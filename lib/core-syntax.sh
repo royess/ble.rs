@@ -5562,12 +5562,14 @@ function ble/syntax/parse/.native {
   local op=$1 encoding=ascii uchar=$'\360\237\230\200'
   if ble/util/is-unicode-output && ((${#uchar}==1)); then encoding=utf8; fi
   local -a args
-  if [[ $op == simple ]]; then
-    local comment=-1
-    shopt -q interactive_comments && comment=$ATTR_COMMENT
+  if [[ $op == simple || $op == quoted-argument ]]; then
     local tprev0=$tprev tprev=$tprev
     ble/syntax/parse/nest-reset-tprev
     ((tprev==tprev0)) || return 1
+  fi
+  if [[ $op == simple ]]; then
+    local comment=-1
+    shopt -q interactive_comments && comment=$ATTR_COMMENT
     # These command names change the grammar in ctx-command/check-word-end.
     # An alias that expands verbatim to one of them needs the Bash parser too.
     local reserved=' [[ { } ! time function if while until for select case then elif else do done fi esac coproc declare readonly typeset local export alias eval '
@@ -5580,6 +5582,8 @@ function ble/syntax/parse/.native {
         [[ $reserved == *" ${BASH_ALIASES[$name]} "* ]] && ble/array#push args "$name"
       done
     fi
+  elif [[ $op == quoted-argument ]]; then
+    args=("$inest" "$tprev" "$CTX_ARGI" "$ATTR_QDEL" "$CTX_QUOT" "${_ble_syntax_bash_chars[CTX_QUOT]}")
   elif [[ $op == quoted ]]; then
     args=("$inest" "$tprev" "$ATTR_QESC" "${_ble_syntax_bash_chars[CTX_QUOT]}")
   else
@@ -5676,7 +5680,7 @@ function ble/syntax/parse/.mixed-ready {
 
 # A replacement can keep its registered name. Capture each entry point once
 # in the running Bash's declaration format, including word-end handlers.
-_ble_syntax_plan_handler_names=(ble/syntax/highlight/vartype ble/variable#load-user-state ble/alias#expand)
+_ble_syntax_plan_handler_names=(ble/syntax/highlight/vartype ble/variable#load-user-state ble/alias#expand ble/syntax:bash/check-quotes)
 if ((_ble_bash>=40400)); then
   function ble/syntax/parse/.save-handlers {
     local IFS=' ' fn
@@ -6150,7 +6154,7 @@ function ble/syntax/parse {
   local _ble_local_plan_dir= _ble_local_plan_flags= _ble_local_plan_nounset=0
   local _ble_local_lex_after=$i1 _ble_local_lex_wait=0 _ble_local_lex_tried= _ble_local_lex_active= _ble_local_encoding=ascii _ble_local_uchar=$'\360\237\230\200'
   local _ble_local_tmpfile
-  local _ble_local_value_rules= _ble_local_mixed_mode=
+  local _ble_local_value_rules= _ble_local_mixed_mode= _ble_local_quoted_arg_tried=
   local native= _ble_local_native_scope= simple_retry=$i1 nested_retry=$i1 here_retry=$i1 quote_retry=$i1 _ble_local_indexed_retry=$i1 _ble_local_indexed_nest=-1
   if ((_ble_bash>=40400&&i2-i1>=1024)) &&
        [[ $bleopt_native_backend == auto && $_ble_syntax_lang == bash && ! $bleopt_syntax_debug &&
@@ -6200,6 +6204,24 @@ function ble/syntax/parse {
           esac
         fi
         ((inest<0?(simple_retry=i+1024):(nested_retry=i+1024)))
+      elif ((ctx==CTX_ARGX)) && [[ ! $_ble_local_quoted_arg_tried && ! $_ble_local_lex_active &&
+             ! $nparam && ${text:i:1} == \' && ${text:i:128} == *$'\n'* && ${text:i+1:256} != *\'* ]]; then
+        # A long argument may follow an assignment that ended the simple batch.
+        # Adjacent quoted pieces still form one word, with a restart at each quote.
+        _ble_local_quoted_arg_tried=1
+        if [[ $- != *T* && $_ble_syntax_bash_histc12 == '!^' &&
+              ${_ble_syntax_bash_command_BeginCtx[ctx]} == "$CTX_ARGI" &&
+              ${_ble_syntax_bash_command_EndWtype[ctx]} == "$CTX_ARGI" && ! ${_ble_syntax_bash_command_Expect[ctx]} ]] &&
+             ! shopt -q extdebug &&
+             ble/syntax/parse/.indexed-grammar && ble/syntax/parse/.template-grammar plan; then
+          ble/util/assign/mktmp
+          if builtin trap -p DEBUG RETURN ERR CHLD >| "$_ble_local_tmpfile" && [[ ! -s $_ble_local_tmpfile ]] &&
+               ble/syntax/parse/.native quoted-argument; then
+            ble/util/assign/rmtmp
+            continue
+          fi
+          ble/util/assign/rmtmp
+        fi
       elif ((i>=here_retry&&ctx==CTX_HERE0)); then
         ble/syntax/parse/.native heredoc && continue
         here_retry=$((i+1024))

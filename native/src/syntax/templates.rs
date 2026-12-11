@@ -31,6 +31,8 @@ struct Hint {
 struct Model {
     chars: Vec<char>,
     hints: Vec<Hint>,
+    word_specials: HashSet<char>,
+    expr_specials: HashSet<char>,
     end: usize,
 }
 #[derive(Clone, Copy, Default)]
@@ -158,10 +160,18 @@ impl Model {
         Some(e)
     }
 }
+#[derive(Clone, Copy)]
+#[repr(u8)]
+enum Access {
+    Read,
+    Write,
+    Arithmetic,
+}
+
 #[derive(Default)]
 struct Store {
     rows: [BTreeMap<usize, String>; 4],
-    resolved: Vec<(usize, String, bool)>,
+    resolved: Vec<(usize, String, Access)>,
     version: i64,
     observed_words: HashSet<String>,
     used_comment: bool,
@@ -189,7 +199,7 @@ impl Store {
     fn cell(&self, tab: usize, pos: usize) -> String {
         self.rows[tab].get(&pos).cloned().unwrap_or_default()
     }
-    fn variable(&mut self, chars: &[char], pos: usize, write: bool) -> Option<()> {
+    fn variable(&mut self, chars: &[char], pos: usize, access: Access) -> Option<()> {
         let name: String = chars.iter().collect();
         if name.starts_with("_ble_syntax_")
             || name.starts_with("_ble_local_")
@@ -212,7 +222,7 @@ impl Store {
         {
             return None;
         }
-        self.resolved.push((pos, name, write));
+        self.resolved.push((pos, name, access));
         self.put(2, pos, ATTR_VAR);
         Some(())
     }
@@ -418,6 +428,32 @@ fn delimiter(c: Option<&char>) -> bool {
     matches!(c, None | Some(' ' | '\t' | '\n' | ';' | '&' | '|'))
 }
 
+fn skip_horizontal(chars: &[char], mut at: usize, limit: usize) -> usize {
+    while at < limit && matches!(chars[at], ' ' | '\t') {
+        at += 1;
+    }
+    at
+}
+// Accept the identifier and optional empty argument list only when the body
+// starts with a delimited brace. The live parser checks the resulting parent.
+fn function_brace(chars: &[char], end: usize, limit: usize) -> Option<(usize, usize, usize)> {
+    let left = skip_horizontal(chars, end, limit);
+    let after = if chars.get(left..left + 2) == Some(&['(', ')']) {
+        left + 2
+    } else {
+        left
+    };
+    let brace = skip_horizontal(chars, after, limit);
+    if brace < limit
+        && chars[brace] == '{'
+        && matches!(chars.get(brace + 1), Some(' ' | '\t' | '\n'))
+    {
+        Some((left, after, brace))
+    } else {
+        None
+    }
+}
+
 fn function_name(
     db: &mut Store,
     m: &Model,
@@ -430,17 +466,11 @@ fn function_name(
     let chars = &m.chars;
 
     let mut end = p;
-    let plain = |c: char| c.is_ascii_alphanumeric() || "_./-".contains(c);
+    let plain = |c: char| c.is_ascii_alphanumeric() || "_./-#".contains(c);
     while end < m.end && (plain(chars[end]) || chars[end] == ':') {
         end += 1;
     }
-    let mut brace = end;
-    while brace < m.end && matches!(chars[brace], ' ' | '\t') {
-        brace += 1;
-    }
-    if chars.get(brace) != Some(&'{') || !matches!(chars.get(brace + 1), Some(' ' | '\t' | '\n')) {
-        return None;
-    }
+    let (left, after, brace) = function_brace(chars, end, m.end)?;
     let child = cur.child;
     let start = cur.i;
     cur.wb = start as i64;
@@ -470,10 +500,15 @@ fn function_name(
     cur.child = cur.i as i64;
     cur.reset(db)?;
     changed_word(count, cur.i);
-    if end < brace {
+    if end < left {
         db.put(2, base + end, CTX_FNAMEX);
     }
-    cur.i = base + brace;
+    if after > left {
+        db.put(2, base + left, ATTR_DEL);
+        cur.i = base + after;
+    } else {
+        cur.i = base + brace;
+    }
     cur.ctx = CTX_CMDXC;
     cur.look = cur.look.max(cur.i as i64 + 1);
     return Some(());
@@ -690,6 +725,58 @@ fn compound(
     }
     Some(())
 }
+// At the beginning of a word Bash checks for assignments and array subscripts
+// before consuming plain text. A bare '+' after an identifier adds lookahead
+// even when no assignment follows, so leave that prefix to the live parser.
+fn ambiguous_prefix(chars: &[char]) -> bool {
+    if !matches!(chars.first(), Some(c) if c.is_ascii_alphabetic() || *c=='_') {
+        return false;
+    }
+    let name_end = chars
+        .iter()
+        .take_while(|c| c.is_ascii_alphanumeric() || **c == '_')
+        .count();
+    matches!(chars.get(name_end), Some('=' | '+' | '['))
+}
+fn word_piece(
+    db: &mut Store,
+    m: &Model,
+    base: usize,
+    cur: &mut State,
+    wordstart: bool,
+) -> Option<()> {
+    let p = cur.i - base;
+    let chars = &m.chars;
+    let c = chars[p];
+    if wordstart && (matches!(c, '#' | ']') || ambiguous_prefix(&chars[p..])) {
+        return None;
+    }
+    let (len, color) = match c {
+        ':' if chars.get(p + 1) != Some(&'~') => (1, None),
+        '*' | '?' if chars.get(p + 1) != Some(&'(') => {
+            let uncolored = matches!(cur.ctx, CTX_VRHS | CTX_ARGVR | CTX_ARGER);
+            (1, if uncolored { None } else { Some(ATTR_GLOB) })
+        }
+        '\\' if chars.get(p + 1).is_some() && chars[p + 1] != '\n' => (2, Some(ATTR_QESC)),
+        _ if !m.word_specials.contains(&c) => (
+            chars[p..]
+                .iter()
+                .take_while(|c| !m.word_specials.contains(c))
+                .count(),
+            None,
+        ),
+        _ => return None,
+    };
+    if p + len > m.end || matches!(chars.get(p + len), Some('<' | '>')) {
+        return None;
+    }
+    if wordstart {
+        cur.push_word();
+    }
+    db.put(2, cur.i, color.unwrap_or(cur.ctx));
+    cur.i += len;
+    Some(())
+}
 fn word_token(
     db: &mut Store,
     m: &Model,
@@ -720,6 +807,43 @@ fn word_token(
         cur.ctx,
         CTX_ARGX | CTX_ARGVX | CTX_ARGEX | CTX_CONDX | CTX_VALX
     );
+    if (cur.ctx == CTX_QUOT || inword || wordstart)
+        && chars.get(p..p + 3) == Some(&['$', '(', '('])
+        && p + 3 <= m.end
+    {
+        if wordstart {
+            cur.push_word();
+        }
+        db.put(2, i, CTX_PARAM);
+        cur.push_nest(db, CTX_EXPR, "$((");
+        cur.i += 3;
+        return Some(());
+    }
+    if (cur.ctx == CTX_QUOT || inword || wordstart)
+        && chars.get(p..p + 2) == Some(&['$', '{'])
+        && matches!(chars.get(p+2),Some(c) if c.is_ascii_alphabetic() || *c=='_')
+    {
+        let name = p + 2;
+        let bracket = name
+            + chars[name..]
+                .iter()
+                .take_while(|c| c.is_ascii_alphanumeric() || **c == '_')
+                .count();
+        if bracket < m.end && chars[bracket] == '[' {
+            db.variable(&chars[name..bracket], base + name, Access::Read)?;
+            if wordstart {
+                cur.push_word();
+            }
+            db.put(2, i, CTX_PARAM);
+            let ty = if cur.ctx == CTX_QUOT { "\"${" } else { "${" };
+            cur.push_nest(db, CTX_PARAM, ty);
+            cur.i = base + bracket;
+            cur.push_nest(db, CTX_EXPR, "v[");
+            db.put(2, cur.i, CTX_EXPR);
+            cur.i += 1;
+            return Some(());
+        }
+    }
     match h.kind {
         b'a' if cur.wb < 0
             && (wordstart || matches!(cur.ctx, CTX_CMDX | CTX_CMDX1 | CTX_CMDXV | CTX_CMDXT)) =>
@@ -737,7 +861,7 @@ fn word_token(
                 CTX_ARGVX | CTX_ARGEX | CTX_CMDX | CTX_CMDX1 | CTX_CMDXV | CTX_CMDXT
             );
             if assign {
-                db.variable(&chars[p..p + namelen], i, true)?;
+                db.variable(&chars[p..p + namelen], i, Access::Write)?;
             }
             cur.push_word();
             let inner = cur.ctx;
@@ -763,7 +887,7 @@ fn word_token(
             let at = p + if braced { 2 } else { 1 };
             // Allow the simple lookup where the user's variable state is stable,
             // and leave subtle braced error/alternate-value cases to Bash.
-            db.variable(&chars[at..end], base + at, false)?;
+            db.variable(&chars[at..end], base + at, Access::Read)?;
             if braced && (chars.get(end) == Some(&'?') || chars.get(end) == Some(&':') || nounset) {
                 return None;
             }
@@ -794,8 +918,92 @@ fn word_token(
             db.put(2, i, cur.ctx);
             cur.i = base + end;
         }
+        _ if inword || wordstart => return word_piece(db, m, base, cur, wordstart),
         _ => return None,
     }
+    Some(())
+}
+// The canonical expression parser prioritizes names, then numbers, then
+// one run of ordinary operator characters. Variable colors depend on live
+// bindings, even for a name occurring inside an arithmetic expression.
+fn arithmetic(db: &mut Store, m: &Model, base: usize, cur: &mut State) -> Option<()> {
+    let i = cur.i;
+    let p = i - base;
+    let rest = &m.chars[p..];
+    let c = rest[0];
+    let ident = |c: &char| c.is_ascii_alphanumeric() || *c == '_';
+    let (len, attr) = if c.is_ascii_alphabetic() || c == '_' {
+        let len = rest.iter().take_while(|c| ident(c)).count();
+        if p + len > m.end {
+            return None;
+        }
+        db.variable(&rest[..len], i, Access::Arithmetic)?;
+        cur.i += len;
+        return Some(());
+    } else if c.is_ascii_digit() {
+        let len = if c == '0' && matches!(rest.get(1), Some('x' | 'X')) {
+            2 + rest[2..]
+                .iter()
+                .take_while(|c| c.is_ascii_hexdigit())
+                .count()
+        } else {
+            let digits = rest.iter().take_while(|c| c.is_ascii_digit()).count();
+            if rest.get(digits) == Some(&'#') {
+                digits
+                    + 1
+                    + rest[digits + 1..]
+                        .iter()
+                        .take_while(|c| ident(c) || **c == '@')
+                        .count()
+            } else {
+                digits
+            }
+        };
+        (len, ATTR_VAR_NUMBER)
+    } else if !m.expr_specials.contains(&c) {
+        let len = rest
+            .iter()
+            .take_while(|c| !ident(c) && !m.expr_specials.contains(c))
+            .count();
+        (len, CTX_EXPR)
+    } else if matches!(c, '(' | ')' | '[' | ']' | '}') {
+        let nest = cur.nest as usize;
+        let row = db.rows[3].get(&nest)?;
+        let ty = row.split_ascii_whitespace().last()?;
+        match (ty, c) {
+            ("((" | "$((", ')') if rest.get(1) == Some(&')') && p + 2 <= m.end => {
+                db.put(2, i, db.cell(2, nest));
+                cur.i += 2;
+                cur.pop_nest(db)?;
+                return Some(());
+            }
+            ("((" | "expr-paren", '(') | ("$((" | "expr-paren-ax", '(') => {
+                let nested = if matches!(ty, "((" | "expr-paren") {
+                    "expr-paren"
+                } else {
+                    "expr-paren-ax"
+                };
+                cur.push_nest(db, CTX_EXPR, nested);
+            }
+            ("expr-paren" | "expr-paren-ax", ')') | ("v[", ']') => {
+                db.put(2, i, CTX_EXPR);
+                cur.i += 1;
+                cur.pop_nest(db)?;
+                return Some(());
+            }
+            ("((" | "$((" | "expr-paren" | "expr-paren-ax", '[' | ']' | '}') => (),
+            ("v[", '(' | ')' | '}') => (),
+            _ => return None,
+        }
+        (1, CTX_EXPR)
+    } else {
+        return None;
+    };
+    if p + len > m.end {
+        return None;
+    }
+    db.put(2, i, attr);
+    cur.i += len;
     Some(())
 }
 fn token(
@@ -811,7 +1019,25 @@ fn token(
     let h = *m.hints.get(p)?;
     let end = p + h.len;
     let chars = &m.chars;
-    if cur.ctx == CTX_FNAMEX && chars[p].is_ascii_alphanumeric() {
+    if cur.ctx == CTX_EXPR {
+        return arithmetic(db, m, base, cur);
+    }
+    if cur.wb < 0
+        && matches!(cur.ctx, CTX_CMDX | CTX_CMDX1 | CTX_CMDXT | CTX_CMDXC)
+        && chars.get(p..p + 2) == Some(&['(', '('])
+        && p + 2 <= m.end
+    {
+        db.put(2, i, ATTR_DEL);
+        cur.ctx = if db.version >= 50200 {
+            CTX_CMDXE
+        } else {
+            CTX_ARGX0
+        };
+        cur.push_nest(db, CTX_EXPR, "((");
+        cur.i += 2;
+        return Some(());
+    }
+    if cur.ctx == CTX_FNAMEX && (chars[p].is_ascii_alphanumeric() || chars[p] == '_') {
         return function_name(db, m, base, cur, count);
     }
     if cur.ctx == CTX_CONDX && matches!(chars[p], '|' | '&' | '=') {
@@ -942,7 +1168,7 @@ struct Parent {
 }
 fn word(s: &[char], at: usize, limit: usize) -> usize {
     let mut p = at;
-    while p < limit && (s[p].is_ascii_alphanumeric() || "_./-:".contains(s[p])) {
+    while p < limit && (s[p].is_ascii_alphanumeric() || "_./-:#".contains(s[p])) {
         p += 1;
     }
     p
@@ -961,7 +1187,8 @@ fn parent_seed(parent: Option<Parent>, base: usize) -> (i64, i64, String) {
     }
 }
 pub(super) fn plan(args: &[&str]) -> io::Result<()> {
-    let [directory, enc, special, quoted, limit, base, version, nounset] = args else {
+    let [directory, enc, special, quoted, limit, base, version, nounset, expr_specials] = args
+    else {
         return Err(err());
     };
     let (limit, base) = (number(limit)?, number(base)?);
@@ -991,6 +1218,8 @@ pub(super) fn plan(args: &[&str]) -> io::Result<()> {
     let m = Model {
         chars,
         hints,
+        word_specials: special.chars().collect(),
+        expr_specials: expr_specials.chars().collect(),
         end: limit,
     };
     let mut headers = vec![String::new(); limit];
@@ -998,6 +1227,7 @@ pub(super) fn plan(args: &[&str]) -> io::Result<()> {
     let mut previous_end = 0;
     let mut line = 0;
     let mut parent = None;
+    let mut previous_word = None;
     let version = number(version)? as i64;
     let nounset = number(nounset)? as i64;
     // Newlines are cheap places to nominate a known grammar entry. A
@@ -1026,15 +1256,13 @@ pub(super) fn plan(args: &[&str]) -> io::Result<()> {
                 n += 1;
             }
             let ne = word(&m.chars, n, eol);
-            let mut brace = ne;
-            while brace < eol && matches!(m.chars[brace], ' ' | '\t') {
-                brace += 1;
-            }
-            if n < ne && m.chars.get(brace) == Some(&'{') && !m.chars[i..eol].contains(&'}') {
-                next_parent = Some(Parent {
-                    brace,
-                    name_end: ne,
-                });
+            if n < ne && !m.chars[i..eol].contains(&'}') {
+                if let Some((_, _, brace)) = function_brace(&m.chars, ne, eol) {
+                    next_parent = Some(Parent {
+                        brace,
+                        name_end: ne,
+                    });
+                }
             }
             seeds.push((end, CTX_FNAMEX, end, 1, parent));
         } else if eol > line
@@ -1057,6 +1285,43 @@ pub(super) fn plan(args: &[&str]) -> io::Result<()> {
             if let Some((ctx, look)) = ctx {
                 seeds.push((end, ctx, end, look, parent));
             }
+        }
+        if !first.is_empty() && first != "function" && !m.chars[i..eol].contains(&'}') {
+            if let Some((left, after, brace)) = function_brace(&m.chars, end, eol) {
+                if left < after {
+                    next_parent = Some(Parent {
+                        brace,
+                        name_end: end,
+                    });
+                }
+            }
+        }
+        // After a newline, the last completed word is often a known sibling.
+        // This adds entry points for an assignment or [[ that lacks a leading
+        // command name; unclosed commands or a different sibling never match.
+        if seeds.is_empty() && i < eol {
+            if let Some((child, ctx)) = previous_word {
+                seeds.push((i, ctx, child, 1, parent));
+            }
+        }
+        if i < eol && m.chars[i] != '#' {
+            let mut last = eol;
+            while last > i && matches!(m.chars[last - 1], ' ' | '\t' | ';') {
+                last -= 1;
+            }
+            let mut j = last;
+            while j > i && m.chars[j - 1].is_ascii_alphabetic() {
+                j -= 1;
+            }
+            let ctx = if matches!(
+                &m.chars[j..last],
+                ['t', 'h', 'e', 'n'] | ['e', 'l', 's', 'e'] | ['d', 'o']
+            ) {
+                CTX_CMDX1
+            } else {
+                CTX_CMDX
+            };
+            previous_word = Some((last, ctx));
         }
         if let Some(p) = next_parent {
             if i <= p.brace && p.brace < eol {
@@ -1129,8 +1394,8 @@ pub(super) fn plan(args: &[&str]) -> io::Result<()> {
             for name in names {
                 writeln!(f, "{name}")?;
             }
-            for (pos, name, write) in &db.resolved {
-                writeln!(f, "{pos} {} {name}", usize::from(*write))?;
+            for (pos, name, access) in &db.resolved {
+                writeln!(f, "{pos} {} {name}", *access as u8)?;
             }
             for tab in &db.rows {
                 for pos in p..tail.i {
@@ -1165,7 +1430,7 @@ mod tests {
         store.put(0, 9, "previous state");
         let checkpoint = store.checkpoint();
         store.put(0, 9, "candidate");
-        store.variable(&['x'], 12, false).unwrap();
+        store.variable(&['x'], 12, Access::Read).unwrap();
         store.put(2, 12, ATTR_ERR);
         store.rollback(checkpoint);
         assert_eq!(store.cell(0, 9), "previous state");

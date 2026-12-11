@@ -5556,12 +5556,13 @@ ble/syntax/parse/.template-grammar initialize
 function ble/syntax/parse/.validate-template-rows {
   local LC_ALL=C IFS=' ' number='(0|-?[1-9][0-9]{0,9})' unsigned='(0|[1-9][0-9]{0,9})'
   [[ ${payload[*]} != *'~'* ]] || return 1
-  local ntype='(none|cmd_brace|"?\$\{)' IFS='~'
+  local ntype='(none|cmd_brace|"?\$\{|\$?\(\(|expr-paren(-ax)?|v\[)' IFS='~'
   local -a records=("$unsigned( $number){5} none $unsigned"
     "(($unsigned|n$ntype) $unsigned $number $number - )+" "$unsigned" "$unsigned( $number){5} none $ntype")
   local t data pattern
   for ((t=0;t<4;t++)); do
-    data=${payload[*]:t*n:n}'~'
+    # Bash 4.4 joins an unquoted slice with spaces regardless of IFS.
+    data="${payload[*]:t*n:n}~"
     pattern="^((${records[t]})?~)*$"
     [[ $data =~ $pattern ]] || return 1
   done
@@ -5585,7 +5586,7 @@ function ble/syntax/parse/.template {
   IFS= builtin read -r expected || return 1
   if ((inest>=0)) && [[ $expected != "${_ble_syntax_nest[inest]}" ]]; then return 1; fi
   ((comment==0)) || shopt -q interactive_comments || return 1
-  [[ $_ble_local_plan_flags == "$_ble_bash_set $SHELLOPTS $BASHOPTS ${histchars-} ${_ble_syntax_bash_chars[CTX_ARGI]} ${_ble_syntax_bash_chars[CTX_QUOT]}" ]] || return 1
+  [[ $_ble_local_plan_flags == "$_ble_bash_set $SHELLOPTS $BASHOPTS ${histchars-} ${_ble_syntax_bash_chars[CTX_ARGI]} ${_ble_syntax_bash_chars[CTX_QUOT]} ${_ble_syntax_bash_chars[CTX_EXPR]}" ]] || return 1
 
   local j name q off mode ret
   local name_pattern='^([-_./#[:alnum:]:]+|!|\{|\}|\[\[|\]\])$'
@@ -5594,7 +5595,7 @@ function ble/syntax/parse/.template {
     [[ ! ${BASH_ALIASES[$name]+set} ]] || return 1
   done
   local -a queries=()
-  pattern='^([1-9][0-9]{0,9}|0) [01] ([_a-zA-Z][_a-zA-Z0-9]*|[-*@#?$!0-9])$'
+  pattern='^([1-9][0-9]{0,9}|0) [012] ([_a-zA-Z][_a-zA-Z0-9]*|[-*@#?$!0-9])$'
   for ((j=0;j<nq;j++)); do
     IFS= builtin read -r q && [[ $q =~ $pattern ]] || return 1
     off=${q%% *} name=${q##* }
@@ -5626,7 +5627,11 @@ function ble/syntax/parse/.template {
   local __ble_ref __ble_opts
   for q in "${queries[@]}"; do
     off=${q%% *} q=${q#* } mode=${q%% *} __ble_ref=${q#* }
-    if [[ $mode == 1 ]]; then __ble_opts=newvar:global; else __ble_opts=readvar:global; fi
+    case $mode in
+    (1) __ble_opts=newvar:global ;;
+    (2) __ble_opts=readvar:expr:global ;;
+    (*) __ble_opts=readvar:global ;;
+    esac
     ble/syntax/highlight/vartype "$__ble_ref" "$__ble_opts"
     _ble_syntax_attr[off]=$ret
   done
@@ -5959,7 +5964,8 @@ function ble/syntax/parse {
       elif ((ctx==CTX_QUOT&&i>=quote_retry&&wtype==-1)) && [[ ! $nparam && ${text:i:1} == '\' ]]; then
         # Short quoted words are cheaper in Bash. Batch dense escape runs,
         # such as the string literals of an embedded Python program.
-        if [[ ${text:i:256} == *'\'*'\'*'\'*'\'* ]] && ble/syntax/parse/.template-grammar check; then
+        if [[ $- != *T* && ${text:i:256} == *'\'*'\'*'\'*'\'* ]] &&
+            ! shopt -q extdebug && ble/syntax/parse/.template-grammar check; then
           ble/syntax/parse/.native quoted && continue
         fi
         quote_retry=$((i+1024))
@@ -5970,7 +5976,7 @@ function ble/syntax/parse {
     if [[ $native && ! $_ble_local_lex_tried && $_ble_syntax_bash_histc12 == '!^' ]] && ((i2-i>=512 && ++_ble_local_lex_wait==12)); then
       _ble_local_lex_tried=1
       if ble/util/is-unicode-output && ((${#_ble_local_uchar}==1)); then _ble_local_encoding=utf8; fi
-      _ble_local_plan_flags="$_ble_bash_set $SHELLOPTS $BASHOPTS ${histchars-} ${_ble_syntax_bash_chars[CTX_ARGI]} ${_ble_syntax_bash_chars[CTX_QUOT]}"
+      _ble_local_plan_flags="$_ble_bash_set $SHELLOPTS $BASHOPTS ${histchars-} ${_ble_syntax_bash_chars[CTX_ARGI]} ${_ble_syntax_bash_chars[CTX_QUOT]} ${_ble_syntax_bash_chars[CTX_EXPR]}"
       [[ $_ble_bash_set == *u* ]] && _ble_local_plan_nounset=1
       if ((iN-i<=65536)) && [[ $- != *T* ]] && ! shopt -q extdebug &&
          ble/syntax/parse/.template-grammar check &&
@@ -5980,7 +5986,7 @@ function ble/syntax/parse {
          ble/util/assign/consume '
           builtin printf %s "${text:i}" |
             "$_ble_base/bin/ble-native" syntax templates "$_ble_local_plan_dir" "$_ble_local_encoding" \
-              "${_ble_syntax_bash_chars[CTX_ARGI]}" "${_ble_syntax_bash_chars[CTX_QUOT]}" "$((i2-i))" "$i" "$_ble_bash" "$_ble_local_plan_nounset" 2>/dev/null' \
+              "${_ble_syntax_bash_chars[CTX_ARGI]}" "${_ble_syntax_bash_chars[CTX_QUOT]}" "$((i2-i))" "$i" "$_ble_bash" "$_ble_local_plan_nounset" "${_ble_syntax_bash_chars[CTX_EXPR]}" 2>/dev/null' \
           'builtin mapfile -d "" -t -n "$((i2-i+1))" -O "$i" _ble_local_lex &&
            builtin mapfile -d "" -t -n "$((i2-i+2))" -O "$i" _ble_local_templates' &&
          [[ ${_ble_local_lex[i2]-} == end-lex-v1 && ${_ble_local_templates[i2]-} == done-templates ]]; then

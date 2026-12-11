@@ -173,7 +173,7 @@ fi
 # Compare a reusable function-body template, including a dirty insertion
 # in front of an existing command and a callback that changes later syntax.
 if ((_ble_bash>=40400)); then
-  ble/test/start-section 'ble/syntax/templates' 4
+  ble/test/start-section 'ble/syntax/templates' 6
   (
     function template-edit {
       local bleopt_native_backend=$1 prefix=$'echo before\n' suffix='() { echo after; }'
@@ -183,6 +183,16 @@ if ((_ble_bash>=40400)); then
       declare -p "${_ble_syntax_VARNAMES[@]}"
     }
     ble/string#repeat $'function f:one { if [[ "$x" == ok ]]; then echo "$x"; fi; }\nfunction ns/f { return 0; }\n' 23
+    input=$ret'func '
+    ble/test 'expected=$(template-edit bash) && actual=$(template-edit auto) && [[ $actual == "$expected" ]]'
+
+    # Arithmetic identifiers use the active variable attributes and the expr
+    # lookup mode. The function name, word fragments and nested index exercise
+    # both line entry points and the parser that resumes at a frame boundary.
+    local -i sample_integer=2
+    local sample_expr='2+7'
+    local -a sample_values=([2]=value)
+    ble/string#repeat $'function example#inner() {\n  local t=$((sample_expr+(sample_integer*16#A)))\n  ((t>=0&&t++)) && echo prefix:$t*end "${sample_values[sample_integer]}"\n}\n' 16
     input=$ret'func '
     ble/test 'expected=$(template-edit bash) && actual=$(template-edit auto) && [[ $actual == "$expected" ]]'
 
@@ -200,6 +210,13 @@ if ((_ble_bash>=40400)); then
     ble/string#repeat $'for x in a; do echo "$bletest_new_loader"; done\n# changed by the loader\n' 14
     input=$input$ret
     ble/test 'expected=$(template-edit bash) && actual=$(template-edit auto) && [[ $actual == "$expected" ]]'
+
+    function template-valid-rows {
+      local n=2
+      local -a payload=('1 -1 -1 -1 -1 -1 none 1' '' '' '1 2 -1 -1 - ' 1 '' '' '1 -1 -1 -1 -1 -1 none none' DONE)
+      ble/syntax/parse/.validate-template-rows
+    }
+    ble/test 'template-valid-rows'
 
     # A bad frame must return before changing any live row.
     function template-reject {

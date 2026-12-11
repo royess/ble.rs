@@ -502,6 +502,8 @@ function ble/is-transformed { ble/variable#has-attr "$1" luc; }
 function ble/variable#is-declared { [[ ${!1+set} ]] || declare -p "$1" &>/dev/null; }
 # Try the optional scope adapter once. Its exported symbol identifies the
 # Bash executable it was built for, including vendor patches and build flags.
+# Record a verified adapter without expanding the publicly inspected status.
+_ble_syntax_scope_loaded=
 _ble_syntax_scope_status=
 function ble/syntax/.enable-native-scope {
   [[ ! $_ble_syntax_scope_status ]] || return 1
@@ -524,8 +526,8 @@ function ble/syntax/.enable-native-scope {
       local _ble_syntax_scope_status=shadow &&
       ! builtin ble/builtin/visible-global _ble_syntax_scope_status) &>/dev/null &&
       builtin enable -f "$module" "ble_scope_$digest" 2>/dev/null; then
-    _ble_syntax_scope_status=ready
-    blehook unload!='builtin enable -d ble/builtin/visible-global &>/dev/null'
+    _ble_syntax_scope_loaded=1 _ble_syntax_scope_status=ready
+    blehook unload!='_ble_syntax_scope_loaded=; builtin enable -d ble/builtin/visible-global &>/dev/null'
     return 0
   fi
   return 1

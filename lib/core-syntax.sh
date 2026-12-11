@@ -6230,10 +6230,15 @@ function ble/syntax/parse {
 
   # 前回までに解析が終わっている部分 [0,i1), [i2,iN)
   local -a tail_syntax_stat tail_syntax_tree tail_syntax_nest tail_syntax_attr
-  tail_syntax_stat=("${_ble_syntax_stat[@]:j2:iN-i2+1}")
-  tail_syntax_tree=("${_ble_syntax_tree[@]:j2:iN-i2}")
-  tail_syntax_nest=("${_ble_syntax_nest[@]:j2:iN-i2}")
-  tail_syntax_attr=("${_ble_syntax_attr[@]:j2:iN-i2}")
+  # Check the supplied edit offset before probing the actual range and live
+  # backend in the adapter, without expanding any dynamic scope variable.
+  if [[ ${3-} != ????* || $- == *[Tx]* || ! ${_ble_syntax_scope_loaded-} ]] || builtin shopt -q extdebug ||
+      ! builtin ble/builtin/visible-global --save-parse-tail 2>/dev/null; then
+    tail_syntax_stat=("${_ble_syntax_stat[@]:j2:iN-i2+1}")
+    tail_syntax_tree=("${_ble_syntax_tree[@]:j2:iN-i2}")
+    tail_syntax_nest=("${_ble_syntax_nest[@]:j2:iN-i2}")
+    tail_syntax_attr=("${_ble_syntax_attr[@]:j2:iN-i2}")
+  fi
   if ! ((_ble_bash>=40000&&iN-i1>=1024&&${#_ble_syntax_stat[@]}<=iN)) ||
       ! ble/array#fill-empty-batch "$i1" "$((iN-i1))" _ble_syntax_stat _ble_syntax_tree _ble_syntax_nest _ble_syntax_attr; then
     ble/array#reserve-prototype "$iN"
@@ -9593,9 +9598,9 @@ function ble/highlight/layer:syntax/.native-compose {
     local query='builtin printf "%s\n" "${_ble_highlight_layer_syntax1_table[*]}" \
       "${_ble_highlight_layer_syntax2_table[*]}" "${_ble_highlight_layer_syntax3_table[*]}" |
       "$_ble_base/bin/ble-native" highlight transitions "$len" 0 "${mode[@]}" 2>/dev/null'
-    if [[ ${_ble_syntax_scope_status-} == ready && $- != *[Tx]* ]] && ! shopt -q extdebug && ! shopt -q localvar_inherit 2>/dev/null &&
-        builtin ble/builtin/visible-global --passive-reads len query _ble_textmap_width_functions 2>/dev/null &&
-        [[ $len == [1-9]* && $len != *[!0-9]* ]] &&
+    if [[ ${_ble_syntax_scope_loaded-} && $- != *[Tx]* ]] && ! shopt -q extdebug && ! shopt -q localvar_inherit 2>/dev/null &&
+        builtin ble/builtin/visible-global --passive-reads len query _ble_syntax_scope_status _ble_textmap_width_functions 2>/dev/null &&
+        [[ ${_ble_syntax_scope_status-} == ready && $len == [1-9]* && $len != *[!0-9]* ]] &&
         ((len>=16384)) && builtin test "$_ble_textmap_width_functions" = "$(ble/textmap#update/.width-functions)"; then
       query='{ builtin ble/builtin/visible-global --write-color-range full 2>/dev/null ||
         builtin printf "%s\n" "${_ble_highlight_layer_syntax1_table[*]}" \

@@ -243,7 +243,7 @@ fi
 (
   if (( _ble_bash >= 40400 )) &&
       { [[ $_ble_syntax_scope_status == ready ]] || ble/syntax/.enable-native-scope; }; then
-    ble/test/start-section 'ble/syntax/visible-global' 21
+    ble/test/start-section 'ble/syntax/visible-global' 22
     declare -g bletest_scope_value=global
     function scope-shadow {
       local bletest_scope_value
@@ -282,6 +282,24 @@ fi
                  builtin unset -f ble/cmdinfo/cmd:bletest/chroma && check-functions)'
       ble/test '(local -a hooks; builtin trap : CHLD; ! ble/syntax/.native-function-list hooks ble/cmdinfo/cmd:)'
       ble/test '(local -a hooks; function ble/util/compgen { :; }; ! ble/syntax/.native-function-list hooks ble/cmdinfo/cmd:)'
+    fi
+    if [[ $bletest_scope_help == *--save-parse-tail* ]] && builtin ble/builtin/visible-global --import-rows 2>/dev/null; then
+      function scope-save-parse-tail {
+        local j2=4096 i2=5000 iN=5001 bleopt_native_backend=auto
+        local -a _ble_syntax_stat=("${_ble_array_prototype[@]::4098}")
+        local -a _ble_syntax_tree=("${_ble_array_prototype[@]::4097}")
+        local -a _ble_syntax_nest=("${_ble_syntax_tree[@]}") _ble_syntax_attr=("${_ble_syntax_tree[@]}")
+        local -a tail_syntax_stat tail_syntax_tree tail_syntax_nest tail_syntax_attr
+        _ble_syntax_stat[4097]=end _ble_syntax_tree[4096]=$'a\nb'
+        builtin ble/builtin/visible-global --save-parse-tail &&
+          [[ ${#tail_syntax_stat[@]} == 2 && ${tail_syntax_stat[1]} == end &&
+             ${tail_syntax_tree[0]} == $'a\nb' && ${tail_syntax_attr[0]+set} ]] || return 1
+        tail_syntax_stat=() tail_syntax_tree=() tail_syntax_nest=() tail_syntax_attr=()
+        builtin unset -v '_ble_syntax_attr[10]'
+        ! builtin ble/builtin/visible-global --save-parse-tail && ((${#tail_syntax_stat[@]}==0))
+      }
+      ble/array#reserve-prototype 4098
+      ble/test 'scope-save-parse-tail'
     fi
     if [[ $bletest_scope_help == *'--write-color-range [full]'* ]]; then
       scope-write-full-colors() (

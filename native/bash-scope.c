@@ -183,6 +183,60 @@ static ARRAY *copyable_array(SHELL_VAR *v) {
   return a && array_max_index(a) == array_num_elements(a) - 1 ? a : NULL;
 }
 
+/* Expanding either setting here would introduce a new observable getter. */
+static int plain_setting(const char *name, const char *expected) {
+  SHELL_VAR *v = var_lookup(name, shell_variables);
+  return v && !(v->attributes & ~(att_local | att_exported | att_readonly)) &&
+         v->value && !v->dynamic_value && !v->assign_func && !strcmp(v->value, expected);
+}
+
+/* Bash's indexed array slice walks from the first element even for one
+   cell near the end. Save a short suffix into the fresh parse locals. */
+static int save_parse_tail(WORD_LIST *args) {
+  static const char *const source[] = {"_ble_syntax_stat", "_ble_syntax_tree", "_ble_syntax_nest", "_ble_syntax_attr"};
+  static const char *const target[] = {"tail_syntax_stat", "tail_syntax_tree", "tail_syntax_nest", "tail_syntax_attr"};
+  SHELL_VAR *j = var_lookup("j2", shell_variables), *i = var_lookup("i2", shell_variables);
+  SHELL_VAR *n = var_lookup("iN", shell_variables);
+  long begin, end, length;
+  if (args || !plain_setting("bleopt_native_backend", "auto") ||
+      !plain_setting("_ble_syntax_scope_status", "ready") ||
+      !local_scalar(j) || !local_scalar(i) || !local_scalar(n) ||
+      !decimal_offset(j->value, &begin) || !decimal_offset(i->value, &end) ||
+      !decimal_offset(n->value, &length) || begin < 4096 || end > length ||
+      length - end > 64) return 1;
+  char *cells[4][65];
+  SHELL_VAR *to[4];
+  for (int k = 0; k < 4; ++k) {
+    ARRAY *from = copyable_array(var_lookup(source[k], shell_variables));
+    to[k] = var_lookup(target[k], shell_variables);
+    if (!from || array_num_elements(from) - begin != length - end + (k == 0) ||
+        !to[k] || !local_p(to[k]) || !array_p(to[k]) || to[k]->context != variable_context ||
+        (to[k]->attributes & ~(att_array | att_local | att_invisible)) || to[k]->dynamic_value ||
+        to[k]->assign_func || !array_cell(to[k]) || array_num_elements(array_cell(to[k]))) return 1;
+    long count = length - end + (k == 0);
+#ifndef ALT_ARRAY_IMPLEMENTATION
+    ARRAY_ELEMENT *last = element_back(array_head(from));
+#endif
+    for (long at = count; at-- > 0;) {
+#ifdef ALT_ARRAY_IMPLEMENTATION
+      cells[k][at] = array_reference(from, begin + at);
+#else
+      cells[k][at] = element_value(last);
+      last = element_back(last);
+#endif
+      if (!cells[k][at]) return 1;
+    }
+  }
+  for (int k = 0; k < 4; ++k) {
+    long count = length - end + (k == 0);
+    for (long at = 0; at < count; ++at)
+      array_insert(array_cell(to[k]), at, cells[k][at]);
+    VUNSETATTR(to[k], att_invisible);
+    INVALIDATE_EXPORTSTR(to[k]);
+  }
+  return 0;
+}
+
 static int copy_cells(WORD_LIST *args) {
   if (!args || !args->word || !args->next || !args->next->word) return 1;
   SHELL_VAR *dst = var_lookup(args->next->word->word, shell_variables);
@@ -416,6 +470,7 @@ static int visible_global(WORD_LIST *args) {
 
 #if defined(BLE_RUST_TEXT) && defined(HANDLE_MULTIBYTE)
 #if OPTIMIZE_SEQUENTIAL_ARRAY_ASSIGNMENT || defined(ALT_ARRAY_IMPLEMENTATION)
+  if (!strcmp(args->word->word, "--save-parse-tail")) return save_parse_tail(args->next);
   if (!strcmp(args->word->word, "--copy-cells")) return copy_cells(args->next);
   if (!strcmp(args->word->word, "--write-color-range")) return write_color_range(args->next);
   if (!strcmp(args->word->word, "--clear-word-colors")) return clear_word_colors(args->next);
@@ -441,6 +496,7 @@ static char *doc[] = {"Succeed when NAME is a directly visible, ordinary global 
                       "--function-prefix prints matching visible functions as sorted NUL records.",
                       "--word-slice bounds|node copies a UTF-8 word for the active syntax highlighter.",
                       "--copy-cells SRC DST [SIZE [MAX_OLD_SIZE | BEGIN END COUNT]] copies dense indexed cells.",
+                      "--save-parse-tail saves the short unchanged suffix of the parser tables.",
                       "--write-color-range [full] streams a range or three complete color tables to Rust.",
                       "--clear-word-colors ARRAY BEGIN END fills a dense range with the default word color.",
                       "--splice-cells BEGIN OLD_END NEW_END ARRAY [LENGTH] shifts a dense editor array near its end.",
@@ -450,5 +506,5 @@ static char *doc[] = {"Succeed when NAME is a directly visible, ordinary global 
 /* The loader requests a symbol tagged with the digest of its own executable. */
 struct builtin BLE_SCOPE_STRUCT = {
   "ble/builtin/visible-global", visible_global, BUILTIN_ENABLED, doc,
-  "ble/builtin/visible-global [--hidden-unset] NAME | --passive-reads [NAME ...] | --function-prefix PREFIX | --parse-tail OFFSET | --word-slice bounds|node | --copy-cells SRC DST [SIZE [MAX_OLD_SIZE | BEGIN END COUNT]] | --write-color-range [full] | --clear-word-colors ARRAY BEGIN END | --splice-cells BEGIN OLD_END NEW_END ARRAY [LENGTH] | --import-rows [OFFSET COUNT REGEX REGEX REGEX]", 0
+  "ble/builtin/visible-global [--hidden-unset] NAME | --passive-reads [NAME ...] | --function-prefix PREFIX | --parse-tail OFFSET | --word-slice bounds|node | --copy-cells SRC DST [SIZE [MAX_OLD_SIZE | BEGIN END COUNT]] | --save-parse-tail | --write-color-range [full] | --clear-word-colors ARRAY BEGIN END | --splice-cells BEGIN OLD_END NEW_END ARRAY [LENGTH] | --import-rows [OFFSET COUNT REGEX REGEX REGEX]", 0
 };

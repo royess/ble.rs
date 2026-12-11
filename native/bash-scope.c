@@ -326,6 +326,28 @@ static int splice_cells(WORD_LIST *args) {
   return 0;
 }
 
+/* The first three arrays hold the color layers. The composed glyph buffer
+   has one extra cell for the final style. */
+static const char *const paint_arrays[] = {
+  "_ble_highlight_layer_syntax1_table", "_ble_highlight_layer_syntax2_table",
+  "_ble_highlight_layer_syntax3_table", "_ble_highlight_layer_plain_buff",
+  "_ble_highlight_layer_syntax_buff"
+};
+
+/* An indexed slice at the end of a large Bash array walks its entire
+   prefix. Check its last index and count without evaluating any subscript. */
+static int dense_color_buffers(WORD_LIST *args) {
+  SHELL_VAR *size = var_lookup("iN", shell_variables);
+  long n;
+  if (args || !local_scalar(size) || !decimal_offset(size->value, &n) ||
+      n < 16384 || n >= INT_MAX || find_function("local")) return 1;
+  for (int k = 0; k < 5; ++k) {
+    ARRAY *a = copyable_array(var_lookup(paint_arrays[k], shell_variables));
+    if (!a || array_num_elements(a) != n + (k == 4)) return 1;
+  }
+  return 0;
+}
+
 /* Stream the three dense slices without expanding each cell to a shell word.
    Rust still validates the rows and computes their color transitions. */
 static int write_color_range(WORD_LIST *args) {
@@ -340,11 +362,9 @@ static int write_color_range(WORD_LIST *args) {
       !decimal_offset(length->value, &count) || count < 16384 || count > INT_MAX ||
       begin > INT_MAX - count || (full && begin != 0)) return 1;
   long end = begin + count;
-  const char *names[] = {"_ble_highlight_layer_syntax1_table", "_ble_highlight_layer_syntax2_table",
-                         "_ble_highlight_layer_syntax3_table"};
   ARRAY *layers[3];
   for (int k = 0; k < 3; ++k) {
-    SHELL_VAR *var = var_lookup(names[k], shell_variables);
+    SHELL_VAR *var = var_lookup(paint_arrays[k], shell_variables);
     if (!var || local_p(var) || !(layers[k] = copyable_array(var)) ||
         array_num_elements(layers[k]) < end || (full && array_num_elements(layers[k]) != end)) return 1;
   }
@@ -472,6 +492,7 @@ static int visible_global(WORD_LIST *args) {
 #if OPTIMIZE_SEQUENTIAL_ARRAY_ASSIGNMENT || defined(ALT_ARRAY_IMPLEMENTATION)
   if (!strcmp(args->word->word, "--save-parse-tail")) return save_parse_tail(args->next);
   if (!strcmp(args->word->word, "--copy-cells")) return copy_cells(args->next);
+  if (!strcmp(args->word->word, "--dense-color-buffers")) return dense_color_buffers(args->next);
   if (!strcmp(args->word->word, "--write-color-range")) return write_color_range(args->next);
   if (!strcmp(args->word->word, "--clear-word-colors")) return clear_word_colors(args->next);
   if (!strcmp(args->word->word, "--splice-cells")) return splice_cells(args->next);
@@ -496,6 +517,7 @@ static char *doc[] = {"Succeed when NAME is a directly visible, ordinary global 
                       "--function-prefix prints matching visible functions as sorted NUL records.",
                       "--word-slice bounds|node copies a UTF-8 word for the active syntax highlighter.",
                       "--copy-cells SRC DST [SIZE [MAX_OLD_SIZE | BEGIN END COUNT]] copies dense indexed cells.",
+                      "--dense-color-buffers checks all five dense arrays used for cached painting.",
                       "--save-parse-tail saves the short unchanged suffix of the parser tables.",
                       "--write-color-range [full] streams a range or three complete color tables to Rust.",
                       "--clear-word-colors ARRAY BEGIN END fills a dense range with the default word color.",
@@ -506,5 +528,5 @@ static char *doc[] = {"Succeed when NAME is a directly visible, ordinary global 
 /* The loader requests a symbol tagged with the digest of its own executable. */
 struct builtin BLE_SCOPE_STRUCT = {
   "ble/builtin/visible-global", visible_global, BUILTIN_ENABLED, doc,
-  "ble/builtin/visible-global [--hidden-unset] NAME | --passive-reads [NAME ...] | --function-prefix PREFIX | --parse-tail OFFSET | --word-slice bounds|node | --copy-cells SRC DST [SIZE [MAX_OLD_SIZE | BEGIN END COUNT]] | --save-parse-tail | --write-color-range [full] | --clear-word-colors ARRAY BEGIN END | --splice-cells BEGIN OLD_END NEW_END ARRAY [LENGTH] | --import-rows [OFFSET COUNT REGEX REGEX REGEX]", 0
+  "ble/builtin/visible-global [--hidden-unset] NAME | --passive-reads [NAME ...] | --function-prefix PREFIX | --parse-tail OFFSET | --word-slice bounds|node | --copy-cells SRC DST [SIZE [MAX_OLD_SIZE | BEGIN END COUNT]] | --save-parse-tail | --dense-color-buffers | --write-color-range [full] | --clear-word-colors ARRAY BEGIN END | --splice-cells BEGIN OLD_END NEW_END ARRAY [LENGTH] | --import-rows [OFFSET COUNT REGEX REGEX REGEX]", 0
 };

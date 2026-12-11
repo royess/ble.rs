@@ -243,7 +243,7 @@ fi
 (
   if (( _ble_bash >= 40400 )) &&
       { [[ $_ble_syntax_scope_status == ready ]] || ble/syntax/.enable-native-scope; }; then
-    ble/test/start-section 'ble/syntax/visible-global' 22
+    ble/test/start-section 'ble/syntax/visible-global' 23
     declare -g bletest_scope_value=global
     function scope-shadow {
       local bletest_scope_value
@@ -300,6 +300,23 @@ fi
       }
       ble/array#reserve-prototype 4098
       ble/test 'scope-save-parse-tail'
+    fi
+    if [[ $bletest_scope_help == *--dense-color-buffers* ]]; then
+      scope-paint-density() (
+        local iN=16384
+        ble/array#reserve-prototype "$iN"
+        _ble_highlight_layer_plain_buff=("${_ble_array_prototype[@]::iN}")
+        _ble_highlight_layer_syntax1_table=("${_ble_highlight_layer_plain_buff[@]}")
+        _ble_highlight_layer_syntax2_table=("${_ble_highlight_layer_plain_buff[@]}")
+        _ble_highlight_layer_syntax3_table=("${_ble_highlight_layer_plain_buff[@]}")
+        _ble_highlight_layer_syntax_buff=("${_ble_highlight_layer_plain_buff[@]}" '')
+        builtin ble/builtin/visible-global --dense-color-buffers || return 1
+        # Preserve the element count but move one empty cell past the end.
+        builtin unset -v '_ble_highlight_layer_syntax_buff[10]'
+        _ble_highlight_layer_syntax_buff[iN+2]=
+        ! builtin ble/builtin/visible-global --dense-color-buffers
+      )
+      ble/test 'scope-paint-density'
     fi
     if [[ $bletest_scope_help == *'--write-color-range [full]'* ]]; then
       scope-write-full-colors() (

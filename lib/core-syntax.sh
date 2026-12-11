@@ -9560,9 +9560,16 @@ function ble/highlight/layer:syntax/.stock-compose {
     ((${#_ble_highlight_layer_syntax1_table[@]}==iN&&${#_ble_highlight_layer_syntax2_table[@]}==iN&&
       ${#_ble_highlight_layer_syntax3_table[@]}==iN&&${#_ble_highlight_layer_plain_buff[@]}==iN&&
       ${#_ble_highlight_layer_syntax_buff[@]}==iN+1)) || return 1
-  local -a excess=("${_ble_highlight_layer_syntax1_table[@]:iN:1}" "${_ble_highlight_layer_syntax2_table[@]:iN:1}"
-    "${_ble_highlight_layer_syntax3_table[@]:iN:1}" "${_ble_highlight_layer_plain_buff[@]:iN:1}"
-    "${_ble_highlight_layer_syntax_buff[@]:iN+1:1}")
+  if [[ $- != *[Tx]* ]] && ! builtin shopt -q extdebug &&
+       builtin ble/builtin/visible-global --passive-reads _ble_syntax_scope_loaded 2>/dev/null &&
+       [[ ${_ble_syntax_scope_loaded-} ]] &&
+       builtin ble/builtin/visible-global --dense-color-buffers 2>/dev/null; then
+    local -a excess=()
+  else
+    local -a excess=("${_ble_highlight_layer_syntax1_table[@]:iN:1}" "${_ble_highlight_layer_syntax2_table[@]:iN:1}"
+      "${_ble_highlight_layer_syntax3_table[@]:iN:1}" "${_ble_highlight_layer_plain_buff[@]:iN:1}"
+      "${_ble_highlight_layer_syntax_buff[@]:iN+1:1}")
+  fi
   ((${#excess[@]}==0)) && [[ ${_ble_highlight_layer_syntax3_table[umin]:-${_ble_highlight_layer_syntax2_table[umin]:-${_ble_highlight_layer_syntax1_table[umin]}}} ]] &&
     ble/util/assign defs 'builtin declare -pf -- ble/color/g2sgr ble/highlight/layer:syntax/getg' &&
     builtin test "$defs" = "$_ble_color_stock_g2sgr"$'\n'"$_ble_highlight_stock_getg"

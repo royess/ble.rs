@@ -21,9 +21,21 @@ PROMPT = b"BENCH-work>"
 PASTE_START = b"\x1b[200~"
 PASTE_END = b"\x1b[201~"
 
+# Keep the Python input identical in the long argument and the heredoc.
+PYTHON_PROGRAM = (
+    b"rows = [\n"
+    + b"".join(f'    ("sensor-{i % 16:02d}", {i}),\n'.encode("ascii") for i in range(384))
+    + b"]\n\ntotals = {}\n"
+      b"for name, value in rows:\n"
+      b"    totals[name] = totals.get(name, 0) + value\n"
+      b"print(sorted(totals.items()))\n"
+)
 
-def multiline(body):
-    return (PASTE_START + body + b"\nTAILENDPASTE " + PASTE_END, b"TAILENDPASTE")
+
+def multiline(body, *, comment_marker=False):
+    # A final shell comment keeps single-command fixtures executable as written.
+    last_line = b"\n# TAILENDPASTE " if comment_marker else b"\nTAILENDPASTE "
+    return (PASTE_START + body + last_line + PASTE_END, b"TAILENDPASTE")
 
 
 SCENARIOS = {
@@ -32,6 +44,8 @@ SCENARIOS = {
                 + b"EOF\nTAILENDPASTE \x1b[201~", b"TAILENDPASTE"),
     "chinese": (b"\x1b[200~cat <<'EOF'\n" + "这是中文测试。\n".encode() * 512
                 + b"EOF\nTAILENDPASTE \x1b[201~", b"TAILENDPASTE"),
+    "python-c": multiline(b"python3 -c '" + PYTHON_PROGRAM + b"'", comment_marker=True),
+    "python-heredoc": multiline(b"python3 - <<'PY'\n" + PYTHON_PROGRAM + b"PY", comment_marker=True),
     "unique": multiline(b"".join(f"echo line-{i} part-{i} value-{i}\n".encode() for i in range(256))),
     "middle": multiline(b"echo word value\n" * 512),
     "queued": multiline(b"echo word value\n" * 512),

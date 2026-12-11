@@ -287,7 +287,8 @@ def main():
     parser.add_argument("modified", type=Path, nargs="?",
                         help="second build (omit to compare Bash and Rust in the same build)")
     parser.add_argument("--rounds", type=int, default=3)
-    parser.add_argument("--scenario", choices=(*SCENARIOS, "python-dataclasses-c-double"), action="append")
+    library_cases = ("python-dataclasses-c-double", "python-dataclasses-heredoc")
+    parser.add_argument("--scenario", choices=(*SCENARIOS, *library_cases), action="append")
     parser.add_argument("--profile-paste", action="store_true",
                         help="time parsing, highlighting, layout, buffer edits and rendering (one build, Bash 5+)")
     args = parser.parse_args()
@@ -297,16 +298,23 @@ def main():
     # replays can take tens of seconds on the reference build. They are opt-in.
     default_cases = [name for name in SCENARIOS if name not in ("python-c-short-calibrating", "source-large", "source-stress")]
     scenarios = args.scenario or default_cases
-    if "python-dataclasses-c-double" in scenarios:
+    if any(name in scenarios for name in library_cases):
         import dataclasses
         import inspect
         try:
             source = inspect.getsource(dataclasses).encode("utf-8")
         except (OSError, TypeError) as error:
-            parser.error(f"python-dataclasses-c-double requires the Python dataclasses module source ({error})")
+            parser.error(f"the dataclasses cases require the installed Python module source ({error})")
         SCENARIOS["python-dataclasses-c-double"] = multiline(
             b"python3 -c " + bash_double_quote(source), comment_marker=True,
             marker=f"DATACLASSES-PASTE-{len(source)}".encode())
+        delimiter = b"BLE_BENCH_PYTHON"
+        while delimiter in source.splitlines():
+            delimiter += b"_"
+        SCENARIOS["python-dataclasses-heredoc"] = multiline(
+            b"python3 - <<'" + delimiter + b"'\n" + source
+            + (b"" if source.endswith(b"\n") else b"\n") + delimiter,
+            comment_marker=True, marker=f"DATACLASSES-STDIN-{len(source)}".encode())
     if "python-c-short-calibrating" in scenarios and subprocess.run(
             ["bash", "--noprofile", "--norc", "-c", "((BASH_VERSINFO[0] >= 4))"]).returncode:
         parser.error("python-c-short-calibrating needs the Bash 4+ idle scheduler")

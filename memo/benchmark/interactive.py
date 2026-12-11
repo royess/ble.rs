@@ -24,6 +24,22 @@ PASTE_END = b"\x1b[201~"
 REPO_ROOT = Path(__file__).resolve().parents[2]
 PYTHON_SOURCE = (REPO_ROOT / "memo/benchmark/test_paste.py").read_bytes()
 
+# A complete clipboard-sized command with one literal Python argument.
+PYTHON_SHORT = b"""from collections import Counter
+from pathlib import Path
+
+counts = Counter()
+sizes = Counter()
+for path in Path(".").iterdir():
+    if path.is_file():
+        suffix = path.suffix or "(none)"
+        counts[suffix] += 1
+        sizes[suffix] += path.stat().st_size
+
+for suffix, count in counts.most_common():
+    print(f"{suffix:12} {count:6} {sizes[suffix]:10}")
+"""
+
 # All three shell quoting forms pass the same program to Python.
 PYTHON_PROGRAM = (
     b"rows = [\n"
@@ -54,6 +70,7 @@ SCENARIOS = {
                 + b"EOF\nTAILENDPASTE \x1b[201~", b"TAILENDPASTE"),
     "chinese": (b"\x1b[200~cat <<'EOF'\n" + "这是中文测试。\n".encode() * 512
                 + b"EOF\nTAILENDPASTE \x1b[201~", b"TAILENDPASTE"),
+    "python-c-short": multiline(b"python3 -c '" + PYTHON_SHORT + b"'", comment_marker=True),
     "python-c": multiline(b"python3 -c '" + PYTHON_PROGRAM + b"'", comment_marker=True),
     "python-c-double": multiline(
         b"python3 -c " + bash_double_quote(PYTHON_PROGRAM), comment_marker=True),

@@ -47,13 +47,15 @@ python3 memo/benchmark/interactive.py /path/to/previous/out out \
 
 Use `--scenario queued` to send the next keystroke together with the end of the paste. Use `--scenario paced` to send a paste in two pieces with a 60 ms gap. The reported time includes that gap.
 
-These cases paste the same 391-line Python program in one shell command. `python-c` uses a single-quoted argument, `python-c-double` uses a double-quoted argument with escaped quotation marks, and `python-heredoc` uses a quoted heredoc. Timing ends while the command is still in the editor, before Python starts.
+`python-c-short` pastes a 13-line Python snippet that groups files by extension. The entire program fits in one single-quoted `python3 -c` argument under 1 KiB. Timing ends while the command is still in the editor, before Python starts.
+
+Three larger cases paste the same 391-line Python program in one shell command. `python-c` uses a single-quoted argument, `python-c-double` uses a double-quoted argument with escaped quotation marks, and `python-heredoc` uses a quoted heredoc.
 
 Three cases paste the full `memo/benchmark/test_paste.py` script, including Unicode text and embedded shell snippets. `python-source` uses a quoted heredoc. `python-source-c` uses `shlex.quote` to pass the script as one `python3 -c` argument. `python-source-c-double` passes the same bytes in a double-quoted argument with shell metacharacters escaped and exclamation marks quoted separately for interactive Bash. All three use the same terminal and buffer checks as the generated cases.
 
 ```bash
 python3 memo/benchmark/interactive.py out --rounds 5 \
-  --scenario python-c --scenario python-c-double --scenario python-heredoc \
+  --scenario python-c-short --scenario python-c --scenario python-c-double --scenario python-heredoc \
   --scenario python-source --scenario python-source-c --scenario python-source-c-double
 ```
 
@@ -69,7 +71,7 @@ Three terminal-side intervals add up to `elapsed_s`. `write_input_s` covers send
 
 ```bash
 python3 memo/benchmark/interactive.py out --profile-paste --rounds 3 \
-  --scenario source --scenario python-c --scenario python-c-double --scenario python-heredoc
+  --scenario source --scenario python-c-short --scenario python-source-c --scenario python-source-c-double
 ```
 
 For configuration and inherited behavior, see the [upstream README](https://github.com/akinomyoga/ble.sh#readme) and [manual](https://github.com/akinomyoga/ble.sh/wiki/Manual-%C2%A71-Introduction).

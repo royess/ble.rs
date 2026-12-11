@@ -643,7 +643,7 @@ ble/test/end-section
 
 #------------------------------------------------------------------------------
 
-ble/test/start-section 'ble/canvas/textmap' 14
+ble/test/start-section 'ble/canvas/textmap' 16
 
 function ble/test:canvas/textmap {
   local text=$1
@@ -666,6 +666,14 @@ function ble/test:canvas/textmap {
   ble/test 'ble/textmap#getxy.out 11; ret=$x,$y' ret='5,1'
   ble/test 'ble/textmap#getxy.out 12; ret=$x,$y' ret='0,2'
   ble/test 'ble/textmap#getxy.out 17; ret=$x,$y' ret='5,2'
+)
+
+(
+  # A wide glyph at index 1 moves to the next line before it is drawn.
+  _ble_textmap_pos=('2 0' '3 0 0' '2 1 1' '3 1 0')
+  _ble_textmap_length=3 _ble_textmap_begy=0 _ble_textmap_endy=1 _ble_textmap_dbeg=-1
+  ble/test 'ble/textmap#get-index-at -v ret 3 0; ((ret==0))'
+  ble/test 'ble/textmap#get-index-at -v ret 0 1; ((ret==1))'
 )
 
 (

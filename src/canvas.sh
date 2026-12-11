@@ -3088,7 +3088,13 @@ function ble/textmap#get-index-at {
     local __ble_l=0 __ble_u=$((_ble_textmap_length+1))
     local m mx my
     while ((__ble_l+1<__ble_u)); do
-      ble/textmap#getxy.cur --prefix=m "$((m=(__ble_l+__ble_u)/2))"
+      ((m=(__ble_l+__ble_u)/2))
+      mx=${_ble_textmap_pos[m]%% *}
+      my=${_ble_textmap_pos[m]#* } my=${my%% *}
+      # The next boundary records whether this glyph wrapped before drawing.
+      if ((m<_ble_textmap_length)) && [[ ${_ble_textmap_pos[m+1]} == *' 1' ]]; then
+        mx=0 my=$((my+1))
+      fi
       (((__ble_y<my||__ble_y==my&&__ble_x<mx)?(__ble_u=m):(__ble_l=m)))
     done
     ble/util/unlocal m mx my

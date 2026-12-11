@@ -5608,23 +5608,15 @@ function ble/syntax/parse/.validate-template-rows {
   done
 }
 
-# The first explicit subscript controls where following words are written.
-# Non-whitespace IFS separators retain the empty cells between adjacent tildes.
-# Bash 3.0 cannot parse indexed compound append syntax. Define this helper
-# once on supported shells. The evaluated function text is a fixed literal.
-if ((_ble_bash>=40400)); then
-  builtin eval '
+# Each validated block has exactly n tilde-terminated cells, including empty
+# cells. A regular file lets mapfile read all four blocks with buffered I/O.
 function ble/syntax/parse/.install-template-rows {
-  local IFS="~" restore= || return 1
-  [[ $- == *f* ]] || { set -f; restore=1; }
-  _ble_syntax_stat+=([i]="${payload[0]%%~*}" ${payload[0]#*~})
-  _ble_syntax_tree+=([i]="${payload[1]%%~*}" ${payload[1]#*~})
-  _ble_syntax_attr+=([i]="${payload[2]%%~*}" ${payload[2]#*~})
-  _ble_syntax_nest+=([i]="${payload[3]%%~*}" ${payload[3]#*~})
-  [[ ! $restore ]] || set +f
+  ble/util/assign/consume 'builtin printf %s "${payload[@]::4}"' '
+    builtin mapfile -t -d "~" -n "$n" -O "$i" _ble_syntax_stat &&
+    builtin mapfile -t -d "~" -n "$n" -O "$i" _ble_syntax_tree &&
+    builtin mapfile -t -d "~" -n "$n" -O "$i" _ble_syntax_attr &&
+    builtin mapfile -t -d "~" -n "$n" -O "$i" _ble_syntax_nest'
 }
-'
-fi
 
 # mapfile removed the terminating newlines, so a newline cannot appear inside
 # a metadata entry. Check all entries using one compiled regular expression.

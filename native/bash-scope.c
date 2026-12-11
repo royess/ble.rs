@@ -16,6 +16,8 @@ extern int signal_is_trapped(int);
 
 #if defined(BLE_RUST_TEXT) && defined(HANDLE_MULTIBYTE)
 #include <langinfo.h>
+#include <locale.h>
+#include "version.h"
 extern int locale_mb_cur_max;
 extern const char *ble_utf8_tail(const char *, size_t);
 
@@ -188,6 +190,82 @@ static int plain_setting(const char *name, const char *expected) {
   SHELL_VAR *v = var_lookup(name, shell_variables);
   return v && !(v->attributes & ~(att_local | att_exported | att_readonly)) &&
          v->value && !v->dynamic_value && !v->assign_func && !strcmp(v->value, expected);
+}
+
+extern const char *ble_quoted_match_suffix(const char *, const char *);
+extern int mark_modified_vars, echo_command_at_execute, function_trace_mode, debugging_mode, unbound_vars_is_error;
+extern int match_ignore_case, glob_ignore_case, shell_compatibility_level;
+
+static int quoted_word_match(WORD_LIST *args) {
+  if (!args || !args->word || mark_modified_vars || echo_command_at_execute || function_trace_mode ||
+      debugging_mode || unbound_vars_is_error || match_ignore_case || glob_ignore_case || shell_compatibility_level < 44 ||
+      !plain_setting("bleopt_native_backend", "auto") || !plain_setting("_ble_syntax_scope_status", "ready"))
+    return 1;
+  const char *collate = setlocale(LC_COLLATE, NULL), *codeset = nl_langinfo(CODESET);
+  if (!collate || (strcmp(collate, "C") && strcmp(collate, "POSIX") &&
+                   strcmp(collate, "C.UTF-8") && strcmp(collate, "C.utf8")) ||
+      (strcmp(codeset, "UTF-8") && strcmp(codeset, "ANSI_X3.4-1968"))) return 1;
+
+  /* Bash made BASH_REMATCH writable in 5.1. Let the shell recreate any
+     missing, shadowed or attributed binding under its own version's rules. */
+  SHELL_VAR *dest = var_lookup("BASH_REMATCH", shell_variables);
+  if (!dest || dest != var_lookup("BASH_REMATCH", global_variables) || dest->context != 0 ||
+      dest->attributes != (att_array | (DEFAULT_COMPAT_LEVEL < 51 ? att_readonly : 0)) ||
+      dest->dynamic_value || dest->assign_func || !array_cell(dest)) return 1;
+  char *word, *name = args->word->word;
+  SHELL_VAR *pattern;
+  if (!args->next && !strcmp(name, "path")) {
+    SHELL_VAR *tail = var_lookup("tail", shell_variables);
+    pattern = var_lookup("rex", shell_variables);
+    if (!local_scalar(tail) || !local_scalar(pattern)) return 1;
+    word = tail->value;
+  } else {
+    if (!args->next || !args->next->word || args->next->next) return 1;
+    if (!strcmp(name, "simple")) name = "_ble_syntax_bash_simple_rex_word";
+    else if (!strcmp(name, "noglob")) name = "_ble_syntax_bash_simple_rex_noglob_word1";
+    else return 1;
+    word = args->next->word->word;
+    pattern = var_lookup(name, shell_variables);
+    if (!pattern || !pattern->value || pattern->dynamic_value || pattern->assign_func ||
+        (pattern->attributes & ~(att_local | att_exported | att_readonly))) return 1;
+  }
+  const char *suffix = ble_quoted_match_suffix(word, pattern->value);
+  if (!suffix) return 1;
+  regex_t regex;
+  if (regcomp(&regex, pattern->value, REG_EXTENDED)) return 1;
+  regmatch_t groups[10];
+  size_t count = regex.re_nsub + 1;
+  int matched = count <= sizeof(groups)/sizeof(*groups) &&
+    !regexec(&regex, suffix, count, groups, 0) &&
+    groups[0].rm_so == 0 && (size_t)groups[0].rm_eo == strlen(suffix);
+  regfree(&regex);
+  if (!matched) return 1;
+
+  /* Stage the complete result before replacing the live array. Unmatched
+     groups are present with an empty value, just as in [[ WORD =~ ERE ]]. */
+  char *copy = strdup(suffix);
+  if (!copy) return 1;
+  ARRAY *result = array_create();
+  if (!result) { free(copy); return 1; }
+  int ok = array_insert(result, 0, word) == 0;
+  for (size_t k = 1; ok && k < count; ++k) {
+    regoff_t start = groups[k].rm_so, end = groups[k].rm_eo;
+    if (start < 0) {
+      ok = array_insert(result, k, "") == 0;
+    } else {
+      char saved = copy[end];
+      copy[end] = 0;
+      ok = array_insert(result, k, copy + start) == 0;
+      copy[end] = saved;
+    }
+  }
+  free(copy);
+  if (!ok) { array_dispose(result); return 1; }
+  ARRAY *old = array_cell(dest);
+  var_setarray(dest, result);
+  INVALIDATE_EXPORTSTR(dest);
+  array_dispose(old);
+  return 0;
 }
 
 /* Bash's indexed array slice walks from the first element even for one
@@ -490,6 +568,7 @@ static int visible_global(WORD_LIST *args) {
 
 #if defined(BLE_RUST_TEXT) && defined(HANDLE_MULTIBYTE)
 #if OPTIMIZE_SEQUENTIAL_ARRAY_ASSIGNMENT || defined(ALT_ARRAY_IMPLEMENTATION)
+  if (!strcmp(args->word->word, "--quoted-word-match")) return quoted_word_match(args->next);
   if (!strcmp(args->word->word, "--save-parse-tail")) return save_parse_tail(args->next);
   if (!strcmp(args->word->word, "--copy-cells")) return copy_cells(args->next);
   if (!strcmp(args->word->word, "--dense-color-buffers")) return dense_color_buffers(args->next);
@@ -518,6 +597,7 @@ static char *doc[] = {"Succeed when NAME is a directly visible, ordinary global 
                       "--word-slice bounds|node copies a UTF-8 word for the active syntax highlighter.",
                       "--copy-cells SRC DST [SIZE [MAX_OLD_SIZE | BEGIN END COUNT]] copies dense indexed cells.",
                       "--dense-color-buffers checks all five dense arrays used for cached painting.",
+                      "--quoted-word-match path|simple WORD|noglob WORD matches standard EREs on long literals.",
                       "--save-parse-tail saves the short unchanged suffix of the parser tables.",
                       "--write-color-range [full] streams a range or three complete color tables to Rust.",
                       "--clear-word-colors ARRAY BEGIN END fills a dense range with the default word color.",
@@ -528,5 +608,5 @@ static char *doc[] = {"Succeed when NAME is a directly visible, ordinary global 
 /* The loader requests a symbol tagged with the digest of its own executable. */
 struct builtin BLE_SCOPE_STRUCT = {
   "ble/builtin/visible-global", visible_global, BUILTIN_ENABLED, doc,
-  "ble/builtin/visible-global [--hidden-unset] NAME | --passive-reads [NAME ...] | --function-prefix PREFIX | --parse-tail OFFSET | --word-slice bounds|node | --copy-cells SRC DST [SIZE [MAX_OLD_SIZE | BEGIN END COUNT]] | --save-parse-tail | --dense-color-buffers | --write-color-range [full] | --clear-word-colors ARRAY BEGIN END | --splice-cells BEGIN OLD_END NEW_END ARRAY [LENGTH] | --import-rows [OFFSET COUNT REGEX REGEX REGEX]", 0
+  "ble/builtin/visible-global [--hidden-unset] NAME | --passive-reads [NAME ...] | --function-prefix PREFIX | --parse-tail OFFSET | --word-slice bounds|node | --copy-cells SRC DST [SIZE [MAX_OLD_SIZE | BEGIN END COUNT]] | --quoted-word-match path|simple WORD|noglob WORD | --save-parse-tail | --dense-color-buffers | --write-color-range [full] | --clear-word-colors ARRAY BEGIN END | --splice-cells BEGIN OLD_END NEW_END ARRAY [LENGTH] | --import-rows [OFFSET COUNT REGEX REGEX REGEX]", 0
 };

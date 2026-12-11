@@ -49,9 +49,129 @@ pub unsafe extern "C" fn ble_utf8_word(
     text.wrapping_add(start)
 }
 
+// Match exactly the standard is-simple, is-simple-noglob and slash-component
+// expressions built by simple-word/update and get-rex_element. A replacement
+// expression can capture an earlier token, even when it accepts the same word.
+fn standard_word_regex(pattern: &[u8]) -> bool {
+    const QUOTED: &[u8] = br#"^(\\.|'[^']*'|\$'([^'\]|\\.)*'|\$?"([^$"`\!]|\\.|"#;
+    const PARAM: &[u8] = br#"\$([-*@#?$!0_]|[1-9][0-9]*|[_a-zA-Z][_a-zA-Z0-9]*)|\$\{(#?[-*@#?$!0]|[#!]?([1-9][0-9]*|[_a-zA-Z][_a-zA-Z0-9]*))\}"#;
+    const SPECIAL: &[u8] = b" \t\n;|&()<>$\"`\\'^!]";
+    let Some(rest) = pattern
+        .strip_prefix(QUOTED)
+        .and_then(|p| p.strip_prefix(PARAM))
+        .and_then(|p| p.strip_prefix(br#")*"|"#))
+    else {
+        return false;
+    };
+    if let Some(end) = rest
+        .strip_prefix(b"[^[?*")
+        .and_then(|p| p.strip_prefix(SPECIAL))
+    {
+        return end == b")+$";
+    }
+    let Some(class) = rest
+        .strip_prefix(PARAM)
+        .and_then(|p| p.strip_prefix(br"|\[[!^]|[^"))
+    else {
+        return false;
+    };
+    if let Some(end) = class.strip_prefix(SPECIAL) {
+        return end == b")+$";
+    }
+    matches!(
+        class
+            .strip_prefix(b"/")
+            .and_then(|p| p.strip_prefix(SPECIAL)),
+        Some(b")+/?|^/" | b")+[/]?|^[/]")
+    )
+}
+
+// In these repeated expressions group one is the last token, and the nested
+// groups refer to the last participating alternatives. Plain single quotes
+// have no nested group. No parameter alternative participates in a literal.
+fn quoted_match_suffix(word: &[u8]) -> Option<usize> {
+    if word.len() < 16384 {
+        return None;
+    }
+    let mut pos = 0;
+    let mut last_double = None;
+    let mut last_ansi = None;
+    let mut last_piece = 0;
+    while pos < word.len() {
+        last_piece = pos;
+        let (quote, ansi) = match &word[pos..] {
+            [b'$', b'\'', ..] => (b'\'', true),
+            [q @ (b'\'' | b'"'), ..] => (*q, false),
+            _ => return None,
+        };
+        pos += if ansi { 2 } else { 1 };
+        let start = pos;
+        loop {
+            let c = *word.get(pos)?;
+            pos += 1;
+            if c == quote {
+                break;
+            }
+            if !matches!(c, b' '..=b'~' | b'\t' | b'\n' | b'\r')
+                || quote == b'"' && matches!(c, b'$' | b'`' | b'!')
+            {
+                return None;
+            }
+            if c == b'\\' && (ansi || quote == b'"') {
+                if !matches!(word.get(pos)?, b' '..=b'~' | b'\t' | b'\n' | b'\r') {
+                    return None;
+                }
+                pos += 1;
+            }
+        }
+        if pos - start > 1 {
+            if ansi {
+                last_ansi = Some(last_piece);
+            } else if quote == b'"' {
+                last_double = Some(last_piece);
+            }
+        }
+    }
+    let start = last_piece
+        .min(last_double.unwrap_or(last_piece))
+        .min(last_ansi.unwrap_or(last_piece));
+    (start > word.len() / 2).then_some(start)
+}
+
+/// Return a shorter subject for a supported POSIX ERE, or a null pointer.
+///
+/// # Safety
+/// Both inputs must remain valid C strings through the match.
+#[no_mangle]
+pub unsafe extern "C" fn ble_quoted_match_suffix(
+    word: *const c_char,
+    pattern: *const c_char,
+) -> *const c_char {
+    // SAFETY: The adapter inspects passive shell bindings and retains the input.
+    let pattern = unsafe { CStr::from_ptr(pattern) }.to_bytes();
+    if !standard_word_regex(pattern) {
+        return ptr::null();
+    }
+    let bytes = unsafe { CStr::from_ptr(word) }.to_bytes();
+    quoted_match_suffix(bytes).map_or(ptr::null(), |start| word.wrapping_add(start))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn quoted_matches_retain_prior_nonempty_captures_and_reject_expansions() {
+        let prefix = format!("\"{}\"", "x".repeat(16384));
+        let ending = r#"$'\x21'"last"$''""''"#;
+        let word = format!("{prefix}{ending}");
+        assert_eq!(quoted_match_suffix(word.as_bytes()), Some(prefix.len()));
+        for ending in [r#""$var""#, r#""!event""#, "'open", "bare", "'界'"] {
+            let word = format!("{prefix}{ending}");
+            assert_eq!(quoted_match_suffix(word.as_bytes()), None);
+        }
+        assert!(!standard_word_regex(b"^(.+)$"));
+    }
 
     #[test]
     fn tails_borrow_the_original_string_and_preserve_trailing_newlines() {

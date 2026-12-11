@@ -243,7 +243,7 @@ fi
 (
   if (( _ble_bash >= 40400 )) &&
       { [[ $_ble_syntax_scope_status == ready ]] || ble/syntax/.enable-native-scope; }; then
-    ble/test/start-section 'ble/syntax/visible-global' 23
+    ble/test/start-section 'ble/syntax/visible-global' 24
     declare -g bletest_scope_value=global
     function scope-shadow {
       local bletest_scope_value
@@ -282,6 +282,24 @@ fi
                  builtin unset -f ble/cmdinfo/cmd:bletest/chroma && check-functions)'
       ble/test '(local -a hooks; builtin trap : CHLD; ! ble/syntax/.native-function-list hooks ble/cmdinfo/cmd:)'
       ble/test '(local -a hooks; function ble/util/compgen { :; }; ! ble/syntax/.native-function-list hooks ble/cmdinfo/cmd:)'
+    fi
+    if [[ $bletest_scope_help == *--quoted-word-match* ]] && builtin ble/builtin/visible-global --import-rows 2>/dev/null; then
+      scope-quoted-word-match() (
+        local bleopt_native_backend=auto LC_ALL=C ret word expected
+        ble/string#repeat a 16400
+        word="\"$ret\"\$'\\x21'\"last\""
+        [[ $word =~ $_ble_syntax_bash_simple_rex_word ]] || return 1
+        expected=$(builtin declare -p BASH_REMATCH)
+        [[ seed =~ (seed) ]] && builtin ble/builtin/visible-global --quoted-word-match simple "$word" &&
+          builtin test "$(builtin declare -p BASH_REMATCH)" = "$expected" || return 1
+
+        # A custom ERE can capture the entire word in a nested group.
+        local _ble_syntax_bash_simple_rex_word='^(.+)$'
+        [[ seed =~ (seed) ]] && ! builtin ble/builtin/visible-global --quoted-word-match simple "$word" &&
+          [[ ${BASH_REMATCH[1]} == seed ]] && ble/syntax:bash/simple-word/is-simple "$word" &&
+          builtin test "${BASH_REMATCH[1]}" = "$word"
+      )
+      ble/test 'scope-quoted-word-match'
     fi
     if [[ $bletest_scope_help == *--save-parse-tail* ]] && builtin ble/builtin/visible-global --import-rows 2>/dev/null; then
       function scope-save-parse-tail {

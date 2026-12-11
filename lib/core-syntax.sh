@@ -2722,6 +2722,9 @@ function ble/syntax:bash/ctx-case {
   if [[ $tail =~ ^$_ble_syntax_bash_RexIFSs ]]; then
     ((_ble_syntax_attr[i]=ctx,i+=${#BASH_REMATCH}))
     return 0
+  elif [[ $tail == '#'* ]] && ble/syntax:bash/check-comment; then
+    # A comment between case items leaves esac and the next pattern valid.
+    return 0
   elif [[ $tail == '('* ]]; then
     ((_ble_syntax_attr[i++]=ATTR_GLOB,ctx=CTX_CPATX))
     return 0

@@ -3,7 +3,7 @@
 ble-import lib/core-syntax
 ble-import lib/core-test
 
-ble/test/start-section 'ble/syntax' 37
+ble/test/start-section 'ble/syntax' 39
 
 (
   bletest_hidden_name=outer
@@ -13,6 +13,36 @@ ble/test/start-section 'ble/syntax' 37
     ret=$__ble_var_val
   }
   ble/test 'hidden-variable' ret=outer
+)
+
+(
+  # A comment after ;; leaves the next pattern or esac at case-item scope.
+  shopt -s interactive_comments
+  input=$'case x in x) : ;; # trailing )\n\n # another\n y*) : ;; # last\nesac\nprintf ok'
+  prefix=${input%%'#'*} comment=${#prefix}
+  prefix=${input%esac*} closer=${#prefix}
+  prefix=${input%printf*} command=${#prefix}
+  function check-case-state {
+    [[ ${_ble_syntax_attr[comment]} == "$_ble_attr_COMMENT" &&
+       ${_ble_syntax_stat[closer]} == "$_ble_ctx_CASE -1 -1 -1 "* &&
+       ${_ble_syntax_attr[closer]} == "$_ble_attr_KEYWORD_END" &&
+       ${_ble_syntax_attr[command]} == "$_ble_ctx_CMDI" ]]
+  }
+  function case-comments {
+    ble/syntax/initialize-vars
+    ble/syntax/parse "$input" '' && check-case-state || return 1
+    local edited=${input::comment}'x'${input:comment+1}
+    ble/syntax/parse "$edited" '' "$comment" "$((comment+1))" "$((comment+1))"
+    ble/syntax/parse "$input" '' "$comment" "$((comment+1))" "$((comment+1))" && check-case-state
+  }
+  ble/test case-comments
+
+  shopt -u interactive_comments
+  input=$'case "#abc" in\n #*) : ;;\n esac'
+  prefix=${input%'#*)'*} hash=${#prefix}
+  prefix=${input%esac*} closer=${#prefix}
+  ble/test 'ble/syntax/initialize-vars && ble/syntax/parse "$input" "" &&
+    [[ ${_ble_syntax_attr[hash]} != "$_ble_attr_COMMENT" && ${_ble_syntax_attr[closer]} == "$_ble_attr_KEYWORD_END" ]]'
 )
 
 (

@@ -114,6 +114,16 @@ fn expand_rows(input: &[u8], headers: usize, rows: usize) -> io::Result<Vec<u8>>
     Ok(records)
 }
 
+// A successful file batch carries a complete set of packs. The candidates
+// and insertions stay in the request file owned by the shell.
+fn pack_file_rows(input: &[u8], utf8: bool, out: &mut impl Write) -> io::Result<()> {
+    let records = expand_rows(input, 3, 2)?;
+    out.write_all(b"packed-v1\0")?;
+    pack(&records, utf8, out)?;
+    out.write_all(b"end-packed-v1\0")?;
+    out.flush()
+}
+
 pub fn run(args: &[OsString]) -> io::Result<()> {
     let [operation, mode] = args else {
         return Err(invalid("expected operation and encoding"));
@@ -128,6 +138,7 @@ pub fn run(args: &[OsString]) -> io::Result<()> {
     let mut out = BufWriter::new(io::stdout().lock());
     match operation.to_str() {
         Some("pack") => pack(&input, utf8, &mut out),
+        Some("pack-file-rows") => pack_file_rows(&input, utf8, &mut out),
         Some("pack-rows") => pack(&expand_rows(&input, 3, 2)?, utf8, &mut out),
         Some("prefix-rows") => common_prefix(&expand_rows(&input, 0, 1)?, utf8, &mut out),
         Some("prefix") => common_prefix(&input, utf8, &mut out),
@@ -149,6 +160,17 @@ mod tests {
         for bad in [&b"2\0a\x1cb\x1cc\0"[..], b"2\0a\0", b"1\0z", b"1\0a\0b\0"] {
             assert!(expand_rows(bad, 0, 1).is_err());
         }
+    }
+
+    #[test]
+    fn file_batch_finishes_only_after_every_record() {
+        let mut out = Vec::new();
+        pack_file_rows(b"2\0file\0\0\0a\x1cb\0x\x1cy\0", true, &mut out).unwrap();
+        assert_eq!(out, b"packed-v1\0file:1,1,0:ax\0file:1,1,0:by\0end-packed-v1\0");
+
+        out.clear();
+        assert!(pack_file_rows(b"2\0file\0\0\0a\x1c\xff\0x\x1cy\0", true, &mut out).is_err());
+        assert!(!out.ends_with(b"end-packed-v1\0"));
     }
 
     #[test]

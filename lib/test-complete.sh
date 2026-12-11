@@ -3,7 +3,7 @@
 ble-import lib/core-complete
 ble-import lib/core-test
 
-ble/test/start-section 'ble/complete' 21
+ble/test/start-section 'ble/complete' 24
 
 (
   ## @fn _collect
@@ -100,6 +100,16 @@ ble/test/start-section 'ble/complete' 21
   # A literal FS inside a filename must retry NUL-delimited packing.
   cands[17]=$'dir/field\034separator'
   ble/test 'expected=$(render-batch bash) && actual=$(render-batch auto) && [[ $expected == "$actual" ]]'
+  # The first and last insertions may agree beyond the true common prefix.
+  cands[17]=dir/other
+  ble/test 'expected=$(render-batch bash) && actual=$(render-batch auto) && [[ $expected == "$actual" ]]'
+  # The last element and an arbitrary interior element can each be empty.
+  cands[17]= cands[509]=
+  ble/test 'expected=$(render-batch bash) && actual=$(render-batch auto) && [[ $expected == "$actual" ]]'
+  # A prefix ending within a multibyte character must keep the native/Bash fallback.
+  cands[0]=$'dir/\xC3' cands[17]=$'dir/\xC3\xA9' cands[509]=$'dir/\xC3'
+  ble/test 'expected=$(render-batch bash) && actual=$(render-batch auto) && [[ $expected == "$actual" ]]'
+  for ((i=0;i<510;i++)); do cands[i]=dir/plain-$i; done
   # Quote text in the prefix is preserved even when every suffix is plain.
   cands[17]=dir/original
   quoted_prefix="'dir'/"

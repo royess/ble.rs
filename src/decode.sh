@@ -4847,3 +4847,11 @@ function ble/encoding:C/decode {
 function ble/encoding:C/c2bc {
   ret=1
 }
+
+# Completion can safely use a shorter polling path only for the standard
+# readiness checks. Record them before the user's configuration is loaded.
+if ((_ble_bash>=40400)); then
+  _ble_decode_poll_procs=(ble/decode/has-input ble/util/is-stdin-ready ble-decode-char/is-intermediate
+    ble/encoding:UTF-8/is-intermediate ble/encoding:C/is-intermediate)
+  ble/util/assign _ble_decode_stock_poll 'builtin declare -f -- "${_ble_decode_poll_procs[@]}"'
+fi

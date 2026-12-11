@@ -1206,6 +1206,21 @@ function ble/complete/check-cancel {
   [[ :$comp_type: != *:sync:* ]] && ble/decode/has-input
 }
 
+if ((_ble_bash>=40400)); then
+  ble/util/assign _ble_complete_stock_cancel 'builtin declare -f -- ble/complete/check-cancel'
+fi
+function ble/complete/.stock-batch-poll {
+  local def
+  if [[ :$comp_type: == *:sync:* ]]; then
+    ble/util/assign def 'builtin declare -f -- ble/complete/check-cancel' &&
+      builtin test "$def" = "$_ble_complete_stock_cancel"
+  else
+    [[ $bleopt_input_encoding == UTF-8 || $bleopt_input_encoding == C ]] &&
+      ble/util/assign def 'builtin declare -f -- ble/complete/check-cancel "${_ble_decode_poll_procs[@]}"' &&
+      builtin test "$def" = "$_ble_complete_stock_cancel"$'\n'"$_ble_decode_stock_poll"
+  fi
+}
+
 #------------------------------------------------------------------------------
 # action
 
@@ -2376,6 +2391,73 @@ function ble/complete/.native-batch {
   return 0
 }
 
+# Read the original two arrays from Bash's request file. The helper has
+# accepted the existing pack-rows format, which requires n-1 FS bytes in
+# each row. The last element is terminated with NUL instead of FS.
+function ble/complete/.install-input-rows {
+  local sep=$'\034' count=$((n-1))
+  local -a headers=()
+  builtin mapfile -d '' -t -n 4 headers && ((${#headers[@]}==4)) &&
+    [[ ${headers[0]} == "$n" ]] &&
+    builtin mapfile -d "$sep" -t -n "$count" cand_cand &&
+    builtin mapfile -d '' -t -n 1 -O "$count" cand_cand &&
+    [[ ${cand_cand[count]} != *"$sep"* ]] &&
+    builtin mapfile -d "$sep" -t -n "$count" cand_word &&
+    builtin mapfile -d '' -t -n 1 -O "$count" cand_word &&
+    [[ ${cand_word[count]} != *"$sep"* ]] &&
+    ((${#cand_cand[@]}==n&&${#cand_word[@]}==n))
+}
+function ble/complete/.install-file-batch {
+  local input=$1 packed=$2 header end extra
+  local -a request
+  # A callback may change the action or its inputs while the helper runs.
+  # Rebuild from the live values if they no longer match the request.
+  builtin mapfile -d '' -t request < "$input" && ((${#request[@]}==6)) || return 1
+  local IFS=$'\034'
+  if ! {
+    IFS= builtin read -r -d '' header && [[ $header == packed-v1 ]] &&
+      builtin mapfile -d '' -t -n "$n" cand_pack && ((${#cand_pack[@]}==n)) &&
+      IFS= builtin read -r -d '' end && [[ $end == end-packed-v1 ]] &&
+      ! IFS= builtin read -r -d '' extra && [[ ! $extra ]]
+  } < "$packed"; then return 1; fi
+  ((${#cands[@]}==n&&${#inserts[@]}==n)) &&
+    builtin test "$ACTION" = "${request[1]}" &&
+    builtin test "$DATA" = "${request[2]}" &&
+    builtin test "$COMP_PREFIX" = "${request[3]}" &&
+    builtin test "${cands[*]}" = "${request[4]}" &&
+    builtin test "${inserts[*]}" = "${request[5]}" || return 125
+  ble/complete/.install-input-rows < "$input"
+}
+function ble/complete/.file-batch {
+  local encoding=ascii wchar=$'\360\237\230\200'
+  if ble/util/is-unicode-output && ((${#wchar}==1)); then encoding=utf8; fi
+  local _ble_local_tmpfile; ble/util/assign/mktmp
+  local batch_input=$_ble_local_tmpfile; ble/util/assign/mktmp
+  local batch_output=$_ble_local_tmpfile
+  local sep=$'\034' command='(IFS=$sep; builtin printf "%s\0" "$n" "$ACTION" "$DATA" "$COMP_PREFIX" "${cands[*]}" "${inserts[*]}" >| "$batch_input" && exec "$_ble_base/bin/ble-native" complete pack-file-rows "$encoding" < "$batch_input" 2>/dev/null)'
+  local status=0
+  if ble/complete/check-cancel; then
+    status=148
+  elif ((n<=2048)) || [[ :$comp_type: == *:sync:* ]]; then
+    builtin eval -- "$command" >| "$batch_output"; status=$?
+  else
+    ble/util/conditional-sync "$command" "! ble/complete/check-cancel" "" progressive-weight >| "$batch_output"; status=$?
+  fi
+  if ((status==0)); then
+    if ble/complete/check-cancel; then status=148
+    elif ((${#cand_cand[@]}||${#cand_word[@]}||${#cand_pack[@]})); then
+      status=125
+    else
+      ble/complete/.install-file-batch "$batch_input" "$batch_output"; status=$?
+      if ((status==0)) && ble/complete/check-cancel; then status=148; fi
+      if ((status)); then cand_cand=() cand_word=() cand_pack=(); fi
+    fi
+  fi
+  ble/util/assign/rmtmp
+  _ble_local_tmpfile=$batch_input; ble/util/assign/rmtmp
+  return "$status"
+}
+
 ## @fn ble/complete/cand/yield.batch action data
 ##   @arr[in] cands
 function ble/complete/cand/yield.batch {
@@ -2390,15 +2472,35 @@ function ble/complete/cand/yield.batch {
             $flag_source_filter && ! $flag_force_fignore ]] &&
          { [[ ! $COMP_PREFIX ]] || ! shopt -q nocasematch; } &&
          ! ble/array#is-sparse cands && ! ble/array#is-sparse inserts; then
-      local -a packs=()
-      ble/complete/.native-batch packs pack "$n" 'printf "%s\0" "$ACTION" "$DATA" "$COMP_PREFIX" "${cands[@]}" "${inserts[@]}"' \
-        'builtin printf "%s\0" "$n" "$ACTION" "$DATA" "$COMP_PREFIX" "${cands[*]}" "${inserts[*]}"'
-      local status=$?
-      ((status==148)) && return 148
-      if ((status==0&&${#packs[@]}==n)); then
-        cand_cand=("${cands[@]}") cand_word=("${inserts[@]}") cand_pack=("${packs[@]}")
-        ((cand_count=n,cand_iloop+=n))
-        return 0
+      local fresh=1
+      if ((${#cand_cand[@]}==0&&${#cand_word[@]}==0&&${#cand_pack[@]}==0)) &&
+           ! shopt -q nocasematch && [[ $- != *[Tx]* && ${cand_cand@a} == a && ${cand_word@a} == a && ${cand_pack@a} == a ]] &&
+           ble/complete/.stock-batch-poll; then
+        local _ble_local_tmpfile; ble/util/assign/mktmp
+        local _ble_local_start_batch=
+        builtin trap -p DEBUG RETURN ERR CHLD >| "$_ble_local_tmpfile" &&
+          [[ ! -s $_ble_local_tmpfile ]] && _ble_local_start_batch=1
+        ble/util/assign/rmtmp
+        if [[ $_ble_local_start_batch ]]; then
+          ble/complete/.file-batch; local status=$?
+          ((status==148)) && return 148
+          if ((status==0)); then ((cand_count=n,cand_iloop+=n)); return 0; fi
+          # A source changed while the helper ran. Build the records from
+          # the current inputs at their original per-candidate positions.
+          if ((status==125)); then n=${#cands[@]} fresh=; fi
+        fi
+      fi
+      if [[ $fresh ]]; then
+        local -a packs=()
+        ble/complete/.native-batch packs pack "$n" 'printf "%s\0" "$ACTION" "$DATA" "$COMP_PREFIX" "${cands[@]}" "${inserts[@]}"' \
+          'builtin printf "%s\0" "$n" "$ACTION" "$DATA" "$COMP_PREFIX" "${cands[*]}" "${inserts[*]}"'
+        local status=$?
+        ((status==148)) && return 148
+        if ((status==0&&${#packs[@]}==n)); then
+          cand_cand=("${cands[@]}") cand_word=("${inserts[@]}") cand_pack=("${packs[@]}")
+          ((cand_count=n,cand_iloop+=n))
+          return 0
+        fi
       fi
     fi
     for ((i=0;i<n;i++)); do
@@ -7441,6 +7543,30 @@ function ble/completion/candidates/determine-common-prefix/.is-progcomp-raw {
   [[ $DATA == *:ble/syntax-raw:* ]]
 }
 
+# The first and last words bound the prefix even for unsorted sources.
+# Confirm the bound on every live insertion. Removing a literal prefix
+# reduces the total length by exactly its length times the number of words
+# only if every element had that prefix. Names may include the separator.
+function ble/complete/.common-prefix-bound {
+  [[ ${cand_word[0]+set} ]] && ! shopt -q nocasematch || return 1
+  local first=${cand_word[0]} last=${cand_word[-1]}
+  local low=0 high=${#first} mid
+  ((high>${#last})) && high=${#last}
+  while ((low<high)); do
+    ((mid=(low+high+1)/2))
+    if [[ ${first::mid} == "${last::mid}" ]]; then low=$mid; else high=$((mid-1)); fi
+  done
+  local prefix=${first::low}
+  local LC_ALL=C IFS=$'\034'
+  if [[ $prefix ]]; then
+    # A byte prefix ending inside an invalid multibyte sequence needs
+    # the existing encoding-aware prefix path.
+    [[ $prefix != *[!$'\001'-$'\177']* ]] || return 1
+    local all="${cand_word[*]}" trimmed="${cand_word[*]#"$prefix"}"
+    ((${#all}-${#trimmed}==${#prefix}*${#cand_word[@]})) || return 1
+  fi
+  native_prefix=("$prefix")
+}
 ## @fn ble/complete/candidates/determine-common-prefix
 ##   cand_* を元に common prefix を算出します。
 ##   @var[in] cand_*
@@ -7454,11 +7580,19 @@ function ble/complete/candidates/determine-common-prefix {
   if ((_ble_bash>=40400&&cand_count>=500)) &&
        [[ $bleopt_native_backend == auto && -x $_ble_base/bin/ble-native && :$comp_type: != *:i:* && ${cand_word[0]+set} ]] &&
        ! shopt -q nocasematch; then
-    ble/complete/.native-batch native_prefix prefix "$cand_count" 'printf "%s\0" "${cand_word[@]}"' \
-      'builtin printf "%s\0" "${#cand_word[@]}" "${cand_word[*]}"'
-    local status=$?
-    ((status==148)) && return 148
-    ((status==0)) || native_prefix=()
+    if ble/complete/.stock-batch-poll; then
+      ble/complete/check-cancel && return 148
+      if ble/complete/.common-prefix-bound; then
+        ble/complete/check-cancel && return 148
+      fi
+    fi
+    if ((${#native_prefix[@]}==0)); then
+      ble/complete/.native-batch native_prefix prefix "$cand_count" 'printf "%s\0" "${cand_word[@]}"' \
+        'builtin printf "%s\0" "${#cand_word[@]}" "${cand_word[*]}"'
+      local status=$?
+      ((status==148)) && return 148
+      ((status==0)) || native_prefix=()
+    fi
   fi
   if ((${#native_prefix[@]}==1)); then
     common=$native_prefix

@@ -22,6 +22,7 @@ PROMPT = b"BENCH-work>"
 PASTE_START = b"\x1b[200~"
 PASTE_END = b"\x1b[201~"
 REPO_ROOT = Path(__file__).resolve().parents[2]
+PYTHON_SOURCE = (REPO_ROOT / "memo/benchmark/test_paste.py").read_bytes()
 
 # All three shell quoting forms pass the same program to Python.
 PYTHON_PROGRAM = (
@@ -52,7 +53,10 @@ SCENARIOS = {
     "python-heredoc": multiline(b"python3 - <<'PY'\n" + PYTHON_PROGRAM + b"PY", comment_marker=True),
     "python-source": multiline(
         b"PYTHONPATH=memo/benchmark python3 - out <<'BLE_PYTHON_SOURCE'\n"
-        + (REPO_ROOT / "memo/benchmark/test_paste.py").read_bytes() + b"\nBLE_PYTHON_SOURCE", comment_marker=True),
+        + PYTHON_SOURCE + (b"" if PYTHON_SOURCE.endswith(b"\n") else b"\n") + b"BLE_PYTHON_SOURCE", comment_marker=True),
+    "python-source-c": multiline(
+        b"PYTHONPATH=memo/benchmark python3 -c " + shlex.quote(PYTHON_SOURCE.decode("utf-8")).encode("utf-8")
+        + b" out", comment_marker=True),
     "unique": multiline(b"".join(f"echo line-{i} part-{i} value-{i}\n".encode() for i in range(256))),
     "file-args": multiline(b"".join(f"echo file{i:05} missing{i:05}\n".encode("ascii") for i in range(256))),
     "middle": multiline(b"echo word value\n" * 512),

@@ -2700,6 +2700,8 @@ function ble/textmap#update/.can-use-graphemes {
     ble/util/s2c "$last"; ble/unicode/GraphemeCluster/c2break "$ret"
     case $ret in
     ("$_ble_unicode_GraphemeClusterBreak_Other"|"$_ble_unicode_GraphemeClusterBreak_Pictographic"|"$_ble_unicode_GraphemeClusterBreak_Regional_Indicator") ;;
+    ("$_ble_unicode_GraphemeClusterBreak_L"|"$_ble_unicode_GraphemeClusterBreak_V"|"$_ble_unicode_GraphemeClusterBreak_T"|\
+     "$_ble_unicode_GraphemeClusterBreak_LV"|"$_ble_unicode_GraphemeClusterBreak_LVT") [[ ${2-} == mixed ]] || return 1 ;;
     (*) return 1 ;;
     esac
   fi
@@ -2828,7 +2830,8 @@ function ble/textmap#update/.resolve-widths {
     fi
     [[ $code == [1-9]* && $code != *[!0123456789]* && ${#code} -le 7 ]] || return 1
     kind=${_ble_local_pending_widths[code]}
-    [[ $kind == [bpr] && $_ble_local_entry == "$code:"[nt] ]] || return 1
+    case $kind in (b|p|r|L|V|T|LV|LVT) ;; (*) return 1 ;; esac
+    [[ $_ble_local_entry == "$code:"[nt] ]] || return 1
     _ble_local_pending_widths[code]=$kind:${_ble_local_entry#*:}
   done
   for _ble_local_entry in "${_ble_local_plan[@]::${#_ble_local_plan[@]}-1}"; do
@@ -2873,6 +2876,11 @@ function ble/textmap#update/.native {
       kind=
       case $ret in
       ("$_ble_unicode_GraphemeClusterBreak_Other") ;;
+      ("$_ble_unicode_GraphemeClusterBreak_L") kind=L ;;
+      ("$_ble_unicode_GraphemeClusterBreak_V") kind=V ;;
+      ("$_ble_unicode_GraphemeClusterBreak_T") kind=T ;;
+      ("$_ble_unicode_GraphemeClusterBreak_LV") kind=LV ;;
+      ("$_ble_unicode_GraphemeClusterBreak_LVT") kind=LVT ;;
       ("$_ble_unicode_GraphemeClusterBreak_Pictographic") kind=p ;;
       ("$_ble_unicode_GraphemeClusterBreak_Regional_Indicator")
         [[ :$bleopt_emoji_opts: == *:ri:* ]] || return 1
@@ -2881,22 +2889,24 @@ function ble/textmap#update/.native {
       ("$_ble_unicode_GraphemeClusterBreak_Extend"|"$_ble_unicode_GraphemeClusterBreak_InCB_Extend"|"$_ble_unicode_GraphemeClusterBreak_InCB_Linker")
         kind=e
         if ((code==65038||code==65039)); then
-          # The scalar fallback already looked up earlier bases in alphabet
-          # order. Resolve later bases in the order their clusters use them.
-          if [[ $_ble_local_stock_clusters != mixed && ${codes[${#codes[@]}-1]} != 6503[89] ]]; then
-            builtin trap -p DEBUG RETURN ERR CHLD >| "$_ble_base_run/$$.$BASHPID.layout-traps" &&
-              ble/textmap#update/.can-use-graphemes "$_ble_base_run/$$.$BASHPID.layout-traps" mixed || return 1
-            _ble_local_stock_clusters=mixed
-            local -a _ble_local_pending_widths=()
-          fi
           kind=v
-          if ((code==65039)) && [[ :$bleopt_emoji_opts: == *:epvs:* ]]; then
-            kind=v${bleopt_emoji_width:-2}
-            [[ $kind == v[12] ]] || return 1
-          fi
         fi ;;
       (*) return 1 ;;
       esac
+      # At the first Hangul class or mixed presentation selector, the Bash
+      # loop would resume scalar layout. A joined jamo has no width lookup
+      # of its own. Only request later widths when a cluster needs them.
+      if [[ $_ble_local_stock_clusters != mixed && ( $kind == [LVT]* ||
+            $kind == v && ${codes[${#codes[@]}-1]} != 6503[89] ) ]]; then
+        builtin trap -p DEBUG RETURN ERR CHLD >| "$_ble_base_run/$$.$BASHPID.layout-traps" &&
+          ble/textmap#update/.can-use-graphemes "$_ble_base_run/$$.$BASHPID.layout-traps" mixed || return 1
+        _ble_local_stock_clusters=mixed
+        local -a _ble_local_pending_widths=()
+      fi
+      if [[ $kind == v ]] && ((code==65039)) && [[ :$bleopt_emoji_opts: == *:epvs:* ]]; then
+        kind=v${bleopt_emoji_width:-2}
+        [[ $kind == v[12] ]] || return 1
+      fi
       if [[ ! $_ble_local_stock_clusters && ( $kind == r || $kind == v* ) ]]; then
         builtin trap -p DEBUG RETURN ERR CHLD >| "$_ble_base_run/$$.$BASHPID.layout-traps" &&
           ble/textmap#update/.can-use-graphemes "$_ble_base_run/$$.$BASHPID.layout-traps" || return 1
@@ -2907,7 +2917,7 @@ function ble/textmap#update/.native {
         ble/array#push widths "$code:$kind"
         continue
       fi
-      if [[ $_ble_local_stock_clusters == mixed ]] && ((code>65039)); then
+      if [[ $_ble_local_stock_clusters == mixed ]]; then
         _ble_local_pending_widths[code]=${kind:-b}
         ble/array#push widths "$code:$kind?"
         continue

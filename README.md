@@ -60,6 +60,8 @@ Three larger cases paste the same 391-line Python program in one shell command. 
 
 `python-c-status` pastes a single double-quoted `python3 -c` command that prints 160 job statuses. The job names include CJK characters, and symbols such as ⚠️ and ✈︎ use Unicode variation selectors. This exercises terminal layout inside a Python argument with little shell syntax. `python-c-status-mixed` uses the same 160 jobs with supplementary characters, ZWJ sequences and presentation selectors, including 🚀, 👩‍💻 and 🛰️.
 
+`python-c-status-hangul` pastes the same report with Korean status labels. Some use precomposed syllables and one uses separate Hangul letters (jamo). The Rust layout worker groups the letters into display cells and uses Bash's width for the first letter of each syllable.
+
 Three cases paste the full `memo/benchmark/test_paste.py` script, including Unicode text and embedded shell snippets. `python-source` uses a quoted heredoc. `python-source-c` uses `shlex.quote` to pass the script as one `python3 -c` argument. `python-source-c-double` passes the same bytes in a double-quoted argument with shell metacharacters escaped and exclamation marks quoted separately for interactive Bash. All three use the same terminal and buffer checks as the generated cases.
 
 `python-driver-c` and `python-driver-c-double` paste the benchmark driver itself as a single argument exceeding 15 KB. A leading Python assignment supplies the script path normally provided by `__file__`. Its apostrophes exercise an early join in the `shlex.quote` version.

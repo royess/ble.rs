@@ -77,6 +77,8 @@ PYTHON_SHORT_TABS = re.sub(rb"(?m)^(?:    )+", lambda m: b"\t" * (len(m[0]) // 4
 STATUS_SYMBOLS = ("⚠️", "✈︎", "✅", "❤️")
 PYTHON_STATUS_REPORT = status_program(STATUS_SYMBOLS)
 PYTHON_MIXED_STATUS_REPORT = status_program(("🚀", "⚠️", "👩‍💻", "✈︎", "🛰️"))
+# The last Korean status spells 오류 with separate jamo.
+PYTHON_HANGUL_STATUS_REPORT = status_program(("대기", "처리 중", "완료", "오류"))
 PYTHON_PREFILLS = {}
 PREFILL_MARKER = b"PYTHONPREFILLREADY"
 
@@ -96,6 +98,7 @@ SCENARIOS = {
         b"python3 -c " + bash_double_quote(PYTHON_PROGRAM), comment_marker=True),
     "python-c-status": multiline(b"python3 -c " + bash_double_quote(PYTHON_STATUS_REPORT), comment_marker=True),
     "python-c-status-mixed": multiline(b"python3 -c " + bash_double_quote(PYTHON_MIXED_STATUS_REPORT), comment_marker=True),
+    "python-c-status-hangul": multiline(b"python3 -c " + bash_double_quote(PYTHON_HANGUL_STATUS_REPORT), comment_marker=True),
     "python-heredoc": multiline(b"python3 - <<'PY'\n" + PYTHON_PROGRAM + b"PY", comment_marker=True),
     "python-source": multiline(
         b"PYTHONPATH=memo/benchmark python3 - out <<'BLE_PYTHON_SOURCE'\n"

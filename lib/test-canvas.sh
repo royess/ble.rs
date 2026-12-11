@@ -643,7 +643,7 @@ ble/test/end-section
 
 #------------------------------------------------------------------------------
 
-ble/test/start-section 'ble/canvas/textmap' 49
+ble/test/start-section 'ble/canvas/textmap' 51
 
 function ble/test:canvas/textmap {
   local text=$1
@@ -852,6 +852,21 @@ if ((_ble_bash>=50300)) && [[ -x $_ble_base/bin/ble-native ]] &&
     for mode in stock custom cached; do
       expected=$(ascii-lookahead bash "$mode")
       ble/test 'actual=$(ascii-lookahead auto "$mode") && [[ $actual == "$expected" ]]'
+    done
+    function hangul-frame {
+      local bleopt_grapheme_cluster=$2
+      ble/util/is-unicode-output || return 1
+      ble/util/c2w/clear-cache
+      snapshot "$1" "$prefix$hangul"
+      builtin printf '%s\n' "$result" "$layout_match"
+      builtin declare -p _ble_util_c2w_cache _ble_unicode_GraphemeClusterBreak
+    }
+    # The first decomposed syllable crosses the Bash layout window.
+    ble/string#repeat x 1023; prefix=$ret
+    ble/string#repeat $'각 가ᅡᆨ 각ᆨ 맑음\t끝\n' 8; hangul=$ret'각'
+    for mode in extended legacy; do
+      expected=$(hangul-frame bash "$mode")
+      ble/test 'actual=$(hangul-frame auto "$mode") && [[ $actual == "$expected" ]]'
     done
     if ((_ble_bash>=40400)); then
       # A nameref subscript may change the width on every read.

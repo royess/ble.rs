@@ -33,10 +33,32 @@ fn alphabet(text: &str, output: &mut impl Write) -> io::Result<()> {
 }
 
 #[derive(Clone, Copy)]
+enum Hangul {
+    L,
+    V,
+    T,
+    Lv,
+    Lvt,
+}
+
+impl Hangul {
+    // Grapheme boundary rules GB6–GB8 consult the immediately preceding
+    // class, including when part of the syllable is already precomposed.
+    fn joins(self, next: Self) -> bool {
+        use Hangul::*;
+        matches!(
+            (self, next),
+            (L, L | V | Lv | Lvt) | (Lv | V, V | T) | (Lvt | T, T)
+        )
+    }
+}
+
+#[derive(Clone, Copy)]
 enum Metric {
     Base(usize),
     Pictograph(usize),
     Regional(usize),
+    Hangul(Hangul, usize),
     Extend,
     Joiner,
     Variation(Option<usize>),
@@ -57,7 +79,7 @@ fn grapheme<'a>(
         *metrics.get(&base).ok_or_else(invalid)?
     };
     let base_width = match metric {
-        Metric::Base(w) | Metric::Pictograph(w) | Metric::Regional(w) => w,
+        Metric::Base(w) | Metric::Pictograph(w) | Metric::Regional(w) | Metric::Hangul(_, w) => w,
         _ => return Err(invalid()), // a leading mark may need a dotted-circle glyph
     };
     let mut width = base_width;
@@ -65,26 +87,34 @@ fn grapheme<'a>(
     // GB12/13 pair immediate regional indicators from the start of a run.
     let mut adjacent_regional = matches!(metric, Metric::Regional(_));
     let mut after_joiner = false;
+    let mut previous = metric;
     if !metrics.is_empty() {
         for next in text[bytes..].chars() {
-            match metrics.get(&next) {
-                Some(Metric::Regional(_)) if adjacent_regional => (),
-                Some(Metric::Variation(presentation)) => {
+            let Some(current) = metrics.get(&next).copied() else {
+                break;
+            };
+            match current {
+                Metric::Regional(_) if adjacent_regional => (),
+                Metric::Hangul(next, _) if matches!(previous, Metric::Hangul(prev, _) if prev.joins(next)) => {
+                    ()
+                }
+                Metric::Variation(presentation) => {
                     // The ASCII fast path only extends the glyph; its width stays one.
                     if !base.is_ascii() {
                         width = presentation.unwrap_or(base_width);
                     }
                     after_joiner = false;
                 }
-                Some(Metric::Extend) => after_joiner = false,
-                Some(Metric::Joiner) if !base.is_ascii() => after_joiner = true,
-                Some(Metric::Pictograph(_))
+                Metric::Extend => after_joiner = false,
+                Metric::Joiner if !base.is_ascii() => after_joiner = true,
+                Metric::Pictograph(_)
                     if join_emoji && after_joiner && matches!(metric, Metric::Pictograph(_)) =>
                 {
                     after_joiner = false
                 }
                 _ => break,
             }
+            previous = current;
             adjacent_regional = false;
             bytes += next.len_utf8();
         }
@@ -112,21 +142,30 @@ fn parse_metrics(args: &[OsString]) -> io::Result<(HashMap<char, Metric>, bool)>
         // Pending bases use zero until Bash supplies their cached width.
         // Such a base can also occur only under a fixed emoji selector.
         let width = match width {
-            "?" => Metric::Base(0),
-            "1" => Metric::Base(1),
-            "2" => Metric::Base(2),
-            "p?" => Metric::Pictograph(0),
-            "p1" => Metric::Pictograph(1),
-            "p2" => Metric::Pictograph(2),
-            "r?" => Metric::Regional(0),
-            "r1" => Metric::Regional(1),
-            "r2" => Metric::Regional(2),
             "e" => Metric::Extend,
             "j" => Metric::Joiner,
             "v" => Metric::Variation(None),
             "v1" => Metric::Variation(Some(1)),
             "v2" => Metric::Variation(Some(2)),
-            _ => return Err(invalid()),
+            _ => {
+                let (kind, width) = match width.as_bytes().split_last() {
+                    Some((b'1', kind)) => (kind, 1),
+                    Some((b'2', kind)) => (kind, 2),
+                    Some((b'?', kind)) => (kind, 0),
+                    _ => return Err(invalid()),
+                };
+                match kind {
+                    b"" => Metric::Base(width),
+                    b"p" => Metric::Pictograph(width),
+                    b"r" => Metric::Regional(width),
+                    b"L" => Metric::Hangul(Hangul::L, width),
+                    b"V" => Metric::Hangul(Hangul::V, width),
+                    b"T" => Metric::Hangul(Hangul::T, width),
+                    b"LV" => Metric::Hangul(Hangul::Lv, width),
+                    b"LVT" => Metric::Hangul(Hangul::Lvt, width),
+                    _ => return Err(invalid()),
+                }
+            }
         };
         widths.insert(c, width);
     }
@@ -175,7 +214,12 @@ fn width_plan(text: &str, args: &[OsString], output: &mut impl Write) -> io::Res
         let len = cluster.chars().count();
         if matches!(
             metrics.get(&base),
-            Some(Metric::Base(0) | Metric::Pictograph(0) | Metric::Regional(0))
+            Some(
+                Metric::Base(0)
+                    | Metric::Pictograph(0)
+                    | Metric::Regional(0)
+                    | Metric::Hangul(_, 0)
+            )
         ) && !seen.contains(&base)
         {
             // Bash first measures the part visible in its 256-character
@@ -385,6 +429,33 @@ mod tests {
             assert_eq!(
                 String::from_utf8(output).unwrap(),
                 format!("{control}45:a\n92:a\n9:a\n128578:n\nwidth-plan-v2:{count}\n")
+            );
+        }
+    }
+
+    #[test]
+    fn hangul_clusters_take_the_first_jamos_width() {
+        let metrics = [
+            "4352:L2",
+            "4449:V?",
+            "4520:T?",
+            "44032:LV2",
+            "44033:LVT2",
+            "769:e",
+        ]
+        .map(OsString::from);
+        let (metrics, _) = parse_metrics(&metrics).unwrap();
+        for (text, first) in [
+            ("ᄀ가ᅡᆨᆨ가", "ᄀ가ᅡᆨᆨ"),
+            ("ᄀ가ᅡᆨ각", "ᄀ가ᅡᆨ"),
+            ("ᄀ각ᆨᅡ", "ᄀ각ᆨ"),
+            ("가각", "가"),
+            ("각가", "각"),
+            ("각\u{301}ᆨ", "각\u{301}"),
+        ] {
+            assert_eq!(
+                grapheme(text, text.chars().next().unwrap(), &metrics, false).unwrap(),
+                (2, first)
             );
         }
     }

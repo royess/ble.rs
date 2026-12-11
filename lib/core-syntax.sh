@@ -7811,12 +7811,10 @@ function ble/progcolor/highlight-filename/.pathspec-by-name.wattr {
 # Replacing the user's variable-state loader can give expansion observable
 # side effects. Use the standard evaluator when such a loader is installed.
 function ble/progcolor/highlight-filename/.default-ifs {
-  local source lineno
-  # Toggling extdebug also toggles errtrace and functrace. Preserve a
-  # caller who enabled just the tracing flags.
-  [[ $- != *[ET]* ]] || shopt -q extdebug || return 1
-  ble/function#get-source-and-lineno ble/variable#load-user-state/variable:IFS &&
-    [[ $source == "$_ble_base_blesh_raw" || $source -ef $_ble_base/ble.sh ]]
+  local def
+  [[ $_ble_syntax_stock_ifs_def ]] &&
+    ble/util/assign def 'builtin declare -f -- ble/variable#load-user-state/variable:IFS' &&
+    [[ $def == "$_ble_syntax_stock_ifs_def" ]]
 }
 
 function ble/progcolor/highlight-filename/.is-quoted-literal {
@@ -8248,6 +8246,36 @@ function ble/highlight/layer:syntax/word/.update-attributes/.proc {
   ble/progcolor/word:default
 }
 
+## A user highlighter can change directory, adjust faces or create files.
+## Keep those commands and their neighbours in Bash's original visit order.
+function ble/highlight/layer:syntax/word/.can-group {
+  local -a hooks loaders
+  local def fn cmd alias
+  [[ $_ble_syntax_stock_state_defs && $_ble_syntax_stock_chroma_defs ]] || return 1
+  ble/util/compgen loaders -A function -- ble/variable#load-user-state/variable:
+  ((${#loaders[@]}==${#_ble_syntax_stock_state_loaders[@]})) || return 1
+  ble/util/assign def 'builtin declare -f -- "${_ble_syntax_stock_state_loaders[@]}"' &&
+    [[ $def == "$_ble_syntax_stock_state_defs" ]] || return 1
+  ble/util/assign def 'builtin declare -f -- "${_ble_syntax_stock_chroma[@]}"' &&
+    [[ $def == "$_ble_syntax_stock_chroma_defs" ]] || return 1
+  ble/util/compgen hooks -A function -- ble/cmdinfo/cmd:
+  for fn in "${hooks[@]}"; do
+    [[ $fn == ble/cmdinfo/cmd:* ]] || return 1
+    cmd=${fn#ble/cmdinfo/cmd:}
+    case $cmd in
+    (declare/chroma|export/chroma|local/chroma|readonly/chroma|typeset/chroma) continue ;;
+    (*/chroma) cmd=${cmd%/chroma} ;;
+    (*) continue ;;
+    esac
+    [[ $text != *"$cmd"* ]] || return 1
+    # The initial alias may reach a user hook through another alias.
+    if shopt -q expand_aliases; then
+      for alias in "${!BASH_ALIASES[@]}"; do [[ $text != *"$alias"* ]] || return 1; done
+    fi
+  done
+  return 0
+}
+
 ## Resolve literal words and syntax-only nodes in groups. The shell supplies
 ## active faces and checks aliases, command-specific hooks and pending input.
 function ble/highlight/layer:syntax/word/.literal-groups {
@@ -8256,12 +8284,31 @@ function ble/highlight/layer:syntax/word/.literal-groups {
   if [[ ! $bleopt_slow_path && ! ${_ble_syntax_highlight_lscolors[0]} &&
         $OSTYPE != msys* && $OSTYPE != cygwin* ]]; then
     file_check=check-missing
+    [[ $bleopt_filename_ls_colors ]] || file_check=files
   fi
   IFS=$'\n' ble/util/assign-array groups 'builtin printf "%s\0" "$text" "${_ble_syntax_tree[*]}" "${_ble_syntax_attr[*]}" |
-    "$_ble_base/bin/ble-native" highlight literal "$CTX_CMDI" "$CTX_ARGI" "$CTX_CONDI" "$CTX_FNAMEI" "$file_check" 2>/dev/null' &&
+    "$_ble_base/bin/ble-native" highlight literal "$CTX_CMDI" "$CTX_ARGI" "$CTX_CONDI" "$CTX_FNAMEI" "$CTX_VALI" "$file_check" 2>/dev/null' &&
     ((${#groups[@]})) || return 1
 
-  local group cmd rest word ends first last nofs
+  local group cmd
+  if [[ ${groups[0]} == full ]]; then
+    # Every command and argument was identified. Check all command owners
+    # before writing a word, so a later hook cannot observe stale colours.
+    local -A owners=()
+    for group in "${groups[@]:1}"; do
+      cmd=${group%% *}
+      [[ ${owners[$cmd]-} ]] && continue
+      owners[$cmd]=1
+      if ble/alias#active "$cmd" || ble/is-function ble/cmdinfo/cmd:"$cmd"/chroma ||
+          { [[ $cmd == */?* ]] && ble/is-function ble/cmdinfo/cmd:"${cmd##*/}"/chroma; }; then
+        return 1
+      fi
+    done
+  else
+    ble/highlight/layer:syntax/word/.can-group || return 1
+  fi
+
+  local rest word ends first last nofs direct attr type g
   local remaining=${groups[0]} previous_cmd= allowed_cmd=
   local "${_ble_syntax_progcolor_vars[@]/%/=}" # WA #D1570 checked
   local e entry begin
@@ -8286,17 +8333,37 @@ function ble/highlight/layer:syntax/word/.literal-groups {
     ble/string#split-words locations "$ends"
     ble/progcolor/load-word-data "$first:$nofs"
     begin=$wbeg
+    direct=
     if [[ $word == - ]]; then
-      # Rust proved these words have the default semantic color.
-      wattr=d
-    else
+      # These syntax words or absent filenames have the default semantic color.
+      wattr=d direct=1
+    elif ((wtype==CTX_CMDI)) && [[ $cmd == "$word" ]]; then
+      attr=${_ble_syntax_attr[wbeg]} type= g=
+      if [[ ! $bleopt_highlight_filename ]] ||
+          ((attr==ATTR_KEYWORD||attr==ATTR_KEYWORD_BEGIN||attr==ATTR_KEYWORD_END||attr==ATTR_KEYWORD_MID||attr==ATTR_DEL)); then
+        wattr=d direct=1
+      elif [[ $word != '[[' && $word != '{' && $word != '}' ]]; then
+        # Bash retains authority over aliases, functions, disabled builtins,
+        # jobs, autocd, suffix aliases, and its per-line lookup cache.
+        ble/syntax/highlight/cmdtype "$word" "$word"
+        if [[ $type ]]; then
+          ble/syntax/attr2g "$type"
+          if ((type!=ATTR_CMD_FILE&&type!=ATTR_ERR)); then
+            wattr=$g direct=1
+          elif [[ $word != */* ]]; then
+            wattr=m$wlen:$g direct=1
+          fi
+        fi
+      fi
+    fi
+    if [[ ! $direct ]]; then
       [[ $wattr == - ]] || { remaining=partial; continue; }
       ble/progcolor/word:default
       wattr=${_ble_syntax_tree[first-1]##* }
       [[ $wattr && $wattr != - ]] || { remaining=partial; continue; }
     fi
     for e in "${locations[@]}"; do
-      if [[ $word != - && $e == "$first" ]]; then continue; fi
+      if [[ ! $direct && $e == "$first" ]]; then continue; fi
       entry=${_ble_syntax_tree[e-1]% }
       [[ ${entry##* } == - ]] || continue
       _ble_syntax_tree[e-1]="${entry% *} $wattr"

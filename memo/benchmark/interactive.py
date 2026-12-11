@@ -47,6 +47,7 @@ SCENARIOS = {
     "python-c": multiline(b"python3 -c '" + PYTHON_PROGRAM + b"'", comment_marker=True),
     "python-heredoc": multiline(b"python3 - <<'PY'\n" + PYTHON_PROGRAM + b"PY", comment_marker=True),
     "unique": multiline(b"".join(f"echo line-{i} part-{i} value-{i}\n".encode() for i in range(256))),
+    "file-args": multiline(b"".join(f"echo file{i:05} missing{i:05}\n".encode("ascii") for i in range(256))),
     "middle": multiline(b"echo word value\n" * 512),
     "queued": multiline(b"echo word value\n" * 512),
     "paced": multiline(b"echo word value\n" * 512),
@@ -124,6 +125,10 @@ ble-bind -m emacs -f 'C-x C-g' benchmark-ready || exit 1
         # Wait for a completed shell command and a fresh prompt before timing.
         os.write(fd, b"PS1='BENCH-${PWD##*/}>'\r")
         wait_for(fd, PROMPT)
+        if scenario == "file-args":
+            # The fixture directory contains file00000..file09999.
+            os.write(fd, b"cd wide\r")
+            wait_for(fd, b"BENCH-wide>")
         prefix = suffix = b""
         if scenario == "middle":
             prefix, suffix = b"echo ", b" old-tail"

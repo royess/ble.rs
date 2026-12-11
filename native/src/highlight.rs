@@ -23,13 +23,82 @@ fn literal_word(word: &str) -> bool {
         })
 }
 
+// The shell colors each slash component separately. Basenames (including
+// single-quoted ones) have a single file class and source character width.
+fn filename_operand(word: &str) -> Option<&str> {
+    if let Some(quoted) = word.strip_prefix('\'').and_then(|w| w.strip_suffix('\'')) {
+        return (!quoted.contains(['\'', '/'])).then_some(quoted);
+    }
+    (literal_word(word) && !word.contains(['/', ':', ','])).then_some(word)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum FileClass {
+    Absent,
+    Directory,
+    Sticky,
+    Regular,
+    Setuid,
+    Setgid,
+    Fifo,
+    Socket,
+    Block,
+    Character,
+}
+
+fn filename_class(path: &str, classify_files: bool) -> Option<FileClass> {
+    let meta = match std::fs::symlink_metadata(path) {
+        Ok(meta) if classify_files => meta,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Some(FileClass::Absent),
+        _ => return None,
+    };
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{FileTypeExt, MetadataExt};
+        let kind = meta.file_type();
+        // A symlink can point into /proc/self/fd. Only Bash can observe
+        // its own descriptors when distinguishing a link from an orphan.
+        if kind.is_symlink() {
+            return None;
+        }
+        let mode = meta.mode();
+        if kind.is_dir() {
+            Some(if mode & 0o1000 != 0 {
+                FileClass::Sticky
+            } else {
+                FileClass::Directory
+            })
+        } else if kind.is_file() {
+            match mode {
+                n if n & 0o4000 != 0 => Some(FileClass::Setuid),
+                n if n & 0o2000 != 0 => Some(FileClass::Setgid),
+                n if n & 0o111 == 0 => Some(FileClass::Regular),
+                // Bash checks effective execute permission, including ACLs.
+                _ => None,
+            }
+        } else if kind.is_fifo() {
+            Some(FileClass::Fifo)
+        } else if kind.is_socket() {
+            Some(FileClass::Socket)
+        } else if kind.is_block_device() {
+            Some(FileClass::Block)
+        } else if kind.is_char_device() {
+            Some(FileClass::Character)
+        } else {
+            None
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = meta;
+        None
+    }
+}
+
 fn literal_groups(
     input: &str,
-    command: &str,
-    argument: &str,
-    condition: &str,
-    function_name: &str,
-    check_missing: bool,
+    [command, argument, condition, function_name, value]: [&str; 5],
+    file_mode: &str,
     out: &mut impl Write,
 ) -> io::Result<()> {
     let mut fields = input.split_terminator('\0');
@@ -42,6 +111,8 @@ fn literal_groups(
     }
     offsets.push(text.len());
     let mut groups = BTreeMap::new();
+    let mut files = BTreeMap::new();
+    let mut observed = BTreeMap::new();
     let mut commands = vec![None; attrs.len() + 1];
     let mut remaining = false;
     let mut words = 0;
@@ -82,6 +153,31 @@ fn literal_groups(
         }
         let (begin, word) = at(row[index + 1])?;
         let leaf = row[index + 2] == "-1";
+        let owner = if index == 0 && leaf && kind == argument {
+            commands[end]
+        } else if leaf && kind == value {
+            Some(":value")
+        } else {
+            None
+        };
+        if let (Some(cmd), Some(path)) = (owner, filename_operand(word)) {
+            if file_mode != "default" {
+                let class = *observed
+                    .entry(path)
+                    .or_insert_with(|| filename_class(path, file_mode == "files"));
+                if let Some(class) = class {
+                    // All absent filenames have color d. For an existing file
+                    // the shell records its display color with the word length.
+                    let width = if class == FileClass::Absent { 0 } else { end - begin };
+                    files
+                        .entry((cmd, index, class, width))
+                        .or_insert_with(Vec::new)
+                        .push(end);
+                    words += 1;
+                    continue;
+                }
+            }
+        }
         let group = if leaf
             && kind == condition
             && (literal_word(word) || word.bytes().all(|c| matches!(c, b'-' | b'!' | b'=' | b']')))
@@ -112,29 +208,17 @@ fn literal_groups(
         return Err(unsupported());
     }
     writeln!(out, "{}", if remaining { "partial" } else { "full" })?;
-    // Absent basename arguments all receive the default word color. lstat
-    // keeps dangling symlinks in the group that Bash will resolve normally.
-    let mut missing = BTreeMap::<_, Vec<_>>::new();
-    for ((cmd, kind, word, _, index), ends) in groups {
-        if check_missing
-            && kind == argument
-            && !word.contains(['/', ':', ','])
-            && std::fs::symlink_metadata(word)
-                .is_err_and(|error| error.kind() == io::ErrorKind::NotFound)
-        {
-            missing.entry(cmd).or_default().extend(ends);
-            continue;
-        }
+    for ((cmd, _, word, _, index), ends) in groups {
         write!(out, "{cmd} {index} {word}")?;
         for end in ends {
             write!(out, " {end}")?;
         }
         writeln!(out)?;
     }
-    for (cmd, mut missing) in missing {
-        missing.sort_unstable();
-        write!(out, "{cmd} 0 -")?;
-        for end in missing {
+    for ((cmd, index, class, _), ends) in files {
+        let tag = if class == FileClass::Absent { "-" } else { "." };
+        write!(out, "{cmd} {index} {tag}")?;
+        for end in ends {
             write!(out, " {end}")?;
         }
         writeln!(out)?;
@@ -414,14 +498,16 @@ pub fn run(args: &[OsString]) -> io::Result<()> {
                 writeln!(output, "{end}")?;
             }
         }
-        ["literal", command, argument, condition, function_name, mode] => {
+        ["literal", command, argument, condition, function_name, options @ ..] => {
+            let (value, mode) = match options {
+                [mode] => ("", *mode),
+                [value, mode] => (*value, *mode),
+                _ => return Err(unsupported()),
+            };
             literal_groups(
                 &input,
-                command,
-                argument,
-                condition,
-                function_name,
-                *mode == "check-missing",
+                [command, argument, condition, function_name, value],
+                mode,
                 &mut output,
             )?;
         }
@@ -450,7 +536,7 @@ mod tests {
         let attrs = vec![""; text.len()].join("\n");
         let input = format!("{text}\0{}\0{attrs}\0", tree.join("\n"));
         let mut output = Vec::new();
-        literal_groups(&input, "2", "4", "33", "22", false, &mut output).unwrap();
+        literal_groups(&input, ["2", "4", "33", "22", "24"], "default", &mut output).unwrap();
         let result = String::from_utf8(output).unwrap();
         assert!(result.starts_with("full\n"));
         assert!(result.lines().any(|line| line.starts_with("} 5 } 1 8 ")));
@@ -458,6 +544,15 @@ mod tests {
         assert!(result
             .lines()
             .any(|line| line.starts_with("function 0 . 6 13 ")));
+    }
+
+    #[test]
+    fn filename_operands_exclude_expansions_and_component_paths() {
+        assert_eq!(filename_operand("README.md"), Some("README.md"));
+        assert_eq!(filename_operand("'$word,你好'"), Some("$word,你好"));
+        for word in ["a:b", "-x", "a/b", "'a/b'", "'a''b'", "$name", "a*"] {
+            assert!(filename_operand(word).is_none(), "{word}");
+        }
     }
 
     #[test]

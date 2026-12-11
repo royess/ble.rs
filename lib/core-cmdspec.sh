@@ -198,3 +198,9 @@ function ble/cmdinfo/cmd:typeset/chroma  { ble/cmdinfo/cmd:declare/chroma "$@"; 
 function ble/cmdinfo/cmd:local/chroma    { ble/cmdinfo/cmd:declare/chroma "$@"; }
 function ble/cmdinfo/cmd:readonly/chroma { ble/cmdinfo/cmd:declare/chroma "$@"; }
 function ble/cmdinfo/cmd:export/chroma   { ble/cmdinfo/cmd:declare/chroma "$@"; }
+
+# A custom highlighter can change faces, files, or the current directory.
+if ((_ble_bash>=40400)); then
+  _ble_syntax_stock_chroma=(ble/cmdinfo/cmd:{declare/chroma,declare/chroma.wattr,export/chroma,local/chroma,readonly/chroma,typeset/chroma})
+  ble/util/assign _ble_syntax_stock_chroma_defs 'builtin declare -f -- "${_ble_syntax_stock_chroma[@]}"'
+fi

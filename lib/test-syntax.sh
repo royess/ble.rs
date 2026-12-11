@@ -147,7 +147,7 @@ if ((_ble_bash>=40400)); then
   ble/test/end-section
 fi
 
-ble/test/start-section 'ble/syntax/highlight' 12
+ble/test/start-section 'ble/syntax/highlight' 16
 
 (
   function snapshot {
@@ -194,6 +194,55 @@ ble/test/start-section 'ble/syntax/highlight' 12
   quoted="python3 -c '$program'\$HOME'$program'"
   expected_quoted=$(snapshot bash "$quoted")
   ble/test '[[ $(snapshot auto "$quoted") == "$expected_quoted" ]]'
+
+  # Basenames of the same inode type can share a color. The stored runs
+  # still include source width, and suffix-specific LS_COLORS take priority.
+  (
+    ble/test/chdir || exit
+    : > file.a
+    : > file.b
+    ble/bin/mkdir dir
+    textfiles='file.a file.b dir missing'
+    ble/string#repeat "test -e file.a && echo $textfiles 'file.a' 'file.b'; a=($textfiles)"$'\n' 20
+    input=$ret
+    expected=$(snapshot bash "$input")
+    ble/test '[[ $(snapshot auto "$input") == "$expected" ]]'
+    bleopt filename_ls_colors='*.a=32:di=31'
+    expected=$(snapshot bash "$input")
+    ble/test '[[ $(snapshot auto "$input") == "$expected" ]]'
+    ble/test/rmdir
+  )
+  (
+    # Query Bash for functions shadowing builtins, external commands, and
+    # disabled builtins. Check scopes nested inside shell conditionals.
+    function echo { builtin echo "$@"; }
+    builtin enable -n pwd
+    ble/string#repeat $'if [[ $x == a* ]]; then if [[ $y ]]; then echo hi; else pwd; fi; fi\n' 24
+    input=$ret
+    expected=$(snapshot bash "$input")
+    ble/test '[[ $(snapshot auto "$input") == "$expected" ]]'
+  )
+
+  (
+    ble/test/chdir || exit
+    ble/bin/mkdir one two
+    : > one/early
+    : > two/later
+    dirs=$PWD
+    function ble/cmdinfo/cmd:changeenv/chroma {
+      cd "$dirs/two" || return
+      ble-face -s filename_other fg=red
+      ble/progcolor/default
+    }
+    shopt -s expand_aliases
+    alias gochange=changeenv
+    ble/string#repeat $'echo early later; gochange arg; echo later early\n' 30
+    input=$ret
+    cd "$dirs/one" || exit
+    expected=$(snapshot bash "$input")
+    ble/test '[[ $(snapshot auto "$input") == "$expected" ]]'
+    ble/test/rmdir
+  )
 
   # Custom highlighters must still run for each command in the paste.
   function ble/cmdinfo/cmd:echo/chroma {

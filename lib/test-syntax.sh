@@ -230,7 +230,7 @@ fi
 # Escapes in a double quote create restart points even when the entire
 # embedded program is one shell word. Insert a quote inside the parsed span.
 if ((_ble_bash>=40400)); then
-  ble/test/start-section 'ble/syntax/quoted-escapes' 4
+  ble/test/start-section 'ble/syntax/quoted-escapes' 7
   (
     function quoted-tables {
       local bleopt_native_backend=$1
@@ -245,6 +245,21 @@ if ((_ble_bash>=40400)); then
     at=$((${#before}/2))
     after=${before::at}'"'${before:at}
     ble/test 'expected=$(quoted-tables bash) && actual=$(quoted-tables auto) && [[ $actual == "$expected" ]]'
+    # Escapes create a nested double quote. Neighboring ANSI-C and single
+    # quotes are still part of the same argument after an edit at the join.
+    ble/string#repeat $'row 界\n' 220
+    prefix='VAR=1 python3 -c "'$ret'\"quoted\"\$x"'
+    before=$prefix"\$'\\x21'"'"next\\end"'"'single' out"
+    at=${#prefix}
+    after=${before::at}"'"${before:at}
+    ble/test 'expected=$(quoted-tables bash) && actual=$(quoted-tables auto) && [[ $actual == "$expected" ]]'
+    # A live expansion after the last backslash rejects the whole argument.
+    before='VAR=1 python3 -c "'$ret'\"quoted\"$HOME" out'
+    at=$((${#before}-12))
+    after=${before::at}"'"${before:at}
+    ble/test 'expected=$(quoted-tables bash) && actual=$(quoted-tables auto) && [[ $actual == "$expected" ]]'
+    ble/test '(function ble/syntax:bash/check-plain-with-escape { return 1; };
+               ! ble/syntax/parse/.template-grammar plan)'
     # shlex.quote joins closed quoted pieces into one shell argument. Edits
     # at a piece boundary must resume with the same word and previous sibling.
     ble/string#repeat $'row 界\n' 200

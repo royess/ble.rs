@@ -5646,6 +5646,22 @@ function ble/syntax/parse/.indexed-grammar {
      $_ble_term_IFS == $' \t\n' && $_ble_syntax_bash_RexIFSs == "[$_ble_term_IFS]+" ]]
 }
 
+# Restore one complete, top-level literal argument with nested double quotes.
+function ble/syntax/parse/.native-quoted-frame {
+  # Bash uses locale-dependent ranges for hex digits in ANSI-C escapes.
+  case $_ble_local_native_collate in
+  (C|POSIX|C.UTF-8|C.utf8|C.UTF8|C.utf-8) ;;
+  (*) return 1 ;;
+  esac
+  local _ble_local_limit=$((i2-i)) encoding=ascii uchar=$'\360\237\230\200'
+  if ble/util/is-unicode-output && ((${#uchar}==1)); then encoding=utf8; fi
+  local _ble_local_plan_flags="$_ble_bash_set $SHELLOPTS $BASHOPTS ${histchars-} ${_ble_syntax_bash_chars[CTX_ARGI]} ${_ble_syntax_bash_chars[CTX_QUOT]} ${_ble_syntax_bash_chars[CTX_EXPR]} ${_ble_syntax_bash_chars[CTX_PWORD]} ${_ble_syntax_bash_chars[CTX_PWORDR]}"
+  builtin printf %s "${text:i:_ble_local_limit+1}" |
+    "$_ble_base/bin/ble-native" syntax quoted-frame "$encoding" "$i" "$_ble_local_limit" "$tchild" "$tprev" "$ilook" \
+      >| "$_ble_local_tmpfile" 2>/dev/null &&
+    ble/syntax/parse/.template quoted-argument < "$_ble_local_tmpfile"
+}
+
 # Runs in the live array context, including a paste into an existing array.
 # The frame contains only complete literal entries and their delimiters.
 function ble/syntax/parse/.native-indexed {
@@ -5693,7 +5709,8 @@ function ble/syntax/parse/.mixed-ready {
 
 # A replacement can keep its registered name. Capture each entry point once
 # in the running Bash's declaration format, including word-end handlers.
-_ble_syntax_plan_handler_names=(ble/syntax/highlight/vartype ble/variable#load-user-state ble/alias#expand ble/syntax:bash/check-quotes)
+_ble_syntax_plan_handler_names=(ble/syntax/highlight/vartype ble/variable#load-user-state ble/alias#expand
+  ble/syntax:bash/check-quotes ble/syntax:bash/check-plain-with-escape)
 if ((_ble_bash>=40400)); then
   function ble/syntax/parse/.save-handlers {
     local IFS=' ' fn
@@ -5783,6 +5800,9 @@ function ble/syntax/parse/.template {
     look>=i&&look<=iN+2&&pending>=0&&pending<=1&&first>=-1&&first<=i+n&&last>=first&&last<=i+n&&
     nq>=0&&nq<=2*n&&na>=0&&na<=n)) || return 1
   [[ ${_ble_syntax_context_proc[next]-} && ( $spill == - || $spill != -* ) ]] || return 1
+  if [[ ${1-} == quoted-argument ]]; then
+    case ${text:i+n:1} in (''|' '|$'\t'|$'\n'|';'|'|'|'&') ;; (*) return 1 ;; esac
+  fi
   local expected
   IFS= builtin read -r expected || return 1
   if ((inest>=0)) && [[ $expected != "${_ble_syntax_nest[inest]}" ]]; then return 1; fi
@@ -6217,11 +6237,13 @@ function ble/syntax/parse {
           esac
         fi
         ((inest<0?(simple_retry=i+1024):(nested_retry=i+1024)))
-      elif ((ctx==CTX_ARGX)) && [[ ! $_ble_local_quoted_arg_tried && ! $_ble_local_lex_active &&
-             ! $nparam && ${text:i:1} == \' && ${text:i:128} == *$'\n'* && ${text:i+1:256} != *\'* ]]; then
+      elif ((ctx==CTX_ARGX)) && [[ ! $_ble_local_lex_active && ! $nparam &&
+             ${text:i:128} == *$'\n'* && ( ${text:i:1} == \' && ${text:i+1:256} != *\'* ||
+             ${text:i:1} == \" && $inest == -1 && $tprev == -1 && $((iN-i)) -le 8192 ) &&
+             $_ble_local_quoted_arg_tried != *"${text:i:1}"* ]]; then
         # A long argument may follow an assignment that ended the simple batch.
         # Adjacent quoted pieces still form one word, with a restart at each quote.
-        _ble_local_quoted_arg_tried=1
+        _ble_local_quoted_arg_tried+=${text:i:1}
         if [[ $- != *T* && $_ble_syntax_bash_histc12 == '!^' &&
               ${_ble_syntax_bash_command_BeginCtx[ctx]} == "$CTX_ARGI" &&
               ${_ble_syntax_bash_command_EndWtype[ctx]} == "$CTX_ARGI" && ! ${_ble_syntax_bash_command_Expect[ctx]} ]] &&
@@ -6229,7 +6251,13 @@ function ble/syntax/parse {
              ble/syntax/parse/.indexed-grammar && ble/syntax/parse/.template-grammar plan; then
           ble/util/assign/mktmp
           if builtin trap -p DEBUG RETURN ERR CHLD >| "$_ble_local_tmpfile" && [[ ! -s $_ble_local_tmpfile ]] &&
-               ble/syntax/parse/.native quoted-argument; then
+               {
+                 if [[ ${text:i:1} == \" ]]; then
+                   ble/syntax/parse/.native-quoted-frame
+                 else
+                   ble/syntax/parse/.native quoted-argument
+                 fi
+               }; then
             ble/util/assign/rmtmp
             continue
           fi

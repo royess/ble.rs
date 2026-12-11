@@ -338,6 +338,26 @@ fn heredoc(batch: &mut Batch, text: &str, args: &[&str]) -> io::Result<()> {
     Ok(())
 }
 
+// Return byte and character lengths of one plain run or backslash escape
+// inside a double quote. Expansion and closing delimiters end the run.
+fn quoted_run(mut chars: impl Iterator<Item = char>, specials: &str) -> Option<(usize, usize, bool)> {
+    let first = chars.next()?;
+    if first == '\\' {
+        let c = chars.next()?;
+        return Some((1 + c.len_utf8(), 2, matches!(c, '\\' | '`' | '$' | '\n' | '"')));
+    }
+    if specials.contains(first) {
+        return None;
+    }
+    let mut bytes = first.len_utf8();
+    let mut length = 1;
+    for c in chars.take_while(|&c| !specials.contains(c)) {
+        bytes += c.len_utf8();
+        length += 1;
+    }
+    Some((bytes, length, false))
+}
+
 // Bash has already opened the double quote. Record a restart point at each
 // escape or run of ordinary characters, leaving the next expansion or closing
 // delimiter for its live context handler.
@@ -352,21 +372,8 @@ fn quoted(batch: &mut Batch, text: &str, args: &[&str]) -> io::Result<()> {
     }
     let mut rest = text;
     while !rest.is_empty() {
-        let (bytes, len, attr) = if let Some(after) = rest.strip_prefix('\\') {
-            let Some(c) = after.chars().next() else { break };
-            let attr = if matches!(c, '\\' | '`' | '$' | '\n' | '"') {
-                escape
-            } else {
-                batch.ctx
-            };
-            (1 + c.len_utf8(), 2, attr)
-        } else {
-            let bytes = rest.find(|c| specials.contains(c)).unwrap_or(rest.len());
-            if bytes == 0 {
-                break;
-            }
-            (bytes, rest[..bytes].chars().count(), batch.ctx)
-        };
+        let Some((bytes, len, escaped)) = quoted_run(rest.chars(), specials) else { break; };
+        let attr = if escaped { escape } else { batch.ctx };
         if batch.size + len > batch.limit {
             break;
         }
@@ -616,6 +623,9 @@ pub fn run(args: &[OsString]) -> io::Result<()> {
         .iter()
         .map(|s| s.to_str().ok_or_else(invalid))
         .collect::<io::Result<_>>()?;
+    if let ["quoted-frame", rest @ ..] = args.as_slice() {
+        return templates::argument_frame(rest);
+    }
     if let ["indexed", rest @ ..] = args.as_slice() {
         return templates::index_frame(rest);
     }

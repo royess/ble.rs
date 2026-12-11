@@ -72,29 +72,24 @@ fn element(text: &[u8], start: usize, limit: usize) -> Option<Element> {
     })
 }
 
-fn record(cur: &mut State, db: &mut Store) {
-    cur.look = cur.look.max(cur.i as i64 + 1);
-    db.put(0, cur.i, cur.stat());
-}
-
 fn append(cur: &mut State, db: &mut Store, base: usize, entry: Element) -> Option<()> {
-    record(cur, db);
+    cur.record(db);
     cur.push_word();
     if let Some(bracket) = entry.bracket {
         cur.ctx = CTX_VALR;
         cur.push_nest(db, CTX_EXPR, "d[");
         db.put(2, cur.i, CTX_EXPR);
         cur.i += 1;
-        record(cur, db);
+        cur.record(db);
         db.put(2, cur.i, ATTR_VAR_NUMBER);
         cur.i = base + bracket;
-        record(cur, db);
+        cur.record(db);
         db.put(2, cur.i, CTX_EXPR);
         cur.i += 1;
         cur.pop_nest(db)?;
         cur.i = base + entry.value;
         if entry.end != entry.value {
-            record(cur, db);
+            cur.record(db);
         }
     }
     if entry.end != entry.value {
@@ -168,7 +163,7 @@ pub(in super::super) fn index_frame(args: &[&str]) -> io::Result<()> {
             if p + count > limit {
                 break;
             }
-            record(&mut cur, &mut db);
+            cur.record(&mut db);
             db.put(2, cur.i, CTX_VALX);
             cur.i += count;
         } else if let Some(entry) = element(&text, p, limit) {

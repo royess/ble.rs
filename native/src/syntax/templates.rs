@@ -6,6 +6,9 @@
 use super::{scan, write_hints};
 #[path = "expansions.rs"]
 mod expansions;
+#[path = "quoted_frame.rs"]
+mod quoted_frame;
+pub(super) use quoted_frame::argument_frame;
 #[path = "indexed.rs"]
 mod indexed;
 use expansions::{ansi_quote, brace_list, dollar, parameter_operator, parameter_word, quoted_word};
@@ -300,6 +303,11 @@ struct State {
     look: i64,
 }
 impl State {
+    fn record(&mut self, db: &mut Store) {
+        self.look = self.look.max(self.i as i64 + 1);
+        db.put(0, self.i, self.stat());
+    }
+
     fn stat(self) -> String {
         let Self {
             i,
@@ -428,19 +436,18 @@ impl State {
             ),
         );
     }
-    fn endword(&mut self, db: &mut Store, m: &Model, base: usize, count: &mut [i64; 2]) -> bool {
+    fn endword(&mut self, db: &mut Store, rest: &[char], count: &mut [i64; 2]) -> bool {
         if self.wb < 0 {
             return true;
         }
-        let p = self.i - base;
-        let delim = match m.chars.get(p) {
+        let delim = match rest.first() {
             None | Some(' ' | '\t' | '\n' | '|' | '&' | ';' | '(' | ')') => true,
             Some('<' | '>') if matches!(self.ctx, CTX_VALI | CTX_VALQ | CTX_CONDI | CTX_CONDQ) => {
                 true
             }
             Some('<' | '>') => {
                 self.look = self.look.max(self.i as i64 + 2);
-                m.chars.get(p + 1) != Some(&'(')
+                rest.get(1) != Some(&'(')
             }
             _ => false,
         };
@@ -904,7 +911,7 @@ fn word_token(
         }
         return match chars[p] {
             '$' if cur.ctx != CTX_QUOT && chars.get(p + 1) == Some(&'\'') => {
-                ansi_quote(db, m, base, cur)
+                ansi_quote(db, &m.chars[p..m.end], cur)
             }
             '$' => dollar(db, m, base, cur, nounset),
             '{' if cur.ctx != CTX_QUOT => brace_list(db, m, base, cur),
@@ -1248,7 +1255,8 @@ fn step(
         let before_endword = cur;
         let old_count = count;
         let checkpoint = db.checkpoint();
-        if !cur.endword(db, m, base, &mut count) {
+        let rest = m.chars.get(cur.i - base..).unwrap_or_default();
+        if !cur.endword(db, rest, &mut count) {
             db.rollback(checkpoint);
             cur = before_endword;
             count = old_count;

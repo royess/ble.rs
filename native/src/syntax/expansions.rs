@@ -7,9 +7,7 @@ use super::{Access, Hint, Model, State, Store};
 // ANSI-C quotes are one parser step even when individual escape sequences
 // receive different colors. First find the outer delimiter, then decode the
 // escape lengths inside the confirmed body; an open quote falls back.
-pub(super) fn ansi_quote(db: &mut Store, m: &Model, base: usize, cur: &mut State) -> Option<()> {
-    let p = cur.i - base;
-    let rest = &m.chars[p..m.end];
+pub(super) fn ansi_quote(db: &mut Store, rest: &[char], cur: &mut State) -> Option<()> {
     let mut end = 2;
     while end < rest.len() && rest[end] != '\'' {
         end += if rest[end] == '\\' { 2 } else { 1 };

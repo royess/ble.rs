@@ -285,17 +285,17 @@ fi
     fi
     if [[ $bletest_scope_help == *--quoted-word-match* ]] && builtin ble/builtin/visible-global --import-rows 2>/dev/null; then
       scope-quoted-word-match() (
-        local bleopt_native_backend=auto LC_ALL=C ret word expected
+        local bleopt_native_backend=auto LC_ALL=C ret word expected seed_rex='(seed)'
         ble/string#repeat a 16400
         word="\"$ret\"\$'\\x21'\"last\""
         [[ $word =~ $_ble_syntax_bash_simple_rex_word ]] || return 1
         expected=$(builtin declare -p BASH_REMATCH)
-        [[ seed =~ (seed) ]] && builtin ble/builtin/visible-global --quoted-word-match simple "$word" &&
+        [[ seed =~ $seed_rex ]] && builtin ble/builtin/visible-global --quoted-word-match simple "$word" &&
           builtin test "$(builtin declare -p BASH_REMATCH)" = "$expected" || return 1
 
         # A custom ERE can capture the entire word in a nested group.
         local _ble_syntax_bash_simple_rex_word='^(.+)$'
-        [[ seed =~ (seed) ]] && ! builtin ble/builtin/visible-global --quoted-word-match simple "$word" &&
+        [[ seed =~ $seed_rex ]] && ! builtin ble/builtin/visible-global --quoted-word-match simple "$word" &&
           [[ ${BASH_REMATCH[1]} == seed ]] && ble/syntax:bash/simple-word/is-simple "$word" &&
           builtin test "${BASH_REMATCH[1]}" = "$word"
       )

@@ -8736,7 +8736,7 @@ function ble/highlight/layer:syntax/word/.missing-indexed-basename {
     $OSTYPE != msys* && $OSTYPE != cygwin* && $_ble_syntax_bash_histc12 == '!^' &&
     $_ble_syntax_bash_simple_rex_word == "${_ble_syntax_stock_word_grammar[0]}" ]] &&
     ! shopt -q nocasematch || return 1
-  if [[ $- != *u* && ${ti-} && $TE_nofs == 0 ]] && ((ti>0)) &&
+  if [[ $- != *[ux]* && ${ti-} && $TE_nofs == 0 ]] && ((ti>0)) &&
       [[ ${ble_highlight_tree_ends[ti-1]-} == "$TE_i" && ${ble_highlight_indexed_words[ti-1]-} == *' '* ]] &&
       ble/highlight/layer:syntax/word/.indexed-run; then
     return 0
@@ -9065,7 +9065,7 @@ function ble/highlight/layer:syntax/update-word-table {
   fi
   local ble_highlight_indexed_recheck=
   local -a ble_highlight_indexed_words=()
-  if [[ $ble_highlight_native_tree && $- != *u* && $text == *'['*']'*'='* ]] &&
+  if [[ $ble_highlight_native_tree && $- != *[ux]* && $text == *'['*']'*'='* ]] &&
       ((${#ble_highlight_tree_ends[@]}>=32)); then
     IFS=$'\n' ble/util/assign/consume 'builtin printf "%s\0%s" "$text" "${_ble_syntax_tree[*]}" |
       "$_ble_base/bin/ble-native" highlight indexed-words "$iN" "$CTX_VALI" 2>/dev/null' \

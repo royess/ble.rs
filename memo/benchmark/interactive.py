@@ -112,6 +112,8 @@ PASTE_PHASES = {
     "parser": "ble/syntax/parse",
     "highlight": "ble/highlight/layer:syntax/update",
     "layout": "ble/textmap#update",
+    "buffer_edit": "ble-edit/content/replace",
+    "render": "ble/textarea#render",
 }
 
 
@@ -206,7 +208,7 @@ def main():
     parser.add_argument("--rounds", type=int, default=3)
     parser.add_argument("--scenario", choices=SCENARIOS, action="append")
     parser.add_argument("--profile-paste", action="store_true",
-                        help="time parser, syntax highlighting and layout in one build (Bash 5+)")
+                        help="time parsing, highlighting, layout, buffer edits and rendering (one build, Bash 5+)")
     args = parser.parse_args()
     builds = [(path.resolve() / "ble.sh") for path in (args.baseline, args.baseline, args.modified or args.baseline)]
     backends = (None, None, None) if args.modified else ("bash", "bash", "auto")

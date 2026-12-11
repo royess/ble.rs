@@ -120,6 +120,8 @@ NATIVE_INPUT_PHASES = {
     "native_read": "ble/decode/.read-terminal-paste",
     "native_dispatch": "ble/widget/bracketed-paste/consume-native",
 }
+# Consecutive intervals observed by the PTY driver, using one monotonic clock.
+PTY_PHASES = ("write_input", "wait_for_marker", "followup_key")
 
 
 def phase_probes():
@@ -187,13 +189,21 @@ ble-bind -m emacs -f 'C-x C-g' benchmark-ready || exit 1
                 time.sleep(0.060)
             while remaining:
                 remaining = remaining[os.write(fd, remaining):]
+        if phases is not None:
+            sent = time.monotonic()
         wait_for(fd, marker)
         if is_paste:
+            if phases is not None:
+                visible = time.monotonic()
             os.write(fd, b"\x18\x07")
             wait_for(fd, b"BENCH-PASTE-READY")
-        elapsed = time.monotonic() - start
+        finished = time.monotonic()
+        elapsed = finished - start
         if phases is not None:
             wall_end = time.time()
+            if is_paste:
+                phases.update(write_input=sent - start, wait_for_marker=visible - sent,
+                              followup_key=finished - visible)
             for sample in (home / "phases").read_text().splitlines():
                 label, entered, exited = sample.split()
                 phases[label] += max(0.0, min(float(exited), wall_end) - max(float(entered), wall_start))
@@ -240,7 +250,7 @@ def main():
             (wide / f"dir{i:05}").mkdir()
         # Without a distinct prefix the first cd Tab can just insert "dir0".
         (wide / "other").mkdir()
-        columns = (["elapsed", *PASTE_PHASES, *NATIVE_INPUT_PHASES] if args.profile_paste
+        columns = (["elapsed", *PASTE_PHASES, *NATIVE_INPUT_PHASES, *PTY_PHASES] if args.profile_paste
                    else ["baseline", "control", "modified"])
         print("scenario", "round", *(f"{name}_s" for name in columns), sep="\t", flush=True)
         for scenario in scenarios:

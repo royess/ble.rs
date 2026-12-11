@@ -62,6 +62,8 @@ To see where a paste spends its time on Bash 5 or later, profile one build in it
 
 For multiline Python commands, `native_read_s` measures the time the native paste reader spends reading and decoding the terminal packet. `native_dispatch_s` measures delivery of that packet to the editor's paste widget, including the buffer edit. Each column reads zero when that path is unused.
 
+Three terminal-side intervals add up to `elapsed_s`. `write_input_s` covers sending the paste bytes, including any wait for the terminal to accept them. `wait_for_marker_s` runs from the last write until the benchmark sees the final line in the terminal output. `followup_key_s` measures how long the editor then takes to answer the bound key that captures the buffer and cursor. The editor can already be processing input while the benchmark is writing.
+
 ```bash
 python3 memo/benchmark/interactive.py out --profile-paste --rounds 3 \
   --scenario source --scenario python-c --scenario python-c-double --scenario python-heredoc

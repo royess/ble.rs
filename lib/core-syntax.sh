@@ -2072,6 +2072,14 @@ function ble/variable#print-user-definitions {
     fi
     ble/array#push args "$var"
   done
+  # All loaders have run. A single directly visible ordinary global needs
+  # no declaration in hidden-only mode. Check here so a later loader can
+  # still change its binding or install a child trap before the probe.
+  if ((${#args[@]}==2)) && [[ ${args[0]} == --hidden-only &&
+      ${ble_highlight_native_full-} && ${_ble_syntax_scope_status-} == ready && $bleopt_native_backend == auto ]] &&
+      builtin ble/builtin/visible-global "${args[1]}" 2>/dev/null; then
+    return 0
+  fi
   ((${#args[@]}==0)) || ble/variable#print-global-definitions "${args[@]}"
 }
 

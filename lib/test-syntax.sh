@@ -153,7 +153,7 @@ fi
 (
   if (( _ble_bash >= 40400 )) &&
       { [[ $_ble_syntax_scope_status == ready ]] || ble/syntax/.enable-native-scope; }; then
-    ble/test/start-section 'ble/syntax/visible-global' 4
+    ble/test/start-section 'ble/syntax/visible-global' 5
     declare -g bletest_scope_value=global
     function scope-shadow {
       local bletest_scope_value
@@ -172,6 +172,19 @@ fi
     }
     # Some Bash releases deliver CHLD immediately after the scope probe.
     ble/test 'observe-scope bash && expected=$ret && observe-scope auto && [[ $ret == "$expected" ]]'
+
+    # The last loader may make the normally silent variable lookup observable.
+    function ble/variable#load-user-state/variable:bletest_install_trap {
+      builtin trap 'bletest_scope_child=observed' CHLD
+      __ble_var_set=set __ble_var_val=provided __ble_var_att=
+    }
+    function scope-after-loader {
+      local bleopt_native_backend=$1 ble_highlight_native_full=1 bletest_scope_child=
+      ble/variable#print-user-definitions --hidden-only bletest_scope_value bletest_install_trap >/dev/null
+      builtin trap - CHLD
+      ret=$bletest_scope_child
+    }
+    ble/test 'scope-after-loader bash && expected=$ret && scope-after-loader auto && [[ $ret == "$expected" ]]'
     ble/test/end-section
   fi
 )

@@ -5648,17 +5648,17 @@ function ble/syntax/parse/.native-indexed {
 # before scanning the buffer for mixed syntax. A quoted lookalike can only
 # postpone the mixed planner up to the next newline.
 function ble/syntax/parse/.near-heredoc {
-  local header=${text:i:256}
-  [[ $header == *$'\n'* ]] || return 1
-  header=${header%%$'\n'*}
+  local _ble_local_header=${text:i:256}
+  [[ $_ble_local_header == *$'\n'* ]] || return 1
+  _ble_local_header=${_ble_local_header%%$'\n'*}
   if ((ctx!=CTX_RDRH&&ctx!=CTX_RDRI)); then
-    [[ $header == *'<<'* ]] || return 1
-    local word=${header#*'<<'}
-    word=${word#-}
-    word=${word#"${word%%[!$' \t']*}"}
-    [[ $word == "'"* || $word == '"'* ]] || return 1
+    [[ $_ble_local_header == *'<<'* ]] || return 1
+    local _ble_local_operand=${_ble_local_header#*'<<'}
+    _ble_local_operand=${_ble_local_operand#-}
+    _ble_local_operand=${_ble_local_operand#"${_ble_local_operand%%[!$' \t']*}"}
+    [[ $_ble_local_operand == "'"* || $_ble_local_operand == '"'* ]] || return 1
   fi
-  _ble_local_lex_after=$((i+${#header}+1))
+  _ble_local_lex_after=$((i+${#_ble_local_header}+1))
 }
 
 # Mixed frames can cross variable reads. Only the adapter matched to the

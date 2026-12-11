@@ -252,7 +252,7 @@ fi
 # Compare a reusable function-body template, including a dirty insertion
 # in front of an existing command and a callback that changes later syntax.
 if ((_ble_bash>=40400)); then
-  ble/test/start-section 'ble/syntax/templates' 27
+  ble/test/start-section 'ble/syntax/templates' 28
   (
     function template-edit {
       local bleopt_native_backend=$1 prefix=$'echo before\n' suffix='() { echo after; }'
@@ -270,6 +270,9 @@ if ((_ble_bash>=40400)); then
     ble/string#repeat $'print("$value")\n' 80
     input=$'A=1 B=2 C=3 python3 -u - <<\'PY\'\n'$ret$'PY\n'$input
     ble/test 'expected=$(template-edit bash) && actual=$(template-edit auto) && [[ $actual == "$expected" ]]'
+    input=$'python3 - <<"PY"\nbody'
+    ble/test '(readonly header=keep word=keep; text=$input i=0 ctx=0
+               ble/syntax/parse/.near-heredoc && ((_ble_local_lex_after==17)))'
 
     # Arithmetic identifiers use the active variable attributes and the expr
     # lookup mode. The function name, word fragments and nested index exercise

@@ -8847,6 +8847,30 @@ function ble/highlight/layer:syntax/update-error-table {
   fi
 }
 
+## Resolve the terminal's escape strings once per distinct color, then paint
+## the full buffer in Rust. Only a complete frame replaces the plain layer.
+function ble/highlight/layer:syntax/.paint-glyphs {
+  local pattern='^styles( (0|[1-9][0-9]{0,18}))+$'
+  ((${#changes[@]}==2)) && [[ ${changes[0]} =~ $pattern ]] || return 1
+  local -a colors styles=()
+  ble/string#split-words colors "${changes[0]#* }"
+  local g ret
+  for g in "${colors[@]}"; do
+    ret=${_ble_color_g2sgr[g]}
+    [[ $ret ]] || ble/color/g2sgr "$g"
+    styles+=("$ret")
+  done
+  local IFS=$'\037'
+  ble/util/assign/consume 'builtin printf "%s\0%s" "${changes[1]}" "${_ble_highlight_layer_plain_buff[*]}" |
+    "$_ble_base/bin/ble-native" highlight paint "$len" "${styles[@]}" 2>/dev/null' \
+    'builtin mapfile -d "" -t -n "$((len+2))" _ble_highlight_layer_syntax_buff' &&
+    ((${#_ble_highlight_layer_syntax_buff[@]}==len+1)) &&
+    [[ ${_ble_highlight_layer_syntax_buff[len]} == end-paint ]] || return 1
+  if ((umax==iN)); then _ble_highlight_layer_syntax_buff[len]=
+  else builtin unset -v '_ble_highlight_layer_syntax_buff[len]'; fi
+  return 0
+}
+
 ## Compose the plain glyphs with the transitions produced by the three syntax
 ## tables. Bash supplies the terminal-specific SGR only at a style change.
 function ble/highlight/layer:syntax/.native-compose {
@@ -8857,9 +8881,19 @@ function ble/highlight/layer:syntax/.native-compose {
   local -a changes
   ((umin>0)) && ble/highlight/layer:syntax/getg "$((umin-1))"
   if [[ $ble_highlight_native_full ]] && ((umin==0&&end==iN)); then
-    ble/util/assign-array changes 'builtin printf "%s\n" "${_ble_highlight_layer_syntax1_table[*]}" \
+    local -a mode=(packed)
+    local query='builtin printf "%s\n" "${_ble_highlight_layer_syntax1_table[*]}" \
       "${_ble_highlight_layer_syntax2_table[*]}" "${_ble_highlight_layer_syntax3_table[*]}" |
-      "$_ble_base/bin/ble-native" highlight transitions "$len" 0 2>/dev/null' || return 1
+      "$_ble_base/bin/ble-native" highlight transitions "$len" 0 "${mode[@]}" 2>/dev/null'
+    while :; do
+      if ble/util/assign-array changes "$query"; then
+        [[ ${changes[0]-} == 'styles '* ]] || break
+        ble/highlight/layer:syntax/.paint-glyphs && return 0
+      fi
+      # Older helpers and glyphs containing the separator use plain transitions.
+      ((${#mode[@]})) || return 1
+      mode=()
+    done
     _ble_highlight_layer_syntax_buff=("${_ble_highlight_layer_plain_buff[@]}")
   else
     ble/util/assign-array changes 'builtin printf "%s\n" "${_ble_highlight_layer_syntax1_table[*]:umin:len}" \

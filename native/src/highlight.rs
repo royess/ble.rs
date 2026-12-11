@@ -494,12 +494,14 @@ fn transitions<'a>(
     input: &'a str,
     size: usize,
     mut previous: &'a str,
+    pack: bool,
     out: &mut impl Write,
 ) -> io::Result<()> {
     let mut rows = input.split_terminator('\n');
     let mut attr = rows.next().ok_or_else(unsupported)?.split(' ');
     let mut word = rows.next().ok_or_else(unsupported)?.split(' ');
     let mut error = rows.next().ok_or_else(unsupported)?.split(' ');
+    let mut changes = Vec::new();
     for i in 0..size {
         let a = attr.next().ok_or_else(unsupported)?;
         let w = word.next().ok_or_else(unsupported)?;
@@ -512,7 +514,11 @@ fn transitions<'a>(
             if !color.bytes().all(|c| c.is_ascii_digit()) {
                 return Err(unsupported());
             }
-            writeln!(out, "{i} {color}")?;
+            if pack {
+                changes.push((i, color));
+            } else {
+                writeln!(out, "{i} {color}")?;
+            }
             previous = color;
         }
     }
@@ -523,7 +529,51 @@ fn transitions<'a>(
     {
         return Err(unsupported());
     }
+    if changes.len() < 128 {
+        for (i, color) in changes {
+            writeln!(out, "{i} {color}")?;
+        }
+    } else {
+        // Bash resolves each terminal-specific SGR in first-use order. A
+        // second pass can then compose thousands of glyphs without a shell
+        // array assignment at each transition.
+        let mut palette = BTreeMap::new();
+        write!(out, "styles")?;
+        for &(_, color) in &changes {
+            let index = palette.len();
+            if let std::collections::btree_map::Entry::Vacant(entry) = palette.entry(color) {
+                entry.insert(index);
+                write!(out, " {color}")?;
+            }
+        }
+        writeln!(out)?;
+        for (i, color) in changes {
+            write!(out, "{i} {} ", palette[color])?;
+        }
+        writeln!(out)?;
+    }
     Ok(())
+}
+
+fn paint(input: &str, size: usize, styles: &[OsString], out: &mut impl Write) -> io::Result<()> {
+    let (positions, cells) = input.split_once('\0').ok_or_else(unsupported)?;
+    let mut positions = positions.split_ascii_whitespace();
+    let mut next = positions.next().map(number).transpose()?;
+    let mut glyphs = cells.split('\x1f');
+    for i in 0..size {
+        if next == Some(i) {
+            let style = number(positions.next().ok_or_else(unsupported)?)?;
+            out.write_all(styles.get(style).ok_or_else(unsupported)?.as_encoded_bytes())?;
+            next = positions.next().map(number).transpose()?;
+        }
+        out.write_all(glyphs.next().ok_or_else(unsupported)?.as_bytes())?;
+        out.write_all(&[0])?;
+    }
+    // A glyph containing the wire separator cannot be joined this way.
+    if glyphs.next().is_some() || next.is_some() || cells.contains('\0') {
+        return Err(unsupported());
+    }
+    out.write_all(b"end-paint\0")
 }
 
 // Walk successors in the same order as the forward Bash scan. A child
@@ -576,6 +626,12 @@ pub fn run(args: &[OsString]) -> io::Result<()> {
     let mut input = String::new();
     io::stdin().read_to_string(&mut input)?;
     let mut output = io::BufWriter::new(io::stdout().lock());
+    if let [op, size, palette @ ..] = args {
+        if op == "paint" {
+            paint(&input, number(size.to_str().ok_or_else(unsupported)?)?, palette, &mut output)?;
+            return output.flush();
+        }
+    }
     let args: Vec<_> = args.iter().map(|arg| arg.to_str().unwrap_or("")).collect();
     match args.as_slice() {
         ["quoted-literal"] => {
@@ -620,7 +676,10 @@ pub fn run(args: &[OsString]) -> io::Result<()> {
         }
         ["attributes", size] => attributes(&input, number(size)?, &mut output)?,
         ["transitions", size, previous] => {
-            transitions(&input, number(size)?, previous, &mut output)?
+            transitions(&input, number(size)?, previous, false, &mut output)?
+        }
+        ["transitions", size, previous, "packed"] => {
+            transitions(&input, number(size)?, previous, true, &mut output)?
         }
         _ => return Err(unsupported()),
     }
@@ -723,7 +782,25 @@ mod tests {
     #[test]
     fn error_colors_override_words_then_lexical_attributes() {
         let mut output = Vec::new();
-        transitions("0 3 3 0\n 7 7 \n  9 \n", 4, "0", &mut output).unwrap();
+        transitions("0 3 3 0\n 7 7 \n  9 \n", 4, "0", false, &mut output).unwrap();
         assert_eq!(output, b"1 7\n2 9\n3 0\n");
+    }
+
+    #[test]
+    fn packed_transitions_keep_first_use_order_and_glyph_boundaries() {
+        let attrs = ["8", "4"].repeat(64).join(" ");
+        let empty = " ".repeat(127);
+        let mut plan = Vec::new();
+        transitions(&format!("{attrs}\n{empty}\n{empty}\n"), 128, "0", true, &mut plan).unwrap();
+        let plan = String::from_utf8(plan).unwrap();
+        let (palette, positions) = plan.split_once('\n').unwrap();
+        assert_eq!(palette, "styles 8 4");
+        let glyphs = ["界", "\n"].repeat(64).join("\x1f");
+        let mut output = Vec::new();
+        paint(&format!("{positions}\0{glyphs}"), 128, &["A".into(), "B".into()], &mut output).unwrap();
+        let mut expected = "A界\0B\n\0".repeat(64);
+        expected.push_str("end-paint\0");
+        assert_eq!(output, expected.as_bytes());
+        assert!(paint("0 0\0a\x1fb", 1, &["A".into()], &mut Vec::new()).is_err());
     }
 }

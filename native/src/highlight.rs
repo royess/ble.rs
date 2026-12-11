@@ -95,12 +95,64 @@ fn filename_class(path: &str, classify_files: bool) -> Option<FileClass> {
     }
 }
 
+// A relative path list with nonexistent roots has only default color runs.
+// Preserve every component boundary, since Bash stores those runs in its
+// syntax tree even when two neighboring colors are equal.
+fn compound_path(word: &str) -> Option<(Vec<(usize, usize)>, Vec<usize>)> {
+    if !word.contains([':', ','])
+        || word.starts_with('-')
+        || word.contains("://")
+        || !word.bytes().all(|c| {
+            c.is_ascii_alphanumeric()
+                || matches!(c, b'_' | b'.' | b'-' | b'+' | b'/' | b':' | b',' | b'{' | b'}' | b'@')
+        })
+    {
+        return None;
+    }
+    let root = word.split('/').next()?;
+    if root.is_empty()
+        || root.contains('{') && root.contains('}') && (root.contains(',') || root.contains(".."))
+    {
+        // Expansion of the whole first prefix must have a known spelling.
+        return None;
+    }
+    let mut roots = vec![(0, root.len())];
+    let mut marks = Vec::new();
+    let mut pos = 0;
+    for part in word.split([':', ',']) {
+        if pos == word.len() {
+            break;
+        }
+        if part.contains("..") && part.contains('{') && part.contains('}') {
+            return None;
+        }
+        marks.push(pos);
+        if !part.is_empty() {
+            let path_root = part.split('/').next()?;
+            if path_root.is_empty() {
+                return None;
+            }
+            roots.push((pos, path_root.len()));
+            for (i, _) in part.match_indices('/') {
+                if i + 1 < part.len() {
+                    marks.push(pos + i + 1);
+                }
+            }
+        }
+        pos += part.len() + 1;
+    }
+    roots.dedup();
+    Some((roots, marks))
+}
+
 fn literal_groups(
     input: &str,
     [command, argument, condition, function_name, value]: [&str; 5],
     file_mode: &str,
     out: &mut impl Write,
 ) -> io::Result<()> {
+    let paths = matches!(file_mode, "files-paths" | "check-missing-paths");
+    let file_mode = file_mode.strip_suffix("-paths").unwrap_or(file_mode);
     let mut fields = input.split_terminator('\0');
     let text = fields.next().ok_or_else(unsupported)?;
     let tree = fields.next().ok_or_else(unsupported)?;
@@ -112,6 +164,7 @@ fn literal_groups(
     offsets.push(text.len());
     let mut groups = BTreeMap::new();
     let mut files = BTreeMap::new();
+    let mut plans = Vec::new();
     let mut observed = BTreeMap::new();
     let mut commands = vec![None; attrs.len() + 1];
     let mut remaining = false;
@@ -153,6 +206,19 @@ fn literal_groups(
         }
         let (begin, word) = at(row[index + 1])?;
         let leaf = row[index + 2] == "-1";
+        if paths && word.contains([':', ',']) {
+            let rhs = word
+                .split_once('=')
+                .and_then(|(lhs, rhs)| {
+                    (!lhs.is_empty() && lhs.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_'))
+                        .then_some(rhs)
+                })
+                .unwrap_or(word);
+            if let Some((roots, marks)) = compound_path(rhs) {
+                // Matching the actual range at use also handles an assignment RHS.
+                plans.push((end - rhs.len(), end, roots, marks));
+            }
+        }
         let owner = if index == 0 && leaf && kind == argument {
             commands[end]
         } else if leaf && kind == value {
@@ -204,10 +270,25 @@ fn literal_groups(
             remaining = true;
         }
     }
-    if end != attrs.len() || words < 16 {
+    if end != attrs.len() || words < 16 && plans.len() < 8 {
         return Err(unsupported());
     }
-    writeln!(out, "{}", if remaining { "partial" } else { "full" })?;
+    let state = if remaining { "partial" } else { "full" };
+    if plans.is_empty() {
+        writeln!(out, "{state}")?;
+    } else {
+        writeln!(out, "{state} {}", plans.len())?;
+        for (begin, end, roots, marks) in plans {
+            write!(out, "{begin}:{end}")?;
+            for (start, length) in roots {
+                write!(out, " r{start}:{length}")?;
+            }
+            for pos in marks {
+                write!(out, " {pos}")?;
+            }
+            writeln!(out)?;
+        }
+    }
     for ((cmd, _, word, _, index), ends) in groups {
         write!(out, "{cmd} {index} {word}")?;
         for end in ends {
@@ -544,6 +625,16 @@ mod tests {
         assert!(result
             .lines()
             .any(|line| line.starts_with("function 0 . 6 13 ")));
+    }
+
+    #[test]
+    fn literal_lists_keep_the_original_roots_and_source_boundaries() {
+        let (roots, marks) = compound_path("x/a:{next},y//b").unwrap();
+        assert_eq!(roots, [(0, 1), (4, 6), (11, 1)]);
+        assert_eq!(marks, [0, 2, 4, 11, 13, 14]);
+        for word in ["/absolute:a", "x:/absolute", "x/{1..3}:part", "{a,b}/c,d", "'x:y'", "$x:y", "http://h"] {
+            assert!(compound_path(word).is_none(), "{word}");
+        }
     }
 
     #[test]

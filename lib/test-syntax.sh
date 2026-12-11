@@ -192,7 +192,7 @@ if ((_ble_bash>=40400)); then
   ble/test/end-section
 fi
 
-ble/test/start-section 'ble/syntax/highlight' 16
+ble/test/start-section 'ble/syntax/highlight' 18
 
 (
   function snapshot {
@@ -286,6 +286,29 @@ ble/test/start-section 'ble/syntax/highlight' 16
     cd "$dirs/one" || exit
     expected=$(snapshot bash "$input")
     ble/test '[[ $(snapshot auto "$input") == "$expected" ]]'
+    ble/test/rmdir
+  )
+
+  (
+    ble/test/chdir || exit
+    : > 'real:pair'
+    ble/bin/mkdir present
+    ble/string#repeat $'echo missing/dir/{one,two}:three missing::tail,final// more,more/:end real:pair present/x:absent "$PWD/p:r"\nv=missing/x,other:empty; a=(missing/list:two); echo end\n' 16
+    input=$ret
+    expected=$(snapshot bash "$input")
+    ble/test '[[ $(snapshot auto "$input") == "$expected" ]]'
+    # Loading user IFS can have observable side effects during expansion.
+    function ble/variable#load-user-state/variable:IFS {
+      ((bletest_ifs_calls++))
+      __ble_var_set=set __ble_var_val=$' \t\n' __ble_var_att=
+    }
+    function snapshot-calls {
+      local bletest_ifs_calls=0
+      snapshot "$@"
+      printf 'ifs %s\n' "$bletest_ifs_calls"
+    }
+    expected=$(snapshot-calls bash "$input")
+    ble/test '[[ $(snapshot-calls auto "$input") == "$expected" ]]'
     ble/test/rmdir
   )
 

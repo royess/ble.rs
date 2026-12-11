@@ -7969,7 +7969,7 @@ function ble/progcolor/highlight-filename/.single.wattr {
     # A single-quoted pathname is one component, including any quoted slash.
     value=("${wtxt:1:${#wtxt}-2}") spec=("$wtxt") path=("${value[0]}") count=1
   elif [[ $ble_highlight_native_full && $wtxt && $wtxt != \#* && $wtxt != *[![:alnum:]_./+@:#%=-]* ]] &&
-      { [[ $wtxt != *[:#%=]* ]] || ble/progcolor/highlight-filename/.default-ifs; }; then
+      ble/progcolor/highlight-filename/.default-ifs; then
     # Every prefix of this literal pathname expands to itself. Keep each
     # slash in the preceding component, as evaluate-path-spec after-sep does.
     local tail=$wtxt
@@ -8026,6 +8026,23 @@ function ble/progcolor/highlight-filename/.single.wattr {
   fi
 }
 
+# Rust records offsets only. Check the live cwd before consuming the plan,
+# including the original unsplit root and every colon/comma-separated root.
+function ble/progcolor/highlight-filename/.missing-list {
+  local item start length file
+  local -a fields
+  ble/string#split-words fields "$1"
+  for item in "${fields[@]}"; do
+    [[ $item == r* ]] || break
+    start=${item%:*} length=${item#*:} file=${text:p0+${start:1}:length}
+    [[ ! -e $file && ! -h $file ]] || return 1
+  done
+  for item in "${fields[@]}"; do
+    [[ $item != r* ]] && ble/progcolor/wattr#setg "$((p0+item))" d
+  done
+  return 0
+}
+
 function ble/progcolor/highlight-filename.wattr {
   local p0=$1 p1=$2
   # These word types cannot receive a file color. Skip unused expansion
@@ -8062,6 +8079,13 @@ function ble/progcolor/highlight-filename.wattr {
   fi
   if ((p0<p1)) && [[ $bleopt_highlight_filename ]]; then
     local wtxt=${text:p0:p1-p0}
+    if [[ $ble_highlight_path_plans && $_ble_syntax_bash_histc12 == '!^' && ${ble_highlight_paths[$p0:$p1]-} &&
+          ! $bleopt_slow_path && ! ${_ble_syntax_highlight_lscolors[0]} && $OSTYPE != cygwin* && $OSTYPE != msys* ]] &&
+        ((wtype==CTX_ARGI||wtype==CTX_ARGEI||wtype==CTX_VALI||wtype==ATTR_VAR||wtype==CTX_RDRS)) &&
+        ble/progcolor/highlight-filename/.default-ifs &&
+        ble/progcolor/highlight-filename/.missing-list "${ble_highlight_paths[$p0:$p1]}"; then
+      return 0
+    fi
     # A complete single-quoted word has no unquoted path separators.
     # Avoid applying the path and simple-word regular expressions to a
     # large pasted argument before looking up its literal filename.
@@ -8409,17 +8433,30 @@ function ble/highlight/layer:syntax/word/.literal-groups {
         $OSTYPE != msys* && $OSTYPE != cygwin* ]]; then
     file_check=check-missing
     [[ $bleopt_filename_ls_colors ]] || file_check=files
+    [[ $_ble_syntax_bash_histc12 == '!^' && $text == *[:,]* ]] && file_check=$file_check-paths
   fi
   IFS=$'\n' ble/util/assign-array groups 'builtin printf "%s\0" "$text" "${_ble_syntax_tree[*]}" "${_ble_syntax_attr[*]}" |
     "$_ble_base/bin/ble-native" highlight literal "$CTX_CMDI" "$CTX_ARGI" "$CTX_CONDI" "$CTX_FNAMEI" "$CTX_VALI" "$file_check" 2>/dev/null' &&
     ((${#groups[@]})) || return 1
 
+  local header=${groups[0]} group_start=1 k record
+  if [[ $header == *' '* ]]; then
+    local npath=${header#* }
+    [[ $npath && $npath != *[!0-9]* && ${#npath} -lt 9 ]] && (( (npath=10#$npath)<${#groups[@]} )) || return 1
+    local rex='^[0-9]+:[0-9]+ (r[0-9]+:[0-9]+ )+[0-9]+( [0-9]+)*$'
+    for ((k=1;k<=npath;k++)); do
+      record=${groups[k]}
+      [[ $record =~ $rex ]] || return 1
+      ble_highlight_paths[${record%% *}]=${record#* }
+    done
+    ble_highlight_path_plans=1 group_start=$((npath+1)) header=${header%% *}
+  fi
   local group cmd
-  if [[ ${groups[0]} == full ]]; then
+  if [[ $header == full ]]; then
     # Every command and argument was identified. Check all command owners
     # before writing a word, so a later hook cannot observe stale colours.
     local -A owners=()
-    for group in "${groups[@]:1}"; do
+    for group in "${groups[@]:group_start}"; do
       cmd=${group%% *}
       [[ ${owners[$cmd]-} ]] && continue
       owners[$cmd]=1
@@ -8433,11 +8470,11 @@ function ble/highlight/layer:syntax/word/.literal-groups {
   fi
 
   local rest word ends first last nofs direct attr type g
-  local remaining=${groups[0]} previous_cmd= allowed_cmd=
+  local remaining=$header previous_cmd= allowed_cmd=
   local "${_ble_syntax_progcolor_vars[@]/%/=}" # WA #D1570 checked
   local e entry begin
   local -a locations
-  for group in "${groups[@]:1}"; do
+  for group in "${groups[@]:group_start}"; do
     cmd=${group%% *} rest=${group#* } nofs=${rest%% *} rest=${rest#* }
     word=${rest%% *} ends=${rest#* } first=${ends%% *} last=${ends##* }
     if [[ $cmd != "$previous_cmd" ]]; then
@@ -8515,6 +8552,8 @@ function ble/highlight/layer:syntax/word/.update-attributes {
     highlight_eval_opts=$highlight_eval_opts:timeout-carry
   fi
 
+  local ble_highlight_path_plans=
+  if [[ $ble_highlight_native_tree ]]; then local -A ble_highlight_paths=(); fi
   if [[ $ble_highlight_native_tree ]] && ((${#ble_highlight_tree_ends[@]}>=32)) &&
       ! shopt -q nocasematch && ble/progcolor/highlight-filename/.default-ifs &&
       ble/highlight/layer:syntax/word/.literal-groups; then

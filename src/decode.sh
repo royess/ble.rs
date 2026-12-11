@@ -610,6 +610,27 @@ elif ((_ble_bash>=40000)); then
   ble/function#suppress-stderr ble/decode/nonblocking-read
 fi
 
+# On a tty, Bash read -d '' temporarily enables ICRNL, changing CR to LF.
+# Open an independent file description so the read cannot block or change
+# Readline's file status flags. Without it, keep collecting through Readline.
+_ble_decode_tty_dd=
+function ble/decode/.read-tty-bytes {
+  if [[ ! $_ble_decode_tty_dd ]]; then
+    _ble_decode_tty_dd=0
+    if [[ $OSTYPE == linux* && -r /proc/self/fd/0 ]] &&
+        ble/bin#freeze-utility-path -n dd &&
+        ble/bin/dd if=/dev/null iflag=nonblock count=0 2>/dev/null; then
+      _ble_decode_tty_dd=1
+    fi
+  fi
+  ((_ble_decode_tty_dd)) || return 1
+  local words
+  words=$(ble/bin/dd if=/proc/self/fd/0 iflag=nonblock bs=16384 count=1 2>/dev/null |
+    ble/bin/od -A n -t u1 -v)
+  ble/string#split-words ret "$words"
+  ((${#ret[@]}))
+}
+
 # A completed Readline macro has delivered an introducer or part of an
 # already open paste. Never read from the terminal in the middle of a
 # Readline C0/isolated-ESC macro (the rest may still be buffered by Bash).
@@ -774,18 +795,24 @@ ble/debug/leakvar#check $"leakvar" H0-begin
       _ble_decode_hook_Processing=body
 
       # その場で標準入力を読み切る
-      local char=${_ble_decode_input_buffer[buflen-1]}
+      local char=${_ble_decode_input_buffer[buflen-1]} yield_to_readline=
       if ((_ble_bash<40000||char==0xC0||char==0xDE)); then
         # Note: これらの文字は bind -s マクロの非終端文字 (0xC0 for two-byte
         # representations of C0 characters in the form \xC0\x??, 0xDE for
         # Isolated ESC U+07BC represented as \xDE\xBC)。現在マクロの処理中であ
         # る可能性があるので標準入力から読み取るとバイトの順序が変わる可能性が
         # ある。従って読み取りは行わない。
+        yield_to_readline=1
         builtin eval -- "$_ble_decode_show_progress_hook"
       else
         while ble/util/is-stdin-ready; do
           builtin eval -- "$_ble_decode_show_progress_hook"
-          local ret; ble/decode/nonblocking-read 0.02 1 527
+          local ret
+          if [[ -t 0 ]]; then
+            ble/decode/.read-tty-bytes || { yield_to_readline=1; break; }
+          else
+            ble/decode/nonblocking-read 0.02 1 527
+          fi
           ble/array#push _ble_decode_input_buffer "${ret[@]}"
         done
       fi
@@ -796,6 +823,7 @@ ble/debug/leakvar#check $"leakvar" H0-begin
 ble/debug/leakvar#check $"leakvar" H0b1-1
 #%end.i
 
+      if [[ $yield_to_readline ]] && ble/util/is-stdin-ready; then return 0; fi
       local ret
       ble/array#pop _ble_decode_input_buffer
       _ble_decode_hook "$ret"

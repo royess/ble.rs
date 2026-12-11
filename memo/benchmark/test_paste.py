@@ -61,8 +61,14 @@ function ble/widget/capture-paste {
             wait_for(fd, b"PASTE-CAPTURED")
         received = (home / "received").read_bytes()
         cursor = int((home / "cursor").read_bytes())
-        if received != expected or cursor != len(expected.decode()):
-            raise AssertionError(f"{name}: unexpected pasted buffer ({len(received)} bytes) or cursor {cursor}")
+        if received != expected:
+            offset = next((i for i, (a, b) in enumerate(zip(received, expected)) if a != b),
+                          min(len(received), len(expected)))
+            raise AssertionError(f"{name}: at byte {offset}, got {received[offset:offset+24]!r}, "
+                                 f"expected {expected[offset:offset+24]!r} "
+                                 f"({len(received)} vs {len(expected)} bytes)")
+        if cursor != len(expected.decode()):
+            raise AssertionError(f"{name}: cursor {cursor}, expected {len(expected.decode())}")
         print(f"ok {name}")
 
 
@@ -86,9 +92,11 @@ def main():
     replay(build, "large paste with queued cursor movement and split UTF-8",
            [start + text + b"xy" + end + b"\x02\xe4", None, b"\xb8\xad\x05" + MARK],
            lines + b"x" + "中".encode() + b"y" + MARK)
-    replay(build, "paced paste with a CRLF boundary and a split end marker",
-           [start + text + b"\r", None, b"\n" + text + end[:3], None, end[3:] + MARK],
-           lines + b"\n" + lines + MARK)
+    paced = [start + text + b"\r", None, b"\n" + text + end[:3], None, end[3:] + MARK]
+    paced_text = lines + b"\n" + lines + MARK
+    replay(build, "paced paste with a CRLF boundary and a split end marker", paced, paced_text)
+    replay(build, "paced CRLF with the Bash reader", paced, paced_text, setup="bleopt native_backend=bash\n")
+    replay(build, "paced CRLF after a failed native read", paced, paced_text, helper_failure="after read")
     replay(build, "undo a paced paste as a single edit",
            [start + text, None, text + end, None, b"\x1f", None, MARK], MARK)
     replay(build, "queued abort discards the whole buffered paste",

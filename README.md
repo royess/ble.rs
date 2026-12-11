@@ -9,7 +9,7 @@
 - On supported Linux terminals, Rust reads a bracketed paste in batches and normalizes line endings. The active Vi or Emacs keymap handles insertion, undo and repeat.
 - Rust parses ordinary shell words, separators and literal heredoc bodies into the editor's incremental syntax tables. It also handles common arithmetic, parameter expansions, brace lists and ANSI-C quoting. With the matching Bash adapter, it can parse longer sections of mixed shell source, including arithmetic `for` headers and bracket patterns such as `${name%%[a-z]*}`. Bash checks the live grammar and aliases and resumes parsing at unsupported tokens.
 - For highlighting, Rust groups words from the syntax tree and combines colors with the displayed text. A short edit inside a long quoted argument can also use Rust to recompute color transitions across the argument. Bash resolves shell variables, checks filenames and runs custom highlighters.
-- Rust lays out long spans of text using ble.sh's character widths, tab stops, wrapping and emoji settings. It handles supported combining marks and ZWJ emoji sequences. Other grapheme clusters use the Bash layout engine. Complete multiline ASCII pastes of 256–1,023 characters, including tab-indented code, can also use the Rust layout helper with the stock rendering callbacks.
+- Rust lays out long spans of text using ble.sh's character widths, tab stops, wrapping and emoji settings. It handles supported combining marks and ZWJ emoji sequences. On a full paste with the stock width and grapheme functions, it can also lay out pairs of regional indicators such as 🇯🇵. Other grapheme clusters use the Bash layout engine. Complete multiline ASCII pastes of 256–1,023 characters, including tab-indented code, can also use the Rust layout helper with the stock rendering callbacks.
 - When Tab completion produces many candidates, Rust packs their names and quoted insertions and computes their common prefix. Bash still generates the candidates and runs the selected command.
 
 The editor chooses the backend automatically. Small edits, unsupported inputs, and installations without the helper use Bash. Native syntax processing, text layout and completion require Bash 4.4 or later.
@@ -74,6 +74,8 @@ python3 memo/benchmark/interactive.py out --rounds 5 \
 The tab-separated output reports the baseline, control and modified times in seconds for the paired comparison used by [fast-anything](https://github.com/EL4CTEO/fast-anything).
 
 Use `--scenario source-array` to paste the editor's 100-line emoji data file. Its indexed array includes numeric values and quoted strings.
+
+Use `--scenario graphemes-flags` to paste a quoted heredoc with flag pairs, an unpaired regional indicator, combining accents, CJK text and ZWJ emoji.
 
 Use `--scenario source-large` to paste the first 2,200 lines of `lib/keymap.vi.sh`, including its Japanese comments. This opt-in case exercises parser fallback beyond 65,536 characters and measures readiness for the next key. Use `--scenario source-stress` for the first 4,571 lines of the same file (150 KiB), with up to four minutes to repaint.
 

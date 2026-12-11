@@ -643,7 +643,7 @@ ble/test/end-section
 
 #------------------------------------------------------------------------------
 
-ble/test/start-section 'ble/canvas/textmap' 34
+ble/test/start-section 'ble/canvas/textmap' 38
 
 function ble/test:canvas/textmap {
   local text=$1
@@ -767,6 +767,37 @@ function ble/test:canvas/textmap {
   snapshot bash "$input"; expected=$result
   snapshot auto "$input"
   ble/test '[[ $result == "$expected" ]]'
+  original_input=$input
+  # RI runs pair from the left. An intervening mark separates the next
+  # indicator, and a cluster can extend beyond the Bash layout window.
+  bleopt emoji_opts=ri:zwj
+  ble/string#repeat a 255
+  prefix=$ret
+  ble/string#repeat $'🇯🇵🇺🇸🇨🇦🇬\t🇮\u0301🇳🇩\n' 90
+  input=$prefix$ret'last'
+  snapshot bash "$input"; expected=$result expected_match=$layout_match
+  snapshot auto "$input"
+  ble/test '[[ $result == "$expected" && $layout_match == "$expected_match" ]]'
+  input=$input'🇯🇵'
+  snapshot bash "$input"; expected=$result expected_match=$layout_match
+  snapshot auto "$input"
+  ble/test '[[ $result == "$expected" && $layout_match == "$expected_match" ]]'
+  (
+    # A tailored break table and a case-folded ASCII range both require the
+    # Bash character loop. U+017F case-folds to the ASCII letter s.
+    _ble_unicode_GraphemeClusterBreak_rule[_ble_unicode_GraphemeClusterBreak_Regional_Indicator*(_ble_unicode_GraphemeClusterBreak_Count+1)]=0
+    snapshot bash "$input"; expected=$result expected_match=$layout_match
+    snapshot auto "$input"
+    ble/test '[[ $result == "$expected" && $layout_match == "$expected_match" ]]'
+  )
+  (
+    shopt -s nocasematch
+    input=$input'ſ'
+    snapshot bash "$input"; expected=$result expected_match=$layout_match
+    snapshot auto "$input"
+    ble/test '[[ $result == "$expected" && $layout_match == "$expected_match" ]]'
+  )
+  input=$original_input
   bleopt emoji_opts=''
   snapshot bash "$input"; expected=$result
   snapshot auto "$input"

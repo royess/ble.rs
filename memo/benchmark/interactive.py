@@ -106,6 +106,9 @@ SCENARIOS = {
     "queued": multiline(b"echo word value\n" * 512),
     "paced": multiline(b"echo word value\n" * 512),
     "graphemes": multiline("请检查界面宽度，混合 e\u0301 和 👩‍💻 以及 UTF-8。\n".encode() * 160),
+    "graphemes-flags": multiline(b"cat <<'LOG'\n"
+                               + "界 e\u0301 👩‍💻 🇯🇵 A🇦🇧🇨🇩 Z🇪\n".encode() * 90 + b"LOG",
+                               comment_marker=True),
     "source": multiline(b"".join((REPO_ROOT / "lib/keymap.emacs.sh")
                                  .read_bytes().splitlines(keepends=True)[:160])),
     "source-large": multiline(b"".join((REPO_ROOT / "lib/keymap.vi.sh")

@@ -36,6 +36,7 @@ fn alphabet(text: &str, output: &mut impl Write) -> io::Result<()> {
 enum Metric {
     Base(usize),
     Pictograph(usize),
+    Regional(usize),
     Extend,
     Joiner,
 }
@@ -55,14 +56,17 @@ fn grapheme<'a>(
         *metrics.get(&base).ok_or_else(invalid)?
     };
     let width = match metric {
-        Metric::Base(w) | Metric::Pictograph(w) => w,
+        Metric::Base(w) | Metric::Pictograph(w) | Metric::Regional(w) => w,
         _ => return Err(invalid()), // a leading mark may need a dotted-circle glyph
     };
     let mut bytes = base.len_utf8();
+    // GB12/13 pair immediate regional indicators from the start of a run.
+    let mut adjacent_regional = matches!(metric, Metric::Regional(_));
     let mut after_joiner = false;
     if !metrics.is_empty() {
         for next in text[bytes..].chars() {
             match metrics.get(&next) {
+                Some(Metric::Regional(_)) if adjacent_regional => (),
                 Some(Metric::Extend) => after_joiner = false,
                 Some(Metric::Joiner) if !base.is_ascii() => after_joiner = true,
                 Some(Metric::Pictograph(_))
@@ -72,6 +76,7 @@ fn grapheme<'a>(
                 }
                 _ => break,
             }
+            adjacent_regional = false;
             bytes += next.len_utf8();
         }
     }
@@ -134,6 +139,8 @@ pub fn run(args: &[OsString]) -> io::Result<()> {
             "2" => Metric::Base(2),
             "p1" => Metric::Pictograph(1),
             "p2" => Metric::Pictograph(2),
+            "r1" => Metric::Regional(1),
+            "r2" => Metric::Regional(2),
             "e" => Metric::Extend,
             "j" => Metric::Joiner,
             _ => return Err(invalid()),

@@ -64,13 +64,16 @@ def bash_double_quote(source):
     return b'"' + escaped.replace(b"!", br'''"$'\x21'"''') + b'"'
 
 
+PYTHON_SHORT_PASTE = multiline(b"python3 -c '" + PYTHON_SHORT + b"'", comment_marker=True)
+
 SCENARIOS = {
     "paste": (b"\x1b[200~" + b"echo word value\n" * 512 + b"TAILENDPASTE \x1b[201~", b"TAILENDPASTE"),
     "heredoc": (b"\x1b[200~cat <<'EOF'\n" + b"The quick brown fox jumps over the lazy dog.\n" * 450
                 + b"EOF\nTAILENDPASTE \x1b[201~", b"TAILENDPASTE"),
     "chinese": (b"\x1b[200~cat <<'EOF'\n" + "这是中文测试。\n".encode() * 512
                 + b"EOF\nTAILENDPASTE \x1b[201~", b"TAILENDPASTE"),
-    "python-c-short": multiline(b"python3 -c '" + PYTHON_SHORT + b"'", comment_marker=True),
+    "python-c-short": PYTHON_SHORT_PASTE,
+    "python-c-short-first": PYTHON_SHORT_PASTE,
     "python-c": multiline(b"python3 -c '" + PYTHON_PROGRAM + b"'", comment_marker=True),
     "python-c-double": multiline(
         b"python3 -c " + bash_double_quote(PYTHON_PROGRAM), comment_marker=True),
@@ -194,9 +197,10 @@ ble-bind -m emacs -f 'C-x C-g' benchmark-ready || exit 1
 """
     with bash_session(work, home, init) as fd:
         wait_for(fd, b"START>")
-        # Wait for a completed shell command and a fresh prompt before timing.
-        os.write(fd, b"PS1='BENCH-${PWD##*/}>'\r")
-        wait_for(fd, PROMPT)
+        if scenario != "python-c-short-first":
+            # Start the regular scenarios after a command has completed.
+            os.write(fd, b"PS1='BENCH-${PWD##*/}>'\r")
+            wait_for(fd, PROMPT)
         if scenario == "file-args":
             # The fixture directory contains file00000..file09999.
             os.write(fd, b"cd wide\r")

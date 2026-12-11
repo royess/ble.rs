@@ -47,7 +47,7 @@ python3 memo/benchmark/interactive.py /path/to/previous/out out \
 
 Use `--scenario queued` to send the next keystroke together with the end of the paste. Use `--scenario paced` to send a paste in two pieces with a 60 ms gap. The reported time includes that gap.
 
-`python-c-short` pastes a 13-line Python snippet that groups files by extension. The entire program fits in one single-quoted `python3 -c` argument under 1 KiB. Timing ends while the command is still in the editor, before Python starts.
+`python-c-short` pastes a 13-line Python snippet that groups files by extension. The entire program fits in one single-quoted `python3 -c` argument under 1 KiB. `python-c-short-first` sends the same bytes as soon as the first prompt appears in a new shell. The regular case waits for one shell command to finish first. Both measure through the next editing key, before Python starts.
 
 Three larger cases paste the same 391-line Python program in one shell command. `python-c` uses a single-quoted argument, `python-c-double` uses a double-quoted argument with escaped quotation marks, and `python-heredoc` uses a quoted heredoc.
 
@@ -55,7 +55,7 @@ Three cases paste the full `memo/benchmark/test_paste.py` script, including Unic
 
 ```bash
 python3 memo/benchmark/interactive.py out --rounds 5 \
-  --scenario python-c-short --scenario python-c --scenario python-c-double --scenario python-heredoc \
+  --scenario python-c-short --scenario python-c-short-first --scenario python-c --scenario python-c-double --scenario python-heredoc \
   --scenario python-source --scenario python-source-c --scenario python-source-c-double
 ```
 

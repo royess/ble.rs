@@ -5622,7 +5622,8 @@ function ble/syntax/parse/.indexed-grammar {
 function ble/syntax/parse/.native-indexed {
   [[ $- != *T* && $_ble_syntax_bash_histc12 == '!^' ]] && ! shopt -q extdebug &&
     ! shopt -q nocasematch && ble/syntax/parse/.indexed-grammar && ble/syntax/parse/.template-grammar check || return 1
-  local _ble_local_limit=$((i2-i<2048?i2-i:2048))
+  # Match the maximum frame accepted by both the helper and the importer.
+  local _ble_local_limit=$((i2-i<8192?i2-i:8192))
   local _ble_local_plan_flags="$_ble_bash_set $SHELLOPTS $BASHOPTS ${histchars-} ${_ble_syntax_bash_chars[CTX_ARGI]} ${_ble_syntax_bash_chars[CTX_QUOT]} ${_ble_syntax_bash_chars[CTX_EXPR]} ${_ble_syntax_bash_chars[CTX_PWORD]} ${_ble_syntax_bash_chars[CTX_PWORDR]}"
   builtin printf %s "${text:i:_ble_local_limit+1}" |
     "$_ble_base/bin/ble-native" syntax indexed "$i" "$_ble_local_limit" "$inest" "$tchild" "$tprev" "$ilook" \

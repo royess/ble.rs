@@ -246,7 +246,7 @@ fi
 # Compare a reusable function-body template, including a dirty insertion
 # in front of an existing command and a callback that changes later syntax.
 if ((_ble_bash>=40400)); then
-  ble/test/start-section 'ble/syntax/templates' 20
+  ble/test/start-section 'ble/syntax/templates' 21
   (
     function template-edit {
       local bleopt_native_backend=$1 prefix=$'echo before\n' suffix='() { echo after; }'
@@ -287,6 +287,12 @@ if ((_ble_bash>=40400)); then
     # list. Keep the word's opening state and resume at an expansion.
     ble/string#repeat $'007 -1 path/file plain \'two words\' \'\' [8]=last\n' 27
     input=$ret' "$HOME" bare$HOME \; a"b" file* '$ret
+    ble/test 'expected=$(indexed-edit bash) && actual=$(indexed-edit auto) && [[ $actual == "$expected" ]]'
+
+    # Split the first frame inside a quoted entry, then resume at a shell
+    # expansion before the original suffix of the edited array.
+    ble/string#repeat "12345678 'a long positional argument' [12345]=value " 170
+    input=$ret'"$HOME"'
     ble/test 'expected=$(indexed-edit bash) && actual=$(indexed-edit auto) && [[ $actual == "$expected" ]]'
 
     # A registry name can stay constant even when its implementation changes.

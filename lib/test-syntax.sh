@@ -153,13 +153,41 @@ fi
 (
   if (( _ble_bash >= 40400 )) &&
       { [[ $_ble_syntax_scope_status == ready ]] || ble/syntax/.enable-native-scope; }; then
-    ble/test/start-section 'ble/syntax/visible-global' 5
+    ble/test/start-section 'ble/syntax/visible-global' 9
     declare -g bletest_scope_value=global
     function scope-shadow {
       local bletest_scope_value
       ! builtin ble/builtin/visible-global bletest_scope_value
     }
     ble/test 'builtin ble/builtin/visible-global bletest_scope_value && scope-shadow'
+    function scope-missing {
+      local bletest_missing=value
+      builtin ble/builtin/visible-global --hidden-unset bletest_missing
+    }
+    function scope-readonly {
+      local -r bletest_missing=hidden
+      ! builtin ble/builtin/visible-global --hidden-unset bletest_missing
+    }
+    function scope-depth {
+      local bletest_missing=value
+      if (($1>1)); then
+        scope-depth "$(($1-1))"
+      else
+        builtin ble/builtin/visible-global --hidden-unset bletest_missing
+      fi
+    }
+    ble/test 'scope-missing && scope-readonly && ! builtin ble/builtin/visible-global --hidden-unset bletest_scope_value'
+    ble/test 'scope-depth 19 && ! scope-depth 20'
+    ble/test '(builtin trap : CHLD; ! scope-missing)'
+    function scope-nounset {
+      local bleopt_native_backend=$1 _ble_local_native_scope=1 bletest_missing=value
+      local __ble_var_set __ble_var_val __ble_var_att
+      set -u
+      ble/variable#load-user-state bletest_missing global
+      printf '%s/%s/%s' "$__ble_var_set" "$__ble_var_val" "$__ble_var_att"
+    }
+    ble/test 'expected=$(scope-nounset bash 2>/dev/null) && actual=$(scope-nounset auto 2>/dev/null) && [[ $actual == "$expected" ]]'
+
     ble/test 'declare -gn bletest_scope_ref=bletest_scope_value && ! builtin ble/builtin/visible-global bletest_scope_ref'
     ble/test '! bletest_scope_value=temporary builtin ble/builtin/visible-global bletest_scope_value'
     function observe-scope {

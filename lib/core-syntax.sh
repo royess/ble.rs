@@ -2029,6 +2029,12 @@ function ble/variable#load-user-state {
        ! builtin declare -p -- "$1" &>/dev/null; then
     return 0
   fi
+  if [[ $- != *u* && :$2: == *:global:* && ${_ble_local_native_scope-} && $bleopt_native_backend == auto &&
+       ${_ble_syntax_scope_status-} == ready ]] &&
+       builtin ble/builtin/visible-global --hidden-unset "$1" 2>/dev/null; then
+    __ble_var_set= __ble_var_val= __ble_var_att=
+    return 0
+  fi
   if [[ :$2: == *:global:* ]] && ! ble/variable#is-global "$1"; then
     local _ble_highlight_vartype_name=$1
     local __ble_var_state

@@ -9,13 +9,16 @@
 extern int decode_signal(char *, int);
 extern int signal_is_trapped(int);
 
-static int ordinary_global(const char *name) {
+static int ordinary_name(const char *name) {
   /* Leave Bash's special names and parameters to its normal scope probe. */
   if (!(*name == '_' || (*name >= 'a' && *name <= 'z')) ||
       strspn(name, "_abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789") != strlen(name) ||
       !strcmp(name, "_") || !strcmp(name, "histchars") || !strcmp(name, "ignoreeof"))
     return 0;
+  return 1;
+}
 
+static int ordinary_global(const char *name) {
   /* var_lookup neither follows namerefs nor invokes dynamic variable
      getters. Even find_global_variable_noref would run a getter here. */
   SHELL_VAR *global = var_lookup(name, global_variables);
@@ -24,10 +27,32 @@ static int ordinary_global(const char *name) {
          global == var_lookup(name, shell_variables);
 }
 
+/* The shell implementation clears at most nineteen local bindings before it
+   must find the global. A readonly binding, nameref or unusual scope keeps
+   that path: following or unsetting it can have different observable effects. */
+static int hidden_unset(const char *name) {
+  if (var_lookup(name, global_variables)) return 0;
+  unsigned shadows = 0;
+  VAR_CONTEXT *scope = shell_variables;
+  for (; scope && scope != global_variables; scope = scope->down) {
+    BUCKET_CONTENTS *entry = scope->table ? hash_search(name, scope->table, 0) : 0;
+    if (!entry) continue;
+    SHELL_VAR *var = entry->data;
+    if (!vc_isfuncenv(scope) || !var || !local_p(var) || var->context != scope->scope ||
+        var->dynamic_value || var->assign_func ||
+        (var->attributes & ~(att_local | att_invisible)) || ++shadows >= 20)
+      return 0;
+  }
+  return scope == global_variables && shadows > 0;
+}
+
 static int visible_global(WORD_LIST *args) {
   static int signals[4];
   static int initialized;
-  if (!args || !args->word || args->next || temporary_env) return 1;
+  if (!args || !args->word || temporary_env) return 1;
+  int missing = !strcmp(args->word->word, "--hidden-unset");
+  if (missing) args = args->next;
+  if (!args || !args->word || args->next || !ordinary_name(args->word->word)) return 1;
   if (!initialized) {
     signals[0] = decode_signal("DEBUG", 0);
     signals[1] = decode_signal("RETURN", 0);
@@ -40,12 +65,13 @@ static int visible_global(WORD_LIST *args) {
   for (unsigned i = 0; i < sizeof(signals) / sizeof(signals[0]); ++i)
     if (signals[i] < 0 || signal_is_trapped(signals[i])) return 1;
 
-  return !ordinary_global(args->word->word);
+  return !(missing ? hidden_unset(args->word->word) : ordinary_global(args->word->word));
 }
 
-static char *doc[] = {"Succeed when NAME is a directly visible, ordinary global binding.", 0};
+static char *doc[] = {"Succeed when NAME is a directly visible, ordinary global binding.",
+                      "--hidden-unset succeeds for an absent global hidden by ordinary locals.", 0};
 /* The loader requests a symbol tagged with the digest of its own executable. */
 struct builtin BLE_SCOPE_STRUCT = {
   "ble/builtin/visible-global", visible_global, BUILTIN_ENABLED, doc,
-  "ble/builtin/visible-global NAME", 0
+  "ble/builtin/visible-global [--hidden-unset] NAME", 0
 };

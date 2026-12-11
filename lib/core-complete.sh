@@ -2375,12 +2375,16 @@ function ble/complete/cand/yield-filenames {
     rex_hidden=${COMPV:+'.{'${#COMPV}'}'}'(^|/)\.[^/]*$'
 
   local -a cands=()
-  local cand icand=0
-  for cand; do
-    ((cand_iloop++%bleopt_complete_polling_cycle==0)) && ble/complete/check-cancel && return 148
-    [[ $rex_hidden && $cand =~ $rex_hidden ]] && continue
-    cands[icand++]=$cand
-  done
+  if [[ $rex_hidden ]]; then
+    local cand icand=0
+    for cand; do
+      ((cand_iloop++%bleopt_complete_polling_cycle==0)) && ble/complete/check-cancel && return 148
+      [[ $cand =~ $rex_hidden ]] || cands[icand++]=$cand
+    done
+  else
+    ble/complete/check-cancel && return 148
+    cands=("$@")
+  fi
 
   [[ $FIGNORE ]] && local flag_force_fignore=1
   local "${_ble_complete_yield_varnames[@]/%/=}" # WA #D1570 checked
@@ -2573,8 +2577,7 @@ function ble/complete/source:command/.print-command {
   # でここでは生成しない。
   if [[ $COMPV == */* && :$comp_type: == *:[maA]:* ]]; then
     local ret
-    ble/complete/source:file/generate "$COMPV"; (($?==148)) && return 148
-    ble/complete/source/test-limit "${#ret[@]}" || return 1
+    ble/complete/source:file/generate "$COMPV" limit || return "$?"
     ble/array#filter ret '[[ ! -d $1 && -x $1 ]]'
     ((${#ret[@]})) && printf '%s\n' "${ret[@]}"
 
@@ -2644,8 +2647,7 @@ function ble/complete/source:command/.print {
   local flags=$1
   if [[ $flags != *D* ]]; then
     local ret
-    ble/complete/source:file/generate "$COMPV" suffix-slash; (($?==148)) && return 148
-    ble/complete/source/test-limit "${#ret[@]}" || return 1
+    ble/complete/source:file/generate "$COMPV" suffix-slash:limit || return "$?"
     ((${#ret[@]})) && printf '%s\n' "${ret[@]}"
   fi
 
@@ -2824,14 +2826,19 @@ function ble/complete/source:function {
 function ble/complete/util/eval-pathname-expansion/.print-def {
   local pattern=$1 ret
   IFS= builtin eval "ret=($pattern)" 2>/dev/null
-  ble/string#quote-words "${ret[@]}"
-  ble/util/print "ret=($ret)"
+  if [[ :${2-}: == *:limit:* ]] && ! ble/complete/source/test-limit "${#ret[@]}"; then
+    # Pass just the count back to set cand_limit_reached in the caller.
+    ble/util/print "ble/complete/source/test-limit ${#ret[@]}"
+  else
+    ble/string#quote-words "${ret[@]}"
+    ble/util/print "ret=($ret)"
+  fi
 }
 
-## @fn ble/complete/util/eval-pathname-expansion pattern
+## @fn ble/complete/util/eval-pathname-expansion pattern [opts]
 ##   @var[out] ret
 function ble/complete/util/eval-pathname-expansion {
-  local pattern=$1
+  local pattern=$1 glob_opts=${2-}
 
   local -a dtor=()
 
@@ -2888,11 +2895,15 @@ function ble/complete/util/eval-pathname-expansion {
 
   ble/array#reverse dtor
 
+  local status=0
   ret=()
   if [[ :$comp_type: == *:sync:* ]]; then
     IFS= builtin eval "ret=($pattern)" 2>/dev/null
+    if [[ :$glob_opts: == *:limit:* ]]; then
+      ble/complete/source/test-limit "${#ret[@]}" || status=1
+    fi
   else
-    local sync_command='ble/complete/util/eval-pathname-expansion/.print-def "$pattern"'
+    local sync_command='ble/complete/util/eval-pathname-expansion/.print-def "$pattern" "$glob_opts"'
     local sync_opts=progressive-weight
     [[ :$comp_type: == *:auto:* && $bleopt_complete_timeout_auto ]] &&
       sync_opts=$sync_opts:timeout=$((bleopt_complete_timeout_auto))
@@ -2903,11 +2914,11 @@ function ble/complete/util/eval-pathname-expansion {
       ble/util/invoke-hook dtor
       return 148
     fi
-    builtin eval -- "$def"
+    builtin eval -- "$def" || status=1
   fi
 
   ble/util/invoke-hook dtor
-  return 0
+  return "$status"
 }
 
 ## @fn ble/complete/source:file/.construct-ambiguous-pathname-pattern path [fixlen] [opts]
@@ -2978,15 +2989,17 @@ function ble/complete/source:file/.construct-pathname-pattern {
 ##    @param[in,opt] opts
 ##      @opt suffix-slash
 ##      @opt ensure-slash
+##      @opt limit
+##        Apply the completion limit before transferring expanded names.
 ##    @param[in,opt] prefix
 ##    @var[in] comp_type
 ##    @arr[out] ret
+##    @exit 1 if the matches exceed the completion limit, 148 if canceled.
 function ble/complete/source:file/generate {
   local path=$1 opts=${2-} prefix=${3-}
 
   if [[ :$comp_type: == *:[maA]:* && $path == *[!/]*/* ]]; then
-    ble/complete/source:file/generate "${path##*/}" "$opts" "$prefix${path%/*}/"
-    (($?==148)) && return 148
+    ble/complete/source:file/generate "${path##*/}" "$opts" "$prefix${path%/*}/" || return "$?"
     ((${#ret[@]})) && return 0
   fi
 
@@ -3001,7 +3014,7 @@ function ble/complete/source:file/generate {
   (*:ensure-slash:*) pattern=${pattern%/}/ ;;
   esac
 
-  ble/complete/util/eval-pathname-expansion "$pattern"
+  ble/complete/util/eval-pathname-expansion "$pattern" "$opts"
 }
 
 ## @fn ble/complete/source:file opts
@@ -3037,10 +3050,9 @@ function ble/complete/source:file {
   ((ext==148||ext==0)) && return "$ext"
 
   local -a candidates=()
-  local ret pathgen_opts=
+  local ret pathgen_opts=limit
   [[ :$opts: == *:directory:* ]] && pathgen_opts=$pathgen_opts:suffix-slash
-  ble/complete/source:file/generate "$COMPV" "$pathgen_opts"; (($?==148)) && return 148
-  ble/complete/source/test-limit "${#ret[@]}" || return 1
+  ble/complete/source:file/generate "$COMPV" "$pathgen_opts" || return "$?"
 
   if [[ :$opts: == *:directory:* ]]; then
     candidates=("${ret[@]%/}") # disable=#D2352 (filename should not be empty)
@@ -6517,8 +6529,7 @@ function ble/complete/source:argument/fallback {
       COMP_PREFIX=$prefix${BASH_REMATCH[0]}
 
     local ret cand "${_ble_complete_yield_varnames[@]/%/=}" # WA #D1570 checked
-    ble/complete/source:file/generate "$value"; (($?==148)) && return 148
-    ble/complete/source/test-limit "${#ret[@]}" || return 1
+    ble/complete/source:file/generate "$value" limit || return "$?"
     ble/complete/cand/yield.initialize file_rhs
     for cand in "${ret[@]}"; do
       ((cand_iloop++%bleopt_complete_polling_cycle==0)) && ble/complete/check-cancel && return 148
@@ -10947,8 +10958,7 @@ function ble/cmdinfo/complete:cd/.impl {
 
     local -a candidates=()
     local ret cand
-    ble/complete/source:file/generate "$COMPV" '' "$name"; (($?==148)) && return 148
-    ble/complete/source/test-limit "${#ret[@]}" || return 1
+    ble/complete/source:file/generate "$COMPV" limit "$name" || return "$?"
     for cand in "${ret[@]}"; do
       ((cand_iloop++%bleopt_complete_polling_cycle==0)) &&
         ble/complete/check-cancel && return 148
@@ -10975,8 +10985,7 @@ function ble/cmdinfo/complete:cd/.impl {
   if [[ ! $is_pwd_visited ]]; then
     local -a candidates=()
     local ret cand
-    ble/complete/source:file/generate "$COMPV" ensure-slash; (($?==148)) && return 148
-    ble/complete/source/test-limit "${#ret[@]}" || return 1
+    ble/complete/source:file/generate "$COMPV" ensure-slash:limit || return "$?"
     for cand in "${ret[@]}"; do
       ((cand_iloop++%bleopt_complete_polling_cycle==0)) &&
         ble/complete/check-cancel && return 148

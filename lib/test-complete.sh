@@ -3,7 +3,7 @@
 ble-import lib/core-complete
 ble-import lib/core-test
 
-ble/test/start-section 'ble/complete' 7
+ble/test/start-section 'ble/complete' 17
 
 (
   ## @fn _collect
@@ -30,6 +30,46 @@ ble/test/start-section 'ble/complete' 7
   ble/test 'args=(Mak Makefile 1); ble/complete/candidates/filter:hsubseq/match "${args[@]}"; _collect' ret='[Mak]efile'
   ble/test 'args=(ake Makefile 0); ble/complete/candidates/filter:hsubseq/match "${args[@]}"; _collect' ret='M[ake]file'
   ble/test 'args=(afe Makefile 0); ble/complete/candidates/filter:hsubseq/match "${args[@]}"; _collect' ret='M[a]ke[f]il[e]'
+)
+
+(
+  ble/test/chdir || exit
+  ble/bin/mkdir -p cdpath/entry cdpath/entry- cdpath/entry.
+  > cdpath/entry-file
+  > entry-a
+  > entry-b
+  > entry-c
+  function ble/decode/has-input { return 1; }
+
+  function complete-files {
+    local comp_type=$1 COMPV=$2 COMPS=$2 comps_flags=v COMP_PREFIX=
+    local cand_count=0 cand_iloop=0 cand_limit_reached=
+    local cand_pack=() cand_word=() cand_cand=() comp_filter_type=none
+    ble/complete/source:file
+    local ext=$? selected=$3
+    if [[ $selected ]]; then
+      ble/complete/candidates/filter-by-command '[[ ${cand_cand[i]} == "$selected" ]]'
+    fi
+    printf '%s %s %s %s' "$ext" "$cand_limit_reached" "${cand_cand[0]}" "$cand_count"
+  }
+  FIGNORE= bleopt_complete_limit_auto=3 bleopt_complete_limit_auto_menu=2
+  ble/test 'complete-files auto:match-hidden entry-' stdout='0  entry-a 3'
+  ble/test 'complete-files auto:match-hidden entry- entry-c' stdout='0  entry-c 1'
+  ble/test 'complete-files auto:match-hidden entry-b' stdout='0  entry-b 1'
+  ble/test 'complete-files sync:match-hidden entry-' stdout='0  entry-a 3'
+  ble/test 'complete-files auto_menu entry-' stdout='1 cancel  0'
+  bleopt_complete_limit_auto=2
+  ble/test 'complete-files auto:match-hidden entry-' stdout='1 1  0'
+  ble/test 'complete-files auto:sync:match-hidden entry-' stdout='1 1  0'
+  ble/test 'comp_type=auto ble/complete/source:file/generate entry- && ((${#ret[@]}==3))'
+
+  CDPATH=cdpath bleopt_complete_limit=1
+  comp_type=sync:match-hidden COMPV=entry COMPS=entry comps_flags=v
+  cand_count=0 cand_iloop=0 cand_cand=() cand_pack=() cand_word=()
+  ble/test 'ble/cmdinfo/complete:cd' exit=1
+  bleopt_complete_limit=
+  LC_ALL=C ble/test 'ble/cmdinfo/complete:cd && [[ ${cand_cand[*]} == "entry entry- entry." ]]'
+  ble/test/rmdir
 )
 
 ble/test/end-section

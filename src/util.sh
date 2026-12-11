@@ -2751,7 +2751,7 @@ else
   }
 fi
 
-if ! ((_ble_bash>=40400)); then
+if ((_ble_bash>=40400)); then
   function ble/util/assign-array0 {
     local _ble_local_tmpfile; ble/util/assign/mktmp
     builtin eval -- "$2" >| "$_ble_local_tmpfile"

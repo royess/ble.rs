@@ -2,7 +2,7 @@
 
 ble-import lib/core-test
 
-ble/test/start-section 'ble/util' 1331
+ble/test/start-section 'ble/util' 1334
 
 # bleopt
 
@@ -1377,12 +1377,17 @@ function is-global { (builtin readonly "$1"; ! local "$1" 2>/dev/null); }
   ble/test 'ble/util/assign-array a "seq 5"; status' stdout='5:(1 2 3 4 5)'
   ble/test 'ble/util/assign-array a "echo; echo; echo"; status' stdout='3:(  )'
   ble/test 'ble/util/assign-array a "echo 1; echo; echo 2"; status' stdout='3:(1  2)'
+
+  # assign-array0
+  ble/test 'ble/util/assign-array0 a :; status' stdout='0:()'
+  function print-records { printf '%s\0' '' $'a\nb' 'c\d' ''; }
+  ble/test 'ble/util/assign-array0 a print-records; status' stdout=$'4:( a\nb c\\d )'
+  ble/test 'ble/util/assign-array0 a "print-records; false"' exit=1
 )
 
 # ToDo
 # ble/util/copyfile
 # ble/util/readarray
-# ble/util/assign-array0
 # ble/util/assign.has-output
 # ble/util/assign-words
 

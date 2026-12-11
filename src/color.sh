@@ -1791,7 +1791,6 @@ ble/highlight/layer:plain/initialize-vars
 ##   @var[in,out] ch
 ##   @var[in] it
 function ble/highlight/layer:plain/update/.getch {
-  [[ $ch == [' '-'~'] ]] && return 0
   if [[ $ch == [$'\t\n\177'] ]]; then
     if [[ $ch == $'\t' ]]; then
       ch=${_ble_string_prototype::it}
@@ -1812,16 +1811,21 @@ function ble/highlight/layer:plain/update {
   if ((DMIN>=0)); then
     ble/highlight/layer/update/shift _ble_highlight_layer_plain_buff
 
-    local i text=$1 ch
+    local i text=$1 block beg end
+    local ch=${text:DMIN:1}
     local it=${bleopt_tab_width:-$_ble_term_it}
-    for ((i=DMIN;i<DMAX;i++)); do
-      ch=${text:i:1}
-
-      # LC_COLLATE for cygwin collation
-      local LC_ALL= LC_COLLATE=C
-      ble/highlight/layer:plain/update/.getch
-
-      _ble_highlight_layer_plain_buff[i]=$ch
+    # Keep the initial character read in the caller's locale before selecting
+    # C collation for the ASCII range (Cygwin).
+    local LC_ALL= LC_COLLATE=C
+    # In multibyte locales each substring lookup scans from the start.
+    for ((beg=DMIN;beg<DMAX;beg=end)); do
+      ((end=beg+256,end>DMAX&&(end=DMAX)))
+      block=${text:beg:end-beg}
+      for ((i=beg;i<end;i++)); do
+        ((i==DMIN)) || ch=${block:i-beg:1}
+        [[ $ch == [' '-'~'] ]] || ble/highlight/layer:plain/update/.getch
+        _ble_highlight_layer_plain_buff[i]=$ch
+      done
     done
   fi
 

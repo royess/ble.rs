@@ -2718,13 +2718,19 @@ function ble/textmap#update {
 
   ble/urange#shift --prefix=_ble_textmap_ "$dbeg" "$dend" "$dend0"
 
-  local i extend
+  local i extend chunk chunk_beg=0 chunk_end=0
   for ((i=dbeg;i<iN;)); do
-    if ble/util/isprint+ "${text:i}"; then
+    # Bash seeks from the start for character offsets in multibyte locales.
+    # Keep the repeated substring operations on a short window.
+    if ((i>=chunk_end)); then
+      chunk=${text:i:256}
+      ((chunk_beg=i,chunk_end=i+${#chunk}))
+    fi
+    if ble/util/isprint+ "${chunk:i-chunk_beg}"; then
       local w=${#BASH_REMATCH}
       local n
       for ((n=i+w;i<n;i++)); do
-        local cs=${text:i:1}
+        local cs=${chunk:i-chunk_beg:1}
         if ((++x==cols)); then
           local changed=0
           ble/textmap#update/.wrap
@@ -2733,10 +2739,32 @@ function ble/textmap#update {
         _ble_textmap_glyph[i]=$cs
         _ble_textmap_pos[i+1]="$x $y 0"
       done
-      ble/unicode/GraphemeCluster/extend-ascii "$text" "$i"
+      # Keep a contiguous printable run together for the cached-position
+      # comparison below, even if it extends into the next window.
+      if ((i==chunk_end&&i<iN)) && ble/util/isprint+ "${text:i:1}"; then
+        continue
+      fi
+      extend=0
+      if ((i<iN)) && [[ ${chunk:i-chunk_beg:1} != [$'\n\t'] ]]; then
+        ble/unicode/GraphemeCluster/extend-ascii "$chunk" "$((i-chunk_beg))"
+        if ((i+extend+1>=chunk_end&&chunk_end<iN)); then
+          ble/unicode/GraphemeCluster/extend-ascii "$text" "$i"
+        fi
+      fi
     else
       local c w cs cb extend changed=0
-      ble/unicode/GraphemeCluster/match "$text" "$i"
+      case ${chunk:i-chunk_beg:1} in
+      ($'\n') c=10 extend=0 ;;
+      ($'\t') c=9 extend=0 ;;
+      (*)
+        ble/unicode/GraphemeCluster/match "$chunk" "$((i-chunk_beg))"
+        # A cluster can extend arbitrarily far past the window. Allow
+        # lookahead for a UTF-16 surrogate pair at its right edge as well.
+        if ((i+extend+2>=chunk_end&&chunk_end<iN||
+             _ble_unicode_GraphemeCluster_ucs4len==2&&i==chunk_beg&&i>0)); then
+          ble/unicode/GraphemeCluster/match "$text" "$i"
+        fi ;;
+      esac
       if ((c<32)); then
         if ((c==9)); then
           if ((x+1>=cols)); then

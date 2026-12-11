@@ -7365,6 +7365,7 @@ function ble/progcolor/wattr#finalize {
 ##     有効な区切り文字の集合を返します。
 function ble/progcolor/highlight-filename/.detect-separated-path {
   local word=$1
+  [[ $word == *[:,]* ]] || return 1
   ((wtype==CTX_ARGI||wtype==CTX_ARGEI||wtype==CTX_VALI||wtype==ATTR_VAR||wtype==CTX_RDRS)) || return 1
 
   local detect_opts=url:$highlight_eval_opts
@@ -7496,13 +7497,18 @@ function ble/progcolor/highlight-filename/.single.wattr {
     return 0
   fi
 
-  local path_opts=after-sep:$highlight_eval_opts
-  # チルダ展開の文脈でない時には抑制
-  [[ $wtxt == '~'* ]] && ((_ble_syntax_attr[p0]!=ATTR_TILDE)) && path_opts=$path_opts:notilde
-  ((wtype==CTX_RDRS||wtype==ATTR_VAR||wtype==CTX_VALI&&wbeg<p0)) && path_opts=$path_opts:noglob
+  local ret path spec ext=0 value count
+  if [[ $wtxt && $wtxt != *[![:alnum:]_.-]* ]]; then
+    # A literal basename is already its only path component and expansion.
+    path=("$wtxt") spec=("$wtxt") value=("$wtxt") count=1
+  else
+    local path_opts=after-sep:$highlight_eval_opts
+    # チルダ展開の文脈でない時には抑制
+    [[ $wtxt == '~'* ]] && ((_ble_syntax_attr[p0]!=ATTR_TILDE)) && path_opts=$path_opts:notilde
+    ((wtype==CTX_RDRS||wtype==ATTR_VAR||wtype==CTX_VALI&&wbeg<p0)) && path_opts=$path_opts:noglob
 
-  local ret path spec ext value count
-  ble/syntax:bash/simple-word/evaluate-path-spec "$wtxt" / "count:$path_opts"; ext=$? value=("${ret[@]}")
+    ble/syntax:bash/simple-word/evaluate-path-spec "$wtxt" / "count:$path_opts"; ext=$? value=("${ret[@]}")
+  fi
   ((ext==148)) && return 148
   if ((ext==142)); then
     if [[ $ble_textarea_render_defer_running ]]; then

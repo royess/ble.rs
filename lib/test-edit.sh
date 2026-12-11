@@ -2,11 +2,36 @@
 
 ble-import lib/core-test
 
-ble/test/start-section 'ble/edit' 7
+ble/test/start-section 'ble/edit' 10
 
 (
   ble/test "_ble_edit_str=$'echo\nhello\nworld' ble-edit/content/find-logical-eol 13 -1" exit=0 ret=10
   ble/test "_ble_edit_str=$'echo\nhello\nworld' ble-edit/content/find-logical-bol 13 -1" exit=0 ret=5
+)
+
+(
+  TERM=xterm ble_decode_char_sync=1
+  # Split the CR LF pair and the end marker across decoder calls.  An
+  # incomplete end marker ending in a literal tilde is part of the text.
+  ble-edit/content/reset ''
+  ble/widget/bracketed-paste
+  ble-decode-char 65 13
+  ble-decode-char 10 13 13 66 27 91 50 48 126 0 67 27 91 50
+  ble-decode-char 48 49 126
+  ble/test code:'ret=$_ble_edit_str' ret:$'A\n\n\nB\e[20~C'
+
+  # A character following the terminator in the same batch must be dispatched
+  # by the decoder. Exercise the CSI form with an empty paste.
+  function ble/test:edit/after-paste { following=$1; }
+  function ble/test:edit/end-paste {
+    count=$#
+    _ble_decode_char__hook=ble/test:edit/after-paste
+  }
+  ble/widget/bracketed-paste
+  _ble_edit_bracketed_paste_proc=ble/test:edit/end-paste
+  ble-decode-char 155 50 48 49 126 90
+  ble/test code:'ret=$count' ret=0
+  ble/test code:'ret=$following' ret=90
 )
 
 (

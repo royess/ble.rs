@@ -5354,7 +5354,6 @@ function ble/widget/self-insert {
 }
 
 function ble/widget/batch-insert.progress {
-  ((index%${1:-257}==0&&N>=2000)) || return 1
   local ble_batch_insert_index=$index
   local ble_batch_insert_count=$N
   builtin eval -- "$_ble_decode_show_progress_hook"
@@ -5385,7 +5384,7 @@ function ble/widget/batch-insert {
   while ((index<N)) && [[ $_ble_edit_arg || $_ble_edit_mark_active ]]; do
     KEYS=${chars[index]} ble/widget/self-insert
     ((index++))
-    ble/widget/batch-insert.progress
+    ((N>=2000&&index%257==0)) && ble/widget/batch-insert.progress
   done
 
   if ((index<N)); then
@@ -5393,7 +5392,7 @@ function ble/widget/batch-insert {
     local index0=$index ret ins
     for ((;index<N;index++)); do
       ((chars[index])) || builtin unset -v 'chars[index]'
-      ble/widget/batch-insert.progress 2357
+      ((N>=2000&&index%2357==0)) && ble/widget/batch-insert.progress
     done
     ble/util/chars2s "${chars[@]:index0}"; ins=$ret
     ble/widget/insert-string "$ins"
@@ -5440,6 +5439,7 @@ function ble/widget/quoted-insert {
 _ble_edit_bracketed_paste=()
 _ble_edit_bracketed_paste_proc=
 _ble_edit_bracketed_paste_count=0
+_ble_edit_bracketed_paste_last=0
 function ble/widget/bracketed-paste {
   ble-edit/content/clear-arg
   if [[ ${TERM%%-*} == eterm ]]; then
@@ -5453,52 +5453,43 @@ function ble/widget/bracketed-paste {
   _ble_edit_mark_active=
   _ble_edit_bracketed_paste=()
   _ble_edit_bracketed_paste_count=0
+  _ble_edit_bracketed_paste_last=0
   _ble_edit_bracketed_paste_proc=ble/widget/bracketed-paste.proc
   _ble_decode_char__hook=ble/widget/bracketed-paste.hook
   return 147
 }
 function ble/widget/bracketed-paste.hook/check-end {
-  local is_end= chars=
-  if ((_ble_edit_bracketed_paste_count>=5)); then
-    IFS=: builtin eval '_ble_edit_bracketed_paste=("${_ble_edit_bracketed_paste[*]}")'
-    chars=:$_ble_edit_bracketed_paste
-    if [[ $chars == *:50:48:49:126 ]]; then
-      if [[ $chars == *:27:91:50:48:49:126 ]]; then # ESC [ 2 0 1 ~
-        chars=${chars%:27:91:50:48:49:126} is_end=1
-      elif [[ $chars == *:155:50:48:49:126 ]]; then # CSI 2 0 1 ~
-        chars=${chars%:155:50:48:49:126} is_end=1
-      fi
-    fi
+  local n=$_ble_edit_bracketed_paste_count
+  ((n>=5&&_ble_edit_bracketed_paste[n-2]==49&&
+    _ble_edit_bracketed_paste[n-3]==48&&_ble_edit_bracketed_paste[n-4]==50)) || return 1
+  if ((_ble_edit_bracketed_paste[n-5]==155)); then # CSI 2 0 1 ~
+    ((n-=5))
+  elif ((n>=6&&_ble_edit_bracketed_paste[n-5]==91&&_ble_edit_bracketed_paste[n-6]==27)); then # ESC [ 2 0 1 ~
+    ((n-=6))
+  else
+    return 1
   fi
-
-  [[ $is_end ]] || return 1
-
-  _ble_decode_char__hook=
-  chars=:${chars//:/::}:
-  chars=${chars//:13::10:/:10:} # CR LF -> LF
-  chars=${chars//:13:/:10:} # CR -> LF
-  ble/string#split-words chars "${chars//:/ }"
 
   local proc=$_ble_edit_bracketed_paste_proc
   _ble_edit_bracketed_paste_proc=
-  [[ $proc ]] && builtin eval -- "$proc \"\${chars[@]}\""
+  _ble_decode_char__hook=
+  set -- "${_ble_edit_bracketed_paste[@]:0:n}"
+  _ble_edit_bracketed_paste=()
+  [[ $proc ]] && builtin eval -- "$proc \"\$@\""
   return 0
 }
 function ble/widget/bracketed-paste.hook {
-  ((_ble_edit_bracketed_paste_count%1000==0)) &&
-    IFS=: builtin eval '_ble_edit_bracketed_paste=("${_ble_edit_bracketed_paste[*]}")' # contract
-
-  _ble_edit_bracketed_paste[_ble_edit_bracketed_paste_count++]=$1
-  (($1==126)) && ble/widget/bracketed-paste.hook/check-end && return 0
-
-  # ble-decode-char にある次の文字を取り出してできるだけここで処理する。
-  if ((!_ble_debug_keylog_enabled)) && [[ ! $_ble_decode_keylog_chars_enabled ]]; then
-    local char
-    while ble/decode/char-hook/next-char; do
-      _ble_edit_bracketed_paste[_ble_edit_bracketed_paste_count++]=$char
-      ((char==126)) && ble/widget/bracketed-paste.hook/check-end && return 0
-    done
-  fi
+  local char=$1 read_ahead=
+  ((!_ble_debug_keylog_enabled)) && [[ ! $_ble_decode_keylog_chars_enabled ]] && read_ahead=1
+  while :; do
+    # Fold CR LF even when it straddles two decoder batches.
+    if ((char!=10||_ble_edit_bracketed_paste_last!=13)); then
+      _ble_edit_bracketed_paste[_ble_edit_bracketed_paste_count++]=$((char==13?10:char))
+    fi
+    _ble_edit_bracketed_paste_last=$char
+    ((char==126)) && ble/widget/bracketed-paste.hook/check-end && return 0
+    [[ $read_ahead ]] && ble/decode/char-hook/next-char || break
+  done
 
   _ble_decode_char__hook=ble/widget/bracketed-paste.hook
   return 147

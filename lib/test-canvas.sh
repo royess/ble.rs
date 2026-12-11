@@ -672,7 +672,7 @@ function ble/test:canvas/textmap {
 #------------------------------------------------------------------------------
 # Grapheme_Cluster_Break
 
-ble/test/start-section 'ble/canvas/GraphemeCluster/c2break' 77
+ble/test/start-section 'ble/canvas/GraphemeCluster/c2break' 80
 
 if (LC_ALL=C.UTF-8 builtin eval "s=\$'\\U1F6D1'"; ((${#s}==2))) 2>/dev/null; then
   function ble/test:canvas/GraphemeCluster/.locate-code-point {
@@ -780,6 +780,17 @@ fi
     ble/test "ble/test:canvas/textmap \$'@\u0308@'             stderr; ble/textmap#get-index-at -v ret 1 0" ret=2
     ble/test "ble/test:canvas/textmap \$'@\u0308\u0308@'       stderr; ble/textmap#get-index-at -v ret 1 0" ret=3
     ble/test "ble/test:canvas/textmap \$'@\u0308\u0308\u0308@' stderr; ble/textmap#get-index-at -v ret 1 0" ret=4
+
+    # A grapheme can span multiple windows of the text map.
+    ble/string#reserve-prototype 300
+    pad=${_ble_string_prototype::255} marks=${_ble_string_prototype::300}
+    marks=${marks// /$'\u0308'}
+    cluster=$'\u754c'$marks
+    COLUMNS=1000 ble/test:canvas/textmap "$pad$cluster"$'\n'
+    ble/test '[[ ${_ble_textmap_glyph[255]} == "$cluster" ]]'
+    ble/test '[[ ${_ble_textmap_pos[256]} == "${_ble_textmap_pos[556]}" ]]'
+    COLUMNS=1000 ble/test:canvas/textmap "${pad}a${marks}b"
+    ble/test 'ble/textmap#getxy.out 556; ret=$x,$y' ret=256,0
 
     # s2break-{right,left}
     ble/test 'ble/util/is-unicode-output'

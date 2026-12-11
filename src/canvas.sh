@@ -2745,6 +2745,7 @@ function ble/textmap#update/.can-use-short {
       ble/textmap#update/.can-use-graphemes "$1" mixed && _ble_local_short_graphemes=1
     return
   fi
+  ((iN>=256)) || return 1
   ble/textmap#update/.check-tab-padding "$text" "$it" || return 1
   local boundary _ble_local_defs
   for ((boundary=256;boundary<iN;boundary+=256)); do
@@ -3048,7 +3049,7 @@ function ble/textmap#update {
   ble/urange#shift --prefix=_ble_textmap_ "$dbeg" "$dend" "$dend0"
 
   local i=$dbeg extend chunk chunk_beg=0 chunk_end=0 native_suffix= _ble_local_short_graphemes=
-  if ((dend-dbeg>=256&&iN-dend<=dend-dbeg&&_ble_bash>=40400)) &&
+  if ((dend-dbeg>=128&&iN-dend<=dend-dbeg&&_ble_bash>=40400)) &&
       [[ $bleopt_native_backend == auto && :$opts: != *:relative:* && -x $_ble_base/bin/ble-native ]] &&
       { ((dend-dbeg>=1024)) || {
         builtin trap -p DEBUG RETURN ERR CHLD >| "$_ble_base_run/$$.$BASHPID.layout-traps" &&

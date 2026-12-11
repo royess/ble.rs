@@ -643,7 +643,7 @@ ble/test/end-section
 
 #------------------------------------------------------------------------------
 
-ble/test/start-section 'ble/canvas/textmap' 53
+ble/test/start-section 'ble/canvas/textmap' 54
 
 function ble/test:canvas/textmap {
   local text=$1
@@ -876,6 +876,9 @@ if ((_ble_bash>=50300)) && [[ -x $_ble_base/bin/ble-native ]] &&
       expected=$(cluster-frame bash "$mode" "$spacing_text")
       ble/test 'actual=$(cluster-frame auto "$mode" "$spacing_text") && [[ $actual == "$expected" ]]'
     done
+    ble/string#repeat $'请在发货前核对订单数量和地址。\n' 9; compact=$ret'end'
+    expected=$(cluster-frame bash extended "$compact")
+    ble/test 'actual=$(cluster-frame auto extended "$compact") && [[ $actual == "$expected" ]]'
     if ((_ble_bash>=40400)); then
       # A nameref subscript may change the width on every read.
       function changing-width {

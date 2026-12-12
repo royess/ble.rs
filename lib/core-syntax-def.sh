@@ -115,6 +115,10 @@ function ble/syntax/defface.onload {
     g=${_ble_faces[iface]}
   }
 
+  if ((_ble_bash>=50200)); then
+    ble/util/assign _ble_syntax_stock_attr2g 'builtin declare -pf -- ble/syntax/attr2g'
+  fi
+
   # Note: navy was replaced by 26 for dark background
   # Note: gray was replaced by 242 for dark background
 

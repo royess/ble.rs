@@ -9038,6 +9038,13 @@ function ble/highlight/layer:syntax/.native-attributes {
   fi
   ble/color/initialize-faces
   ble/syntax/attr2g 0
+  if ((_ble_bash>=50200)) && [[ $target != colors && $- != *[aTux]* ]] && ! shopt -q localvar_inherit 2>/dev/null &&
+      { [[ ${_ble_syntax_scope_status-} == ready ]] || ble/syntax/.enable-native-scope; } &&
+      builtin ble/builtin/visible-global --paint-attributes 2>/dev/null; then
+    ble/highlight/layer:syntax/touch-range "$first" "$end"
+    _ble_syntax_attr_umin=-1 _ble_syntax_attr_umax=-1
+    return 0
+  fi
   ble/util/assign/consume '{
     builtin printf "%s\n" "${_ble_syntax_attr[*]:first:len}" "$g" "$initial"
     for id in "${!_ble_syntax_attr2iface[@]}"; do
@@ -9731,6 +9738,11 @@ function ble/highlight/layer:syntax/.paint-glyphs {
     styles[${#styles[@]}]=$ret
   done
   local IFS=$'\037'
+  if [[ ${_ble_local_live_colors-} && ${_ble_syntax_scope_status-} == ready ]] &&
+      builtin ble/builtin/visible-global --paint-styles 2>/dev/null; then
+    ((umax==iN)) && _ble_highlight_layer_syntax_buff[len]=
+    return 0
+  fi
   ble/util/assign/consume 'builtin printf "%s\0%s" "${changes[1]}" "${_ble_highlight_layer_plain_buff[*]}" |
     "$_ble_base/bin/ble-native" highlight paint "$len" "${styles[@]}" 2>/dev/null' \
     'builtin mapfile -d "" -t -n "$((len+2))" _ble_highlight_layer_syntax_buff' &&
@@ -9794,10 +9806,16 @@ function ble/highlight/layer:syntax/.native-compose {
   fi
   if [[ $ble_highlight_native_full ]] && ((umin==0&&end==iN)); then
     local -a mode=(packed)
+    local _ble_local_live_colors=
+    if ((_ble_bash>=50200)) && [[ ${_ble_syntax_scope_status-} == ready && $- != *[aTux]* ]] &&
+        ! shopt -q localvar_inherit 2>/dev/null &&
+        builtin ble/builtin/visible-global --color-transitions 2>/dev/null; then
+      _ble_local_live_colors=1
+    fi
     local query='builtin printf "%s\n" "${_ble_highlight_layer_syntax1_table[*]}" \
       "${_ble_highlight_layer_syntax2_table[*]}" "${_ble_highlight_layer_syntax3_table[*]}" |
       "$_ble_base/bin/ble-native" highlight transitions "$len" 0 "${mode[@]}" 2>/dev/null'
-    if [[ ${_ble_syntax_scope_loaded-} && $- != *[Tx]* ]] && ! shopt -q extdebug && ! shopt -q localvar_inherit 2>/dev/null &&
+    if [[ ! $_ble_local_live_colors && ${_ble_syntax_scope_loaded-} && $- != *[Tx]* ]] && ! shopt -q extdebug && ! shopt -q localvar_inherit 2>/dev/null &&
         builtin ble/builtin/visible-global --passive-reads len query _ble_syntax_scope_status _ble_textmap_width_functions 2>/dev/null &&
         [[ ${_ble_syntax_scope_status-} == ready && $len == [1-9]* && $len != *[!0-9]* ]] &&
         ((len>=16384)) && builtin test "$_ble_textmap_width_functions" = "$(ble/textmap#update/.width-functions)"; then
@@ -9807,15 +9825,18 @@ function ble/highlight/layer:syntax/.native-compose {
         "$_ble_base/bin/ble-native" highlight transitions "$len" 0 "${mode[@]}" 2>/dev/null'
     fi
     while :; do
-      if ble/util/assign-array changes "$query"; then
+      if [[ $_ble_local_live_colors ]] || ble/util/assign-array changes "$query"; then
         [[ ${changes[0]-} == 'styles '* ]] || break
         ble/highlight/layer:syntax/.paint-glyphs && return 0
       fi
       # Older helpers and glyphs containing the separator use plain transitions.
       ((${#mode[@]})) || return 1
-      mode=()
+      mode=() _ble_local_live_colors=
     done
-    _ble_highlight_layer_syntax_buff=("${_ble_highlight_layer_plain_buff[@]}")
+    if [[ ! $_ble_local_live_colors ]] || ! builtin ble/builtin/visible-global --copy-cells \
+        _ble_highlight_layer_plain_buff _ble_highlight_layer_syntax_buff "$len" 2>/dev/null; then
+      _ble_highlight_layer_syntax_buff=("${_ble_highlight_layer_plain_buff[@]}")
+    fi
   else
     local -a check=()
     [[ ${1-} == cached ]] && check=(checked)

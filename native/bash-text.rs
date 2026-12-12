@@ -4,6 +4,8 @@ use std::ptr;
 
 #[path = "src/record.rs"]
 mod record;
+#[path = "src/transition_rows.rs"]
+mod transition_rows;
 
 /// Encode a single completion in the same format as the standalone helper.
 /// A short buffer or unsupported input rejects the entire batch.
@@ -289,6 +291,20 @@ impl PaintTables {
         (!raw.is_null()).then(|| unsafe { CStr::from_ptr(raw) }.to_bytes())
     }
 
+    fn color<'a>(&'a self, index: i64, mut previous: &'a [u8]) -> Option<&'a [u8]> {
+        for layer in 0..3 {
+            let value = self.cell(layer, index)?;
+            if !value.is_empty() {
+                // Spaces and newlines delimit cells in the CLI protocol.
+                if value.len() > 18 || !value.iter().all(u8::is_ascii_digit) {
+                    return None;
+                }
+                previous = value;
+            }
+        }
+        Some(previous)
+    }
+
     fn paint(&self, index: i64, style: i64, buffer: &mut Vec<u8>) -> bool {
         let (Some(sgr), Some(glyph)) = (self.cell(3, style), self.cell(4, index)) else {
             return false;
@@ -311,6 +327,135 @@ impl PaintTables {
     }
 }
 
+/// Expand parser attributes, carrying the last face through empty cells.
+///
+/// # Safety
+/// Palette must point to count valid C string pointers. Read must return
+/// immutable C strings or null. Write must copy into independent storage.
+#[no_mangle]
+pub unsafe extern "C" fn ble_paint_attributes(
+    ctx: *mut std::ffi::c_void,
+    len: i64,
+    palette: *const *const c_char,
+    count: usize,
+    read: ReadCell,
+    write: WriteCell,
+) -> bool {
+    let palette = unsafe { std::slice::from_raw_parts(palette, count) };
+    let tables = PaintTables { ctx, read, write };
+    let mut color = b"0\0".as_ptr().cast();
+    for i in 0..len {
+        let Some(attr) = tables.cell(0, i) else {
+            return false;
+        };
+        if !attr.is_empty() {
+            if attr.len() > 3
+                || !attr.iter().all(u8::is_ascii_digit)
+                || (attr.len() > 1 && attr[0] == b'0')
+            {
+                return false;
+            }
+            let id = attr
+                .iter()
+                .fold(0usize, |v, &c| v * 10 + usize::from(c - b'0'));
+            let Some(&value) = palette.get(id) else {
+                return false;
+            };
+            color = value;
+        }
+        if !unsafe { write(ctx, i, color) } {
+            return false;
+        }
+    }
+    true
+}
+
+/// Collect first-use styles in the same order as the command-line helper.
+///
+/// # Safety
+/// Read must expose immutable NUL-terminated strings for the whole call.
+/// Write must copy each row into independent staging storage.
+#[no_mangle]
+pub unsafe extern "C" fn ble_color_transitions(
+    ctx: *mut std::ffi::c_void,
+    len: i64,
+    read: ReadCell,
+    write: WriteCell,
+) -> bool {
+    if !(1024..=4_194_304).contains(&len) {
+        return false;
+    }
+    let tables = PaintTables { ctx, read, write };
+    let mut previous = &b"0"[..];
+    let mut changes = Vec::new();
+    for i in 0..len {
+        let Some(color) = tables.color(i, previous) else {
+            return false;
+        };
+        if color != previous {
+            if color.len() > 1 && color[0] == b'0' {
+                return false;
+            }
+            let Ok(value) = std::str::from_utf8(color) else {
+                return false;
+            };
+            changes.push((i as usize, value));
+            previous = color;
+        }
+    }
+    let mut rows = Vec::new();
+    if transition_rows::write_changes(changes, &mut rows).is_err() {
+        return false;
+    }
+    for (i, row) in rows.split_inclusive_mut(|b| *b == b'\n').enumerate() {
+        let Some(last) = row.last_mut() else {
+            return false;
+        };
+        *last = 0;
+        if !unsafe { write(ctx, i as i64, row.as_ptr().cast()) } {
+            return false;
+        }
+    }
+    true
+}
+
+/// Paint a validated sequence of (offset, palette index) pairs.
+///
+/// # Safety
+/// Positions and the cells returned by read must remain valid C strings.
+/// Write must copy its argument into a separate copy of the plain glyphs.
+#[no_mangle]
+pub unsafe extern "C" fn ble_paint_styles(
+    ctx: *mut std::ffi::c_void,
+    len: i64,
+    positions: *const c_char,
+    read: ReadCell,
+    write: WriteCell,
+) -> bool {
+    let Ok(data) = unsafe { CStr::from_ptr(positions) }.to_str() else {
+        return false;
+    };
+    let tables = PaintTables { ctx, read, write };
+    let mut fields = data.split_ascii_whitespace().map(str::parse::<i64>);
+    let mut previous = -1;
+    let mut buffer = Vec::new();
+    while let Some(index) = fields.next() {
+        let (Ok(i), Some(Ok(style))) = (index, fields.next()) else {
+            return false;
+        };
+        if i <= previous
+            || i >= len
+            || style < 0
+            || style >= len
+            || !tables.paint(i, style, &mut buffer)
+        {
+            return false;
+        }
+        previous = i;
+    }
+    previous >= 0
+}
+
 /// Apply cached styles to the plain glyphs in the private staging array.
 ///
 /// # Safety
@@ -330,19 +475,9 @@ pub unsafe extern "C" fn ble_paint_cached_range(
     let mut previous = unsafe { CStr::from_ptr(initial) }.to_bytes();
     let mut painted = Vec::new();
     for i in begin..end {
-        let mut color = previous;
-        for layer in 0..3 {
-            let Some(value) = tables.cell(layer, i) else {
-                return false;
-            };
-            if !value.is_empty() {
-                // Spaces and newlines delimit cells in the CLI protocol.
-                if value.len() > 18 || !value.iter().all(u8::is_ascii_digit) {
-                    return false;
-                }
-                color = value;
-            }
-        }
+        let Some(color) = tables.color(i, previous) else {
+            return false;
+        };
         if color == previous {
             continue;
         }

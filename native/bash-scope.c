@@ -825,6 +825,56 @@ static bool write_paint_cell(void *ctx, int64_t i, const char *value) {
   return array_insert(((ARRAY **)ctx)[5], i, (char *)value) >= 0;
 }
 
+#ifndef BLE_FORWARD_ONLY_ARRAY
+extern bool ble_color_transitions(void *, int64_t, const char *(*)(void *, size_t, int64_t),
+                                  bool (*)(void *, int64_t, const char *));
+extern bool ble_paint_styles(void *, int64_t, const char *, const char *(*)(void *, size_t, int64_t),
+                             bool (*)(void *, int64_t, const char *));
+
+/* Keep terminal style resolution in Bash, between the two Rust calls.
+   A callback can change the plain layer, so recheck its shape on entry. */
+static int full_frame(WORD_LIST *args, int paint) {
+  SHELL_VAR *size = var_lookup("len", shell_variables);
+  long n;
+  if (args || echo_command_at_execute || function_trace_mode || debugging_mode ||
+      mark_modified_vars || unbound_vars_is_error || match_ignore_case ||
+      !plain_setting("bleopt_native_backend", "auto") || !plain_setting("_ble_syntax_scope_status", "ready") ||
+      !local_scalar(size) || !decimal_offset(size->value, &n) || n < 1024 || n > 4194304) return 1;
+  SHELL_VAR *rows = var_lookup("changes", shell_variables);
+  SHELL_VAR *dst = var_lookup(paint_arrays[4], shell_variables);
+  ARRAY *tables[6] = {0};
+  if (!paint) {
+    if (!empty_local_array(rows)) return 1;
+    for (int j = 0; j < 3; ++j) {
+      tables[j] = copyable_array(var_lookup(paint_arrays[j], shell_variables));
+      if (!tables[j] || array_num_elements(tables[j]) != n) return 1;
+    }
+    tables[5] = array_create();
+    if (!tables[5]) return 1;
+    if (!ble_color_transitions(tables, n, read_paint_cell, write_paint_cell)) goto fail;
+    install_cells(rows, tables[5]);
+  } else {
+    ARRAY *changes = copyable_array(rows);
+    SHELL_VAR *styles = var_lookup("styles", shell_variables);
+    tables[3] = copyable_array(styles);
+    tables[4] = copyable_array(var_lookup(paint_arrays[3], shell_variables));
+    if (!changes || !local_p(rows) || array_num_elements(changes) != 2 ||
+        !tables[3] || !local_p(styles) || !tables[4] || array_num_elements(tables[4]) != n ||
+        !copyable_array(dst) || local_p(dst)) return 1;
+    const char *positions = array_reference(changes, 1);
+    if (!positions) return 1;
+    tables[5] = array_copy(tables[4]);
+    if (!tables[5]) return 1;
+    if (!ble_paint_styles(tables, n, positions, read_paint_cell, write_paint_cell)) goto fail;
+    install_cells(dst, tables[5]);
+  }
+  return 0;
+fail:
+  array_dispose(tables[5]);
+  return 1;
+}
+
+#endif
 extern bool ble_paint_changed_glyphs(void *, int64_t, int64_t,
                                     const char *(*)(void *, size_t, int64_t),
                                     bool (*)(void *, int64_t, const char *));
@@ -849,6 +899,54 @@ static int changed_readers_match(const char *snapshot, const char *const *names)
   return !*rest;
 }
 
+#ifndef BLE_FORWARD_ONLY_ARRAY
+extern bool ble_paint_attributes(void *, int64_t, const char *const *, size_t,
+                                 const char *(*)(void *, size_t, int64_t),
+                                 bool (*)(void *, int64_t, const char *));
+
+static int paint_attributes(WORD_LIST *args) {
+  static const char *const readers[] = {"ble/syntax/attr2g", NULL};
+  SHELL_VAR *size = var_lookup("len", shell_variables);
+  SHELL_VAR *base = var_lookup("g", shell_variables);
+  SHELL_VAR *mapping = var_lookup("_ble_syntax_attr2iface", shell_variables);
+  SHELL_VAR *faces = var_lookup("_ble_faces", shell_variables);
+  SHELL_VAR *dst = var_lookup(paint_arrays[0], shell_variables);
+  ARRAY *attrs = copyable_array(var_lookup("_ble_syntax_attr", shell_variables));
+  long n;
+  if (args || echo_command_at_execute || function_trace_mode || debugging_mode ||
+      mark_modified_vars || unbound_vars_is_error || match_ignore_case ||
+      !plain_setting("bleopt_native_backend", "auto") || !plain_setting("_ble_syntax_scope_status", "ready") ||
+      !local_scalar(size) || !decimal_offset(size->value, &n) || n < 1024 || n > 4194304 ||
+      !attrs || array_num_elements(attrs) != n || !local_scalar(base) ||
+      !copyable_array(dst) || local_p(dst) || find_function("local") ||
+      !changed_readers_match("_ble_syntax_stock_attr2g", readers)) return 1;
+  SHELL_VAR *iface = var_lookup("iface", shell_variables);
+  if (iface && (readonly_p(iface) || nameref_p(iface) || iface->dynamic_value || iface->assign_func)) return 1;
+  if (!mapping || mapping->attributes != att_array || !mapping->value || mapping->dynamic_value || mapping->assign_func ||
+      !faces || faces->attributes != att_array || !faces->value || faces->dynamic_value || faces->assign_func ||
+      array_max_index(array_cell(mapping)) >= 256) return 1;
+  const char *palette[256];
+  for (int i = 0; i < 256; ++i) {
+    char *id = array_reference(array_cell(mapping), i);
+    long index, color;
+    palette[i] = base->value;
+    if (id) {
+      if (!decimal_offset(id, &index) || index > INT_MAX) return 1;
+      palette[i] = array_reference(array_cell(faces), index);
+    }
+    if (!decimal_offset(palette[i], &color)) return 1;
+  }
+  ARRAY *tables[] = {attrs, NULL, NULL, NULL, NULL, array_create()};
+  if (!tables[5]) return 1;
+  if (!ble_paint_attributes(tables, n, palette, 256, read_paint_cell, write_paint_cell)) {
+    array_dispose(tables[5]);
+    return 1;
+  }
+  install_cells(dst, tables[5]);
+  return 0;
+}
+
+#endif
 static int paint_changed_glyphs(WORD_LIST *args) {
   if (args || echo_command_at_execute || function_trace_mode || debugging_mode || mark_modified_vars ||
       unbound_vars_is_error || match_ignore_case || var_lookup("FUNCNEST", shell_variables) ||
@@ -1118,6 +1216,12 @@ static int visible_global(WORD_LIST *args) {
   if (!strcmp(args->word->word, "--copy-cells")) return copy_cells(args->next);
   if (!strcmp(args->word->word, "--dense-color-buffers")) return dense_color_buffers(args->next);
   if (!strcmp(args->word->word, "--paint-changed-glyphs")) return paint_changed_glyphs(args->next);
+  /* Older shells may share a single lookup cursor across arrays. */
+#ifndef BLE_FORWARD_ONLY_ARRAY
+  if (!strcmp(args->word->word, "--paint-attributes")) return paint_attributes(args->next);
+  if (!strcmp(args->word->word, "--color-transitions")) return full_frame(args->next, 0);
+  if (!strcmp(args->word->word, "--paint-styles")) return full_frame(args->next, 1);
+#endif
   if (!strcmp(args->word->word, "--paint-cached")) return args->next ? 1 : write_color_range(NULL, 1);
   if (!strcmp(args->word->word, "--write-color-range")) return write_color_range(args->next, 0);
   if (!strcmp(args->word->word, "--clear-word-colors")) return clear_word_colors(args->next);
@@ -1160,6 +1264,11 @@ static char *doc[] = {"Succeed when NAME is a directly visible, ordinary global 
                       "--skip-empty-parse-cells skips empty parser rows before the next live callback.",
                       "--save-parse-tail saves the unchanged suffix of the parser tables.",
                       "--write-color-range [full] streams a range or three complete color tables to Rust.",
+#ifndef BLE_FORWARD_ONLY_ARRAY
+                      "--paint-attributes expands the live syntax palette into the first color layer.",
+                      "--color-transitions collects full-frame style changes from the live layers.",
+                      "--paint-styles applies a resolved style palette to the full plain frame.",
+#endif
                       "--paint-cached composes a dense range of glyphs using cached SGR sequences.",
                       "--paint-changed-glyphs applies cached styles to changed display glyphs.",
                       "--clear-word-colors ARRAY BEGIN END fills a dense range with the default word color.",
@@ -1178,7 +1287,11 @@ struct builtin BLE_SCOPE_STRUCT = {
 #ifdef BLE_SCOPE_ARRAYS
   " | --copy-cells SRC DST [SIZE [MAX_OLD_SIZE | BEGIN END COUNT]] | --quoted-word-match path|simple WORD|noglob WORD"
   " | --confirm-prefix PREFIX | --pack-files | --prepare-layout-tail | --shift-layout-rows | --skip-empty-parse-cells | --save-parse-tail"
-  " | --dense-color-buffers | --write-color-range [full] | --paint-cached | --paint-changed-glyphs"
+  " | --dense-color-buffers | --write-color-range [full]"
+#ifndef BLE_FORWARD_ONLY_ARRAY
+  " | --paint-attributes | --color-transitions | --paint-styles"
+#endif
+  " | --paint-cached | --paint-changed-glyphs"
   " | --clear-word-colors ARRAY BEGIN END | --splice-cells BEGIN OLD_END NEW_END ARRAY [LENGTH]"
   " | --import-rows [OFFSET COUNT REGEX REGEX REGEX]"
 #endif

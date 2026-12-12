@@ -1019,7 +1019,72 @@ if ((_ble_bash>=40400)); then
   ble/test/end-section
 fi
 
-ble/test/start-section 'ble/syntax/highlight' 43
+ble/test/start-section 'ble/syntax/highlight' 46
+
+# Exercise the in-process tables directly as well as through the normal
+# composer. A late malformed cell must not install a partially painted frame.
+(
+  bleopt native_backend=auto
+  if ((_ble_bash>=50200)) && { [[ ${_ble_syntax_scope_status-} == ready ]] || ble/syntax/.enable-native-scope; } &&
+      [[ $(builtin help -s ble/builtin/visible-global) == *' | --paint-attributes | '* ]]; then
+    function full-frame {
+      local len=1024 iN=1024 umin=0 umax=1024 ble_highlight_native_full=1 i g
+      local -a changes=() styles=(style reset)
+      ble/array#reserve-prototype "$len"
+      _ble_syntax_attr=("${_ble_array_prototype[@]::len}")
+      _ble_highlight_layer_plain_buff=("${_ble_syntax_attr[@]}")
+      _ble_highlight_layer_syntax2_table=("${_ble_syntax_attr[@]}")
+      _ble_highlight_layer_syntax3_table=("${_ble_syntax_attr[@]}")
+      _ble_highlight_layer_syntax1_table=(old)
+      _ble_highlight_layer_syntax_buff=(old)
+      ble/color/initialize-faces
+      _ble_syntax_attr2iface=([0]=1 [3]=2)
+      _ble_faces[1]=0 _ble_faces[2]=4
+      ble/syntax/attr2g 0
+      _ble_syntax_attr[1]=3 _ble_syntax_attr[3]=0 _ble_syntax_attr[1023]=bad
+      ! builtin ble/builtin/visible-global --paint-attributes &&
+        [[ ${_ble_highlight_layer_syntax1_table[*]} == old ]] || return 1
+      _ble_syntax_attr[1023]=
+      builtin ble/builtin/visible-global --paint-attributes &&
+        [[ ${_ble_highlight_layer_syntax1_table[*]::4} == '0 4 4 0' ]] || return 1
+      _ble_highlight_layer_plain_buff[1]=$'界\n'
+      _ble_highlight_layer_plain_buff[3]=X
+      _ble_color_g2sgr[4]=style _ble_color_g2sgr[0]=reset
+      case $1 in
+      (custom)
+        function ble/syntax/attr2g { g=42; }
+        ! builtin ble/builtin/visible-global --paint-attributes ;;
+      (short)
+        builtin ble/builtin/visible-global --color-transitions &&
+          [[ ${changes[0]} == '1 4' && ${changes[1]} == '3 0' ]] || return 1
+        ble/highlight/layer:syntax/.native-compose &&
+          [[ ${_ble_highlight_layer_syntax_buff[1]} == $'style界\n' &&
+             ${_ble_highlight_layer_syntax_buff[3]} == resetX ]] ;;
+      (packed)
+        for ((i=5;i<len;i+=2)); do _ble_highlight_layer_syntax2_table[i]=4; done
+        _ble_highlight_layer_syntax3_table[5]=0
+        builtin ble/builtin/visible-global --color-transitions &&
+          [[ ${changes[0]} == 'styles 4 0' ]] || return 1
+        builtin ble/builtin/visible-global --paint-styles &&
+          [[ ${_ble_highlight_layer_syntax_buff[1]} == $'style界\n' &&
+             ${_ble_highlight_layer_syntax_buff[7]} == style ]] || return 1
+        _ble_highlight_layer_syntax_buff=(old)
+        changes[1]+='1024 0 '
+        ! builtin ble/builtin/visible-global --paint-styles &&
+          [[ ${_ble_highlight_layer_syntax_buff[*]} == old ]] || return 1
+        ble/highlight/layer:syntax/.native-compose &&
+          [[ ${_ble_highlight_layer_syntax_buff[5]} == '' &&
+             ${_ble_highlight_layer_syntax_buff[7]} == style &&
+             ${_ble_highlight_layer_syntax_buff[8]} == reset &&
+             ${_ble_highlight_layer_syntax_buff[1024]-missing} == '' ]] ;;
+      esac
+    }
+    ble/test '(full-frame short)'
+    ble/test '(full-frame packed)'
+    ble/test '(full-frame custom)'
+  fi
+)
+
 
 (
   bleopt native_backend=auto

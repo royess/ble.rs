@@ -93,7 +93,7 @@ $(native_binary): $(native_sources) | $(OUTDIR)/bin
 .PHONY: native
 native: $(native_binary)
 ifneq ($(scope_inputs),)
-$(native_scope): native/bash-scope.c native/bash-text.rs native/src/record.rs make/bash-scope.sh $(scope_inputs) | $(OUTDIR)/bin
+$(native_scope): native/bash-scope.c native/bash-text.rs native/src/record.rs native/src/transition_rows.rs make/bash-scope.sh $(scope_inputs) | $(OUTDIR)/bin
 	bash make/bash-scope.sh build "$(CC)" "$@"
 native: $(native_scope)
 endif

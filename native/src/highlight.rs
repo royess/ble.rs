@@ -1,3 +1,5 @@
+#[path = "transition_rows.rs"]
+mod transition_rows;
 use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::io::{self, Read, Write};
@@ -529,30 +531,7 @@ fn transitions<'a>(
     {
         return Err(unsupported());
     }
-    if changes.len() < 128 {
-        for (i, color) in changes {
-            writeln!(out, "{i} {color}")?;
-        }
-    } else {
-        // Bash resolves each terminal-specific SGR in first-use order. A
-        // second pass can then compose thousands of glyphs without a shell
-        // array assignment at each transition.
-        let mut palette = BTreeMap::new();
-        write!(out, "styles")?;
-        for &(_, color) in &changes {
-            let index = palette.len();
-            if let std::collections::btree_map::Entry::Vacant(entry) = palette.entry(color) {
-                entry.insert(index);
-                write!(out, " {color}")?;
-            }
-        }
-        writeln!(out)?;
-        for (i, color) in changes {
-            write!(out, "{i} {} ", palette[color])?;
-        }
-        writeln!(out)?;
-    }
-    Ok(())
+    transition_rows::write_changes(changes, out)
 }
 
 fn paint(input: &str, size: usize, styles: &[OsString], out: &mut impl Write) -> io::Result<()> {

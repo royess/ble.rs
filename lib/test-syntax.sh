@@ -1019,7 +1019,7 @@ if ((_ble_bash>=40400)); then
   ble/test/end-section
 fi
 
-ble/test/start-section 'ble/syntax/highlight' 51
+ble/test/start-section 'ble/syntax/highlight' 56
 
 # Exercise the in-process tables directly as well as through the normal
 # composer. A late malformed cell must not install a partially painted frame.
@@ -1265,6 +1265,49 @@ ble/test/start-section 'ble/syntax/highlight' 51
       }
       expected=$(snapshot bash "$input")
       ble/test '[[ $expected == *declare-hook* && $(snapshot auto "$input") == "$expected" ]]'
+    )
+  )
+
+  (
+    # A declaration name refers to the user's variable, not to a local
+    # inside the painter. Keep quote nodes and links when arguments repeat.
+    ble/cmdspec/initialize
+    function ble/decode/has-input { return 1; }
+    ble/string#repeat $'local ret known empty name name; local -a items\necho "$missing" "$missing" "$known" "$ret" "$1" "$@"\n' 12
+    input=$ret
+    known=GNUmakefile empty=
+    items=(x y)
+    _ble_edit_exec_lastparams=()
+    expected=$(snapshot bash "$input")
+    ble/test '[[ $(snapshot auto "$input") == "$expected" ]]'
+    (
+      _ble_edit_exec_lastparams=(GNUmakefile src)
+      expected=$(snapshot bash "$input")
+      ble/test '[[ $(snapshot auto "$input") == "$expected" ]]'
+    )
+    (
+      function ble/variable#load-user-state/variable:missing {
+        __ble_var_set=set __ble_var_val=GNUmakefile __ble_var_att=
+      }
+      expected=$(snapshot bash "$input")
+      ble/test '[[ $(snapshot auto "$input") == "$expected" ]]'
+    )
+    (
+      ble/function#copy ble/syntax/highlight/vartype bletest/vartype
+      function ble/syntax/highlight/vartype {
+        [[ $1 == known ]] && printf 'live-face\n'
+        bletest/vartype "$@"
+      }
+      expected=$(snapshot bash "$input")
+      ble/test '[[ $expected == *live-face* && $(snapshot auto "$input") == "$expected" ]]'
+    )
+    (
+      shopt -s expand_aliases
+      alias bletest-decl=local
+      ble/string#repeat $'bletest-decl "$missing" "$missing" "$known" "$known"\n' 24
+      input=$ret
+      expected=$(snapshot bash "$input")
+      ble/test '[[ $(snapshot auto "$input") == "$expected" ]]'
     )
   )
 

@@ -9372,6 +9372,9 @@ _ble_syntax_declaration_readers=(
   ble/progcolor/highlight-filename/.detect-separated-path
   ble/progcolor/highlight-filename/.single.wattr ble/syntax/highlight/filetype
   ble/syntax/highlight/ls_colors ble/syntax/highlight/cmdtype
+  ble/syntax/highlight/vartype ble/progcolor/eval-word
+  ble/syntax:bash/simple-word/reconstruct-incomplete-word
+  ble/syntax:bash/simple-word/eval/.cache-update ble/syntax:bash/simple-word/eval/.cache-save
   ble/syntax:bash/simple-word/is-simple ble/syntax:bash/simple-word/eval/.impl
   ble/progcolor/highlight-filename/.pathspec-by-name.wattr
   ble/progcolor/highlight-filename/.pathspec.wattr
@@ -9389,6 +9392,30 @@ function ble/highlight/layer:syntax/word/.stock-declarations {
     builtin test "$def" = "$_ble_syntax_declaration_defs"
 }
 
+# The first occurrence uses the normal painter and fills both evaluation
+# caches. Only reuse a successful empty expansion for the current shell state.
+function ble/highlight/layer:syntax/word/.empty-argument {
+  local name=${word:2:${#word}-3} count=1
+  if [[ $name == [1-9@] ]]; then
+    [[ ! ${_ble_edit_exec_lastparams[0]+set} ]] || return 1
+    [[ $name == @ ]] && count=0
+  else
+    [[ $name == [a-zA-Z_]* && $name != *[!a-zA-Z0-9_]* ]] &&
+      builtin ble/builtin/visible-global --passive-reads "$name" 2>/dev/null || return 1
+    if [[ ${!name+set} || ${!name@a} ]] || builtin declare -p -- "$name" &>/dev/null; then
+      builtin ble/builtin/visible-global --hidden-unset "$name" 2>/dev/null || return 1
+    fi
+  fi
+  local expected="ext=0 count=$count ret=''"
+  if [[ $_ble_syntax_bash_simple_eval_hash != "$-:${BASHOPTS-}:$_ble_edit_lineno:$_ble_textarea_version:$PWD" ||
+        ${_ble_syntax_bash_simple_eval[x$word]-} != "$expected" ]]; then
+    [[ $wattr == - ]] || return 1
+    ble/progcolor/word:default
+    [[ ${node[4]} == d && ${_ble_syntax_bash_simple_eval[x$word]-} == "$expected" ]] || return 1
+  fi
+  return 0
+}
+
 ## Resolve literal words and syntax-only nodes in groups. The shell supplies
 ## active faces and checks aliases, command-specific hooks and pending input.
 function ble/highlight/layer:syntax/word/.literal-groups {
@@ -9401,7 +9428,7 @@ function ble/highlight/layer:syntax/word/.literal-groups {
     [[ $_ble_syntax_bash_histc12 == '!^' && $text == *[:,]* ]] && file_check=$file_check-paths
   fi
   IFS=$'\n' ble/util/assign-array groups 'builtin printf "%s\0" "$text" "${_ble_syntax_tree[*]}" "${_ble_syntax_attr[*]}" |
-    "$_ble_base/bin/ble-native" highlight literal "$CTX_CMDI" "$CTX_ARGI" "$CTX_CONDI" "$CTX_FNAMEI" "$CTX_VALI" "$file_check" "$ATTR_VAR" 2>/dev/null' &&
+    "$_ble_base/bin/ble-native" highlight literal "$CTX_CMDI" "$CTX_ARGI" "$CTX_CONDI" "$CTX_FNAMEI" "$CTX_VALI" "$file_check" "$ATTR_VAR" "$CTX_ARGVI" 2>/dev/null' &&
     ((${#groups[@]})) || return 1
 
   local header=${groups[0]} group_start=1 k record
@@ -9438,10 +9465,20 @@ function ble/highlight/layer:syntax/word/.literal-groups {
     __ble_command_plan_safe=1
   fi
 
-  local stock_declarations= prefix refname
-  if [[ $__ble_command_plan_safe && ( ${groups[group_start]} == '= '* || $text == *local* ) ]] &&
+  local stock_declarations= quoted_arguments= declaration_names= prefix refname
+  if [[ $__ble_command_plan_safe && ( ${groups[group_start]} == '= '* || $text == *local* || $text == *'"$'* ) ]] &&
       ble/highlight/layer:syntax/word/.stock-declarations && ! ble/decode/has-input; then
     stock_declarations=1
+    local attr_reader
+    if [[ ${_ble_syntax_stock_attr2g-} ]] &&
+        ble/util/assign attr_reader 'builtin declare -pf -- ble/syntax/attr2g' &&
+        builtin test "$attr_reader" = "$_ble_syntax_stock_attr2g"; then
+      declaration_names=1
+    fi
+    if [[ $text == *'"$'* && $bleopt_highlight_filename && ${_ble_syntax_bash_simple_eval@a} == A ]] &&
+        ble/progcolor/highlight-filename/.stock-eval-cache; then
+      quoted_arguments=1
+    fi
   fi
   local rest word ends first last nofs direct attr type g
   local remaining=$header previous_cmd= allowed_cmd=
@@ -9475,8 +9512,7 @@ function ble/highlight/layer:syntax/word/.literal-groups {
       previous_cmd=$cmd allowed_cmd=1
     elif [[ $cmd != "$previous_cmd" ]]; then
       previous_cmd=$cmd allowed_cmd=1
-      # Stock local/chroma handles its arguments independently. Only
-      # precolor the command name. Pending arguments still invoke chroma.
+      # Options, subscripts and expanded names still invoke local/chroma.
       if [[ $stock_declarations && $cmd == local ]] && ! ble/alias#active "$cmd"; then
         allowed_cmd=decl remaining=partial
       elif ble/alias#active "$cmd" || ble/is-function ble/cmdinfo/cmd:"$cmd"/chroma ||
@@ -9487,9 +9523,11 @@ function ble/highlight/layer:syntax/word/.literal-groups {
     fi
     [[ $allowed_cmd ]] || continue
     if [[ $allowed_cmd == decl ]]; then
-      [[ $word == "$cmd" && $nofs == 0 && ${_ble_syntax_tree[first-1]} == "$CTX_CMDI "* ]] || continue
+      [[ $nofs == 0 && ( ${_ble_syntax_tree[first-1]} == "$CTX_ARGVI "* ||
+          $word == "$cmd" && ${_ble_syntax_tree[first-1]} == "$CTX_CMDI "* ) ]] || continue
     fi
 
+    if [[ $word == '"$'* && ! $quoted_arguments ]]; then continue; fi
     ble/string#split-words locations "$ends"
     ble/progcolor/load-word-data "$first:$nofs"
     begin=$wbeg
@@ -9501,6 +9539,21 @@ function ble/highlight/layer:syntax/word/.literal-groups {
       if [[ $prefix != 0 && $word != '!' && $bleopt_highlight_filename ]]; then
         wattr="m$prefix:d,\$:d"
       fi
+    elif [[ $word == '"$'* ]]; then
+      ble/highlight/layer:syntax/word/.empty-argument || continue
+      for e in "${locations[@]}"; do
+        entry=${_ble_syntax_tree[e-1]% }
+        [[ $entry == "$CTX_ARGI $wlen 0 "*" - nnone $wlen -1 -1 -" ]] || continue
+        _ble_syntax_tree[e-1]="${entry% - nnone *} d nnone $wlen -1 -1 -"
+      done
+      ble/syntax/urange#update color_ "$begin" "$last"
+      continue
+    elif [[ $allowed_cmd == decl && $wtype == "$CTX_ARGVI" ]]; then
+      [[ $declaration_names ]] && builtin ble/builtin/visible-global --passive-reads "$word" 2>/dev/null || continue
+      local ret
+      ble/syntax/highlight/vartype "$word" global
+      ble/syntax/attr2g "$ret"
+      wattr=m$wlen:$g direct=1
     elif [[ $word == - ]]; then
       # These syntax words or absent filenames have the default semantic color.
       wattr=d direct=1

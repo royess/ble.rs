@@ -179,11 +179,16 @@ fn simple_reference(word: &str) -> bool {
             && name.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_'))
 }
 
+fn identifier(name: &str) -> bool {
+    matches!(
+        name.as_bytes().first(),
+        Some(b'a'..=b'z' | b'A'..=b'Z' | b'_')
+    ) && name.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_')
+}
+
 fn assignment_group(word: &str) -> Option<(usize, &str)> {
     let (name, rhs) = word.split_once('=')?;
-    if !matches!(name.as_bytes().first(), Some(b'a'..=b'z' | b'A'..=b'Z' | b'_'))
-        || !name.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_')
-    {
+    if !identifier(name) {
         return None;
     }
     if rhs.is_empty() {
@@ -199,7 +204,7 @@ fn assignment_group(word: &str) -> Option<(usize, &str)> {
 
 fn literal_groups(
     input: &str,
-    [command, argument, condition, function_name, value, assignment]: [&str; 6],
+    [command, argument, condition, function_name, value, assignment, declaration]: [&str; 7],
     file_mode: &str,
     out: &mut impl Write,
 ) -> io::Result<()> {
@@ -247,6 +252,35 @@ fn literal_groups(
                 .and_then(|distance| end.checked_sub(distance))
                 .and_then(|previous| commands[previous])
         };
+        // A single quoted reference shares its end with the quote node.
+        // Group the outer argument only. The shell retains its sibling link
+        // and verifies the expansion cache before reusing an empty result.
+        if !declaration.is_empty()
+            && row.len() == 10
+            && row[0] == argument
+            && row[2] == "0"
+            && row[4] == "-"
+            && row[5..] == ["nnone", row[1], "-1", "-1", "-"]
+        {
+            if let Some(cmd) = commands[end] {
+                let (_, word) = at(row[1])?;
+                if word
+                    .strip_prefix("\"$")
+                    .and_then(|s| s.strip_suffix('"'))
+                    .is_some_and(|name| {
+                        identifier(name) || matches!(name.as_bytes(), [b'1'..=b'9' | b'@'])
+                    })
+                {
+                    groups
+                        .entry((cmd, argument, word, "", 0))
+                        .or_insert_with(Vec::new)
+                        .push(end);
+                    words += 1;
+                    remaining = true;
+                    continue;
+                }
+            }
+        }
         // The last node can be changed by replacing its trailing attribute.
         // Other pending numeric nodes in this cell still need the shell.
         let index = row.len() - 5;
@@ -259,6 +293,22 @@ fn literal_groups(
         }
         let (begin, word) = at(row[index + 1])?;
         let leaf = row[index + 2] == "-1";
+        // The stock local painter treats bare identifiers independently
+        // of the surrounding options. Bash resolves each live global face.
+        if index == 0
+            && leaf
+            && kind == declaration
+            && commands[end] == Some("local")
+            && identifier(word)
+        {
+            groups
+                .entry(("local", kind, word, "", index))
+                .or_insert_with(Vec::new)
+                .push(end);
+            words += 1;
+            remaining = true;
+            continue;
+        }
         if !assignment.is_empty() && index == 0 && leaf {
             let key = if kind == assignment {
                 assignment_group(word)
@@ -880,15 +930,26 @@ pub fn run(args: &[OsString]) -> io::Result<()> {
             }
         }
         ["literal", command, argument, condition, function_name, options @ ..] => {
-            let (value, mode, assignment) = match options {
-                [mode] => ("", *mode, ""),
-                [value, mode] => (*value, *mode, ""),
-                [value, mode, assignment] => (*value, *mode, *assignment),
+            let (value, mode, assignment, declaration) = match options {
+                [mode] => ("", *mode, "", ""),
+                [value, mode] => (*value, *mode, "", ""),
+                [value, mode, assignment] => (*value, *mode, *assignment, ""),
+                [value, mode, assignment, declaration] => {
+                    (*value, *mode, *assignment, *declaration)
+                }
                 _ => return Err(unsupported()),
             };
             literal_groups(
                 &input,
-                [command, argument, condition, function_name, value, assignment],
+                [
+                    command,
+                    argument,
+                    condition,
+                    function_name,
+                    value,
+                    assignment,
+                    declaration,
+                ],
                 mode,
                 &mut output,
             )?;
@@ -972,6 +1033,46 @@ mod tests {
     }
 
     #[test]
+    fn groups_local_names_and_preserves_quoted_argument_owners() {
+        let line = "local ret; echo \"$name\" \"$1\" \"$@\" \"$?\" ";
+        let text = line.repeat(4);
+        let mut tree = vec![""; text.len()];
+        for pos in (0..text.len()).step_by(line.len()) {
+            tree[pos + 4] = "2 5 -1 -1 -";
+            tree[pos + 8] = "29 3 -1 4 -";
+            tree[pos + 14] = "2 4 -1 -1 -";
+            tree[pos + 22] = "4 7 0 8 - nnone 7 -1 -1 -";
+            tree[pos + 27] = "4 4 0 5 - nnone 4 -1 -1 -";
+            tree[pos + 32] = "4 4 0 5 - nnone 4 -1 -1 -";
+            tree[pos + 37] = "4 4 0 5 - nnone 4 -1 -1 -";
+        }
+        let attrs = vec![""; tree.len()].join("\n");
+        let input = format!("{text}\0{}\0{attrs}\0", tree.join("\n"));
+        let mut output = Vec::new();
+        literal_groups(
+            &input,
+            ["2", "4", "33", "22", "24", "7", "29"],
+            "files",
+            &mut output,
+        )
+        .unwrap();
+        let result = String::from_utf8(output).unwrap();
+        assert!(result.starts_with("partial\n"));
+        for prefix in [
+            "local 0 ret 9 ",
+            "echo 0 \"$name\" 23 ",
+            "echo 0 \"$1\" 28 ",
+            "echo 0 \"$@\" 33 ",
+        ] {
+            assert!(
+                result.lines().any(|row| row.starts_with(prefix)),
+                "{result}"
+            );
+        }
+        assert!(!result.contains("$?"));
+    }
+
+    #[test]
     fn simple_assignments_require_live_shell_checks() {
         assert_eq!(assignment_group("empty="), Some((6, "!")));
         assert_eq!(assignment_group("foo=bar.txt"), Some((4, "bar.txt")));
@@ -994,7 +1095,7 @@ mod tests {
         let mut output = Vec::new();
         literal_groups(
             &input,
-            ["2", "4", "33", "22", "24", "7"],
+            ["2", "4", "33", "22", "24", "7", "29"],
             "check-missing",
             &mut output,
         )
@@ -1017,7 +1118,13 @@ mod tests {
         let attrs = vec![""; text.len()].join("\n");
         let input = format!("{text}\0{}\0{attrs}\0", tree.join("\n"));
         let mut output = Vec::new();
-        literal_groups(&input, ["2", "4", "33", "22", "24", "7"], "default", &mut output).unwrap();
+        literal_groups(
+            &input,
+            ["2", "4", "33", "22", "24", "7", "29"],
+            "default",
+            &mut output,
+        )
+        .unwrap();
         let result = String::from_utf8(output).unwrap();
         assert!(result.starts_with("full\n"));
         assert!(result.lines().any(|line| line.starts_with("} 5 } 1 8 ")));

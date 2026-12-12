@@ -2058,9 +2058,38 @@ function ble/canvas/trace/.process-esc-sequence {
   ble/canvas/put.draw "$seq"
 }
 
+if ((_ble_bash>=40400)); then
+  ble/util/assign _ble_canvas_label_defs 'builtin declare -f -- \
+    ble/canvas/trace/.SGR ble/canvas/trace/.put-sgr.draw ble/canvas/put.draw \
+    ble/color/read-sgrspec ble/color/read-sgrspec/.arg-next ble/string#split \
+    ble/color/g.setfg-index ble/color/g#setfg-index ble/color/g.compose \
+    ble/color/g#compose ble/color/g#append ble/color/g2sgr \
+    ble/color/g2sgr-ansi ble/color/g2sgr/.impl ble/color/g2sgr-ansi/.impl'
+fi
+
+# Rust stages a complete, non-wrapping line. Use the live converters for
+# every color so terminal capabilities, aliases and color caches still apply.
+function ble/canvas/trace/.native-label {
+  local -a __ble_label=() __ble_label_styles=() || return 1
+  builtin ble/builtin/visible-global --label 2>/dev/null || return 1
+  local ret part
+  for part in "${!__ble_label_styles[@]}"; do
+    "$trace_g2sgr" "${__ble_label_styles[part]}"
+    __ble_label[part]=$ret
+  done
+  DRAW_BUFF=("${__ble_label[@]:1}")
+  x=${__ble_label[0]} i=$iN
+  return 0
+}
+
 # Consume short runs of printable ASCII and SGR without invoking the general
 # escape and grapheme parsers. Resume at the first unsupported run or wrap.
 function ble/canvas/trace/.label {
+  if ((!${#DRAW_BUFF[@]})) && [[ ${_ble_syntax_scope_status-} == ready && ${bleopt_native_backend-} == auto &&
+        $x == 0 && ${g-} == 0 && ! $opt_g0 && ! $opt_terminfo && ${bleopt_term_index_colors-} == auto ]] &&
+      ble/canvas/trace/.native-label; then
+    return 0
+  fi
   local rest=$text part param
   while [[ $rest ]]; do
     part=${rest%%$'\e'*}

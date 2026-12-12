@@ -1186,6 +1186,65 @@ static int changed_readers_match(const char *snapshot, const char *const *names)
   return !*rest;
 }
 
+extern bool ble_label(const char *, size_t, void *,
+                      bool (*)(void *, size_t, const char *, uint32_t));
+
+struct label_buffers {
+  ARRAY *cells, *styles;
+  const char *reset;
+};
+
+static bool label_cell(void *ctx, size_t i, const char *s, uint32_t style) {
+  struct label_buffers *out = ctx;
+  if (style) {
+    char number[16];
+    snprintf(number, sizeof(number), "%u", (unsigned)style);
+    if (array_insert(out->styles, i, number)) return false;
+  }
+  return array_insert(out->cells, i, (char *)(s ? s : out->reset)) == 0;
+}
+
+static int trace_label(WORD_LIST *args) {
+  static const char *const readers[] = {
+    "ble/canvas/trace/.SGR", "ble/canvas/trace/.put-sgr.draw", "ble/canvas/put.draw",
+    "ble/color/read-sgrspec", "ble/color/read-sgrspec/.arg-next", "ble/string#split",
+    "ble/color/g.setfg-index", "ble/color/g#setfg-index", "ble/color/g.compose",
+    "ble/color/g#compose", "ble/color/g#append", "ble/color/g2sgr",
+    "ble/color/g2sgr-ansi", "ble/color/g2sgr/.impl", "ble/color/g2sgr-ansi/.impl", NULL
+  };
+  SHELL_VAR *cells = var_lookup("__ble_label", shell_variables);
+  SHELL_VAR *styles = var_lookup("__ble_label_styles", shell_variables);
+  SHELL_VAR *text = var_lookup("text", shell_variables);
+  SHELL_VAR *reset = var_lookup("opt_sgr0", shell_variables);
+  long cols;
+  if (args || !empty_local_array(cells) || !empty_local_array(styles) ||
+      !local_scalar(text) || !local_scalar(reset) ||
+      echo_command_at_execute || function_trace_mode || debugging_mode || mark_modified_vars ||
+      unbound_vars_is_error || match_ignore_case || !plain_setting("bleopt_native_backend", "auto") ||
+      !plain_setting("_ble_syntax_scope_status", "ready") ||
+      !plain_setting("_ble_color_gflags_Bold", "0x01") ||
+      !plain_setting("_ble_color_gflags_FgIndexedColor", "0x0000000000010000") ||
+      !plain_setting("_ble_color_gflags_FgMask", "0x01000000FFFFFF00")) return 1;
+  SHELL_VAR *width = var_lookup("cols", shell_variables);
+  if (!local_scalar(width) || !decimal_offset(width->value, &cols) || cols <= 0) return 1;
+  /* Outside ANSI mode, read-sgrspec interprets terminfo aliases. */
+  if (!plain_setting("trace_g2sgr", "ble/color/g2sgr-ansi")) {
+    SHELL_VAR *map = var_lookup("_ble_term_sgr_term2ansi", shell_variables);
+    if (!map || map->attributes != att_array || map->dynamic_value || map->assign_func ||
+        !array_cell(map)) return 1;
+    static const int codes[] = {1, 30, 31, 32, 33, 34, 35, 36, 37, 38};
+    for (size_t i = 0; i < sizeof(codes) / sizeof(*codes); i++) {
+      int k = codes[i];
+      const char *value = array_reference(array_cell(map), k);
+      long n;
+      if (value && *value && (!decimal_offset(value, &n) || n != k)) return 1;
+    }
+  }
+  if (!changed_readers_match("_ble_canvas_label_defs", readers)) return 1;
+  struct label_buffers out = {array_cell(cells), array_cell(styles), reset->value};
+  return !ble_label(text->value, cols, &out, label_cell);
+}
+
 extern const char *ble_scalar_face(uint8_t, bool, bool, bool, bool, bool, bool);
 
 static const char *scalar_color(const char *name, uint8_t mode, const char *flags, int batch) {
@@ -1806,6 +1865,7 @@ static int visible_global(WORD_LIST *args) {
   if (!strcmp(args->word->word, "--word-ifs")) return word_ifs(args->next);
   if (!strcmp(args->word->word, "--paint-group")) return paint_group(args->next);
   if (!strcmp(args->word->word, "--word-colors")) return word_colors(args->next);
+  if (!strcmp(args->word->word, "--label")) return trace_label(args->next);
   if (!strcmp(args->word->word, "--read-paste")) return read_paste(args->next);
   if (!strcmp(args->word->word, "--word-plan")) return word_plan(args->next);
   if (!strcmp(args->word->word, "--tree-links")) return tree_links(args->next);
@@ -1880,6 +1940,7 @@ static char *doc[] = {"Succeed when NAME is a directly visible, ordinary global 
                       "--word-ifs accepts words needing only the default IFS declaration.",
                       "--paint-group ENDS COLOR or --paint-group ENDS \"KIND WIDTH\" quoted paints a literal group.",
                       "--word-colors FIRST LAST BEGIN END paints syntax words in the second color layer.",
+                      "--label stages plain text and palette lookups for a short ASCII label.",
                       "--read-paste [codes] reads a terminal packet with a replayable byte backup.",
                       "--word-plan KIND [ARG ARGV ARGE VAR] stages indexed words or command records.",
                       "--tree-links indexes syntax nodes and forward sibling links in a local array.",
@@ -1910,7 +1971,7 @@ struct builtin BLE_SCOPE_STRUCT = {
   " | --parse-slice delimiter|word|operand|completed | --parse-tail OFFSET|resumed | --parse-slice reference|operator | --same-source-word | --word-slice bounds|node"
 #endif
 #ifdef BLE_SCOPE_ARRAYS
-  " | --copy-cells SRC DST [SIZE [MAX_OLD_SIZE | BEGIN END COUNT]] | --template-queries saved|check|paint | --parameter-face NAME MODE | --quoted-literal | --word-value WORD [grouped|list] | --word-defs [NAME ...] | --word-ifs [NAME ...] | --read-paste [codes] | --word-plan KIND [ARG ARGV ARGE VAR] | --tree-links | --paint-group ENDS COLOR [quoted] | --word-colors FIRST LAST BEGIN END | --word-match path|simple WORD|noglob WORD|expanded WORD | --quoted-word-match path|simple WORD|noglob WORD"
+  " | --copy-cells SRC DST [SIZE [MAX_OLD_SIZE | BEGIN END COUNT]] | --template-queries saved|check|paint | --parameter-face NAME MODE | --quoted-literal | --word-value WORD [grouped|list] | --word-defs [NAME ...] | --word-ifs [NAME ...] | --label | --read-paste [codes] | --word-plan KIND [ARG ARGV ARGE VAR] | --tree-links | --paint-group ENDS COLOR [quoted] | --word-colors FIRST LAST BEGIN END | --word-match path|simple WORD|noglob WORD|expanded WORD | --quoted-word-match path|simple WORD|noglob WORD"
   " | --literal-readers NAME ... | --plan-handlers NAME ... | --confirm-prefix PREFIX | --pack-files | --layout-frame ARGS | --prepare-layout-tail | --shift-layout-rows | --skip-empty-parse-cells | --save-parse-tail"
   " | --dense-color-buffers | --write-color-range [full]"
 #ifndef BLE_FORWARD_ONLY_ARRAY

@@ -334,7 +334,7 @@ EOF
 #------------------------------------------------------------------------------
 # from lib/test-canvas.sh
 
-ble/test/start-section 'ble/canvas/trace (relative:confine:measure-bbox)' 25
+ble/test/start-section 'ble/canvas/trace (relative:confine:measure-bbox)' 30
 
 # test1
 
@@ -433,6 +433,31 @@ function ble/test:canvas/label {
   ble/test 'ble/test:canvas/label 80 "$label" truncate' exit=0
   label=$'\e[1m中文\e[m'
   ble/test 'ble/test:canvas/label 80 "$label" truncate' exit=0
+)
+
+(
+  # Compare the actual drawing cells as well as both cold color caches.
+  function label-state {
+    local bleopt_native_backend=$1 bleopt_term_index_colors=auto x=0 y=0 g=0 COLUMNS=$2 LINES=2
+    local -a DRAW_BUFF=() _ble_color_g2sgr=() _ble_color_g2sgr_ansi=()
+    ble/canvas/trace.draw "$3" "$4"
+    builtin declare -p DRAW_BUFF x y g _ble_color_g2sgr _ble_color_g2sgr_ansi
+  }
+  function label-compare {
+    local expected
+    expected=$(label-state bash "$@")
+    [[ $(label-state auto "$@") == "$expected" ]]
+  }
+  if ((_ble_bash>=40400)) && [[ ! ${_ble_syntax_scope_status-} ]]; then
+    ble/syntax/.enable-native-scope || :
+  fi
+  label=$'\e[1mMULTI\e[m (\e[35mRET\e[m)'
+  second=$'\e[0;1mMULTI\e(B\e[m (\e[0;38:5:5mRET\e(B\e[m)'
+  ble/test 'label-compare 80 "$label" truncate:relative:noscrc:ansi:prompt'
+  ble/test 'label-compare 80 "$second" truncate'
+  ble/test 'label-compare 11 "$second" truncate'
+  ble/test '(_ble_term_sgr_term2ansi[1]=4; label-compare 80 "$second" truncate)'
+  ble/test '(function ble/color/read-sgrspec { g=8; }; label-compare 80 "$label" truncate:ansi)'
 )
 
 # from test/check-trace.sh

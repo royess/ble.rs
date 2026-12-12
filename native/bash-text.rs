@@ -2,6 +2,8 @@
 use std::ffi::{c_char, CStr};
 use std::ptr;
 
+#[path = "src/label.rs"]
+mod label;
 #[path = "src/quoted_literal.rs"]
 mod quoted_literal;
 #[path = "src/record.rs"]

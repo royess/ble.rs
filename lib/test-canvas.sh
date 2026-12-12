@@ -334,7 +334,7 @@ EOF
 #------------------------------------------------------------------------------
 # from lib/test-canvas.sh
 
-ble/test/start-section 'ble/canvas/trace (relative:confine:measure-bbox)' 17
+ble/test/start-section 'ble/canvas/trace (relative:confine:measure-bbox)' 25
 
 # test1
 
@@ -407,6 +407,34 @@ EOF
 )
 
 #------------------------------------------------------------------------------
+# left-char requests the full scanner. Compare both the emitted bytes and
+# the final cursor and color, including cases that resume in the scanner.
+function ble/test:canvas/label {
+  local COLUMNS=$1 LINES=2 x=1 y=0 g=0 lc lg ret expected
+  ble/canvas/trace "$2" "$3:left-char"
+  expected=$x,$y,$g,$ret
+  x=1 y=0 g=0
+  ble/canvas/trace "$2" "$3"
+  [[ $x,$y,$g,$ret == "$expected" ]]
+}
+(
+  label=$'\e[1mMULTI\e[m (\e[35mRET\e[m)'
+  opts=truncate:relative:noscrc:ansi:prompt
+  ble/test 'ble/test:canvas/label 80 "$label" "$opts"' exit=0
+  ble/test 'ble/test:canvas/label 7 "$label" "$opts"' exit=0
+  ble/test 'ble/test:canvas/label 4 "$label" truncate' exit=0
+  label=$'A\e[0;38:5:5mB\e(B\e[mC\e[31m'
+  ble/test 'ble/test:canvas/label 80 "$label" truncate' exit=0
+  label=$'\e[1mA\e[1DB\e[m'
+  ble/test 'ble/test:canvas/label 80 "$label" truncate' exit=0
+  label=$'\e[1mA\e[31'
+  ble/test 'ble/test:canvas/label 80 "$label" truncate' exit=0
+  label=$'\e[1mA\tB\nC\e[m'
+  ble/test 'ble/test:canvas/label 80 "$label" truncate' exit=0
+  label=$'\e[1m中文\e[m'
+  ble/test 'ble/test:canvas/label 80 "$label" truncate' exit=0
+)
+
 # from test/check-trace.sh
 
 ble/test/start-section 'ble/canvas/trace (cfuncs)' 18
@@ -694,7 +722,7 @@ if ((_ble_bash>=40400)) && [[ -x $_ble_base/bin/ble-native ]] &&
   relative-layout bash 'erase(%d)'; expected=$result
   relative-layout auto 'erase(%d)'
   ble/test 'builtin test "$result" = "$expected"'
-  function relative-readonly (
+  relative-readonly() (
     builtin readonly move='custom cursor movement'
     relative-layout bash 'erase(%d)' 2>/dev/null; expected=$result
     relative-layout auto 'erase(%d)' 2>/dev/null

@@ -2058,6 +2058,34 @@ function ble/canvas/trace/.process-esc-sequence {
   ble/canvas/put.draw "$seq"
 }
 
+# Consume short runs of printable ASCII and SGR without invoking the general
+# escape and grapheme parsers. Resume at the first unsupported run or wrap.
+function ble/canvas/trace/.label {
+  local rest=$text part param
+  while [[ $rest ]]; do
+    part=${rest%%$'\e'*}
+    ((x+${#part}<cols)) || break
+    if [[ $part ]]; then
+      DRAW_BUFF[${#DRAW_BUFF[@]}]=$part
+      ((x+=${#part}))
+      rest=${rest:${#part}}
+    fi
+    case $rest in
+    ($'\e['*m*)
+      param=${rest%%m*}
+      param=${param:2}
+      [[ ! ${param//[0-9:;]} ]] || break
+      ble/canvas/trace/.SGR "$param" $'\e['"${param}m"
+      rest=${rest#*m} ;;
+    ($'\e(B'*)
+      DRAW_BUFF[${#DRAW_BUFF[@]}]=$'\e(B'
+      rest=${rest:3} ;;
+    (*) break ;;
+    esac
+  done
+  ((i=iN-${#rest}))
+  return 0
+}
 function ble/canvas/trace/.impl {
   local text=$1 opts=$2
 
@@ -2200,6 +2228,11 @@ function ble/canvas/trace/.impl {
   fi
 
   local i=0 iN=${#text}
+  if ((iN<=512&&x>=0&&y>=0&&y<lines&&_ble_bash>=40400)) &&
+       [[ ! ${trace_flags//R} && $opt_nooverflow && $text == *$'\e['* &&
+          $text != *[!$'\e'\ -~]* ]] && ! shopt -q nocasematch; then
+    ble/canvas/trace/.label
+  fi
   while ((i<iN)); do
     local tail=${text:i}
     local is_overflow=

@@ -2776,8 +2776,12 @@ function ble/textmap#update/.can-use-relative {
   builtin compgen -A arrayvar -X '!_ble_syntax_scope_loaded' -- _ble_syntax_scope_loaded &>/dev/null &&
     [[ $(builtin help -s ble/builtin/visible-global 2>/dev/null) == *' | --passive-reads [NAME ...] | '* ]] &&
     builtin ble/builtin/visible-global --passive-reads _ble_term_cub _ble_term_cud _ble_term_ech \
-      _ble_term_cr _ble_term_el _ble_term_nl _ble_string_prototype cols _ble_syntax_scope_status _ble_textmap_width_functions 2>/dev/null &&
-    [[ $_ble_syntax_scope_status == ready ]] &&
+      _ble_term_cr _ble_term_el _ble_term_nl _ble_string_prototype cols _ble_syntax_scope_status _ble_textmap_width_functions \
+      move pad eraser cs changed wrapping c cb w n x2 extend chunk chunk_beg chunk_end 2>/dev/null &&
+    # A readonly binding prevents the scalar loop from shadowing a caller's
+    # value, including the cursor movement assembled for an explicit newline.
+    [[ $_ble_syntax_scope_status == ready && ${move@a}${pad@a}${eraser@a}${cs@a}${changed@a}${wrapping@a} != *r* &&
+       ${c@a}${cb@a}${w@a}${n@a}${x2@a}${extend@a}${chunk@a}${chunk_beg@a}${chunk_end@a} != *r* ]] &&
     builtin test "$_ble_textmap_width_functions"$'\nbuiltin' = "$(ble/textmap#update/.width-functions
       builtin type -t mapfile)" &&
     { [[ $_ble_term_ech ]] || { ((cols>=2 && cols<=65535 && ${#_ble_string_prototype}>=cols)) &&

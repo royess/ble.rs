@@ -643,7 +643,7 @@ ble/test/end-section
 
 #------------------------------------------------------------------------------
 
-ble/test/start-section 'ble/canvas/textmap' 65
+ble/test/start-section 'ble/canvas/textmap' 66
 
 function ble/test:canvas/textmap {
   local text=$1
@@ -694,6 +694,13 @@ if ((_ble_bash>=40400)) && [[ -x $_ble_base/bin/ble-native ]] &&
   relative-layout bash 'erase(%d)'; expected=$result
   relative-layout auto 'erase(%d)'
   ble/test 'builtin test "$result" = "$expected"'
+  function relative-readonly (
+    builtin readonly move='custom cursor movement'
+    relative-layout bash 'erase(%d)' 2>/dev/null; expected=$result
+    relative-layout auto 'erase(%d)' 2>/dev/null
+    builtin test "$result" = "$expected" && [[ $route == -1 ]]
+  )
+  ble/test 'relative-readonly'
 ); fi
 
 # A cached suffix changes screen rows when the preceding edit moves the

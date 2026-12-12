@@ -3270,6 +3270,15 @@ function ble/textmap#update {
         opos=(${old_pos[i-dend]})
         npos=(${_ble_textmap_pos[i]})
         local ydelta=$((npos[1]-opos[1]))
+        # Only the verified adapter can translate canonical screen positions.
+        if ((_ble_bash>=40400)) && [[ $- != *[aeuTx]* && ${#1} -ge 1024 ]] && ! builtin shopt -q nocasematch &&
+            ! builtin shopt -q extdebug && ! builtin shopt -q localvar_inherit 2>/dev/null &&
+            builtin compgen -A arrayvar -X '!_ble_syntax_scope_loaded' -- _ble_syntax_scope_loaded &>/dev/null &&
+            builtin help -s ble/builtin/visible-global >| "$_ble_base_run/$$.$BASHPID.layout-rows" 2>/dev/null &&
+            [[ $(< "$_ble_base_run/$$.$BASHPID.layout-rows") == *' | --shift-layout-rows | '* ]] &&
+            builtin ble/builtin/visible-global --shift-layout-rows 2>/dev/null; then
+          i=$iN
+        fi
         while ((i<iN)); do
           ((i++))
           pos=(${_ble_textmap_pos[i]})

@@ -5,6 +5,8 @@
 #include <string.h>
 #include <stdio.h>
 #include <limits.h>
+#include <stdint.h>
+#include <stdbool.h>
 #include <regex.h>
 #include <stdlib.h>
 #include <errno.h>
@@ -195,6 +197,50 @@ static int plain_setting(const char *name, const char *expected) {
 extern const char *ble_quoted_match_subject(const char *, const char *, char [9]);
 extern int mark_modified_vars, echo_command_at_execute, function_trace_mode, debugging_mode, unbound_vars_is_error;
 extern int match_ignore_case, glob_ignore_case, shell_compatibility_level;
+
+extern bool ble_shifted_position(const char *, int64_t, char [64]);
+
+/* The cursor column has converged. Translate the remaining screen rows in
+   one transaction, retaining Bash word splitting for unusual cached values. */
+static int shift_layout_rows(WORD_LIST *args) {
+  if (args || mark_modified_vars || echo_command_at_execute || function_trace_mode ||
+      debugging_mode || unbound_vars_is_error ||
+#if DEFAULT_COMPAT_LEVEL >= 50
+      localvar_inherit ||
+#endif
+      !plain_setting("bleopt_native_backend", "auto") ||
+      !plain_setting("_ble_syntax_scope_status", "ready") || !plain_setting("IFS", " \t\n"))
+    return 1;
+  SHELL_VAR *i = var_lookup("i", shell_variables), *length = var_lookup("iN", shell_variables);
+  SHELL_VAR *dy = var_lookup("ydelta", shell_variables), *pos = var_lookup("pos", shell_variables);
+  SHELL_VAR *target = var_lookup("_ble_textmap_pos", shell_variables);
+  long begin, end, delta;
+  if (!local_scalar(i) || !local_scalar(length) || !local_scalar(dy) ||
+      i->context != variable_context || length->context != variable_context || dy->context != variable_context ||
+      !pos || pos->context != variable_context || (pos->attributes & ~att_invisible) != (att_array | att_local) ||
+      pos->dynamic_value || pos->assign_func || !target || target->attributes != att_array ||
+      target != var_lookup("_ble_textmap_pos", global_variables) ||
+      !decimal_offset(i->value, &begin) || !decimal_offset(length->value, &end) ||
+      !decimal_offset(dy->value + (dy->value[0] == '-'), &delta) || end < begin || end > INT_MAX || end == LONG_MAX ||
+      end - begin < 1024) return 1;
+  ARRAY *old = copyable_array(target);
+  if (!old || array_max_index(old) != end) return 1;
+  if (dy->value[0] == '-') delta = -delta;
+  ARRAY *next = array_copy(old);
+  if (!next) return 1;
+  char shifted[64];
+  for (long k = begin + 1; k <= end; ++k) {
+    const char *cell = array_reference(old, k);
+    if (!cell || !ble_shifted_position(cell, delta, shifted) || array_insert(next, k, shifted) < 0) {
+      array_dispose(next);
+      return 1;
+    }
+  }
+  var_setarray(target, next);
+  INVALIDATE_EXPORTSTR(target);
+  array_dispose(old);
+  return 0;
+}
 
 static int quoted_word_match(WORD_LIST *args) {
   if (!args || !args->word || mark_modified_vars || echo_command_at_execute || function_trace_mode ||
@@ -571,6 +617,7 @@ static int visible_global(WORD_LIST *args) {
 
 #if defined(BLE_RUST_TEXT) && defined(HANDLE_MULTIBYTE)
 #if OPTIMIZE_SEQUENTIAL_ARRAY_ASSIGNMENT || defined(ALT_ARRAY_IMPLEMENTATION)
+  if (!strcmp(args->word->word, "--shift-layout-rows")) return shift_layout_rows(args->next);
   if (!strcmp(args->word->word, "--quoted-word-match")) return quoted_word_match(args->next);
   if (!strcmp(args->word->word, "--save-parse-tail")) return save_parse_tail(args->next);
   if (!strcmp(args->word->word, "--copy-cells")) return copy_cells(args->next);
@@ -595,6 +642,7 @@ static int visible_global(WORD_LIST *args) {
 
 static char *doc[] = {"Succeed when NAME is a directly visible, ordinary global binding.",
                       "--hidden-unset succeeds for an absent global hidden by ordinary locals.",
+                      "--shift-layout-rows translates a dense suffix of canonical screen positions.",
                       "--passive-reads accepts parameter names with no dynamic or indirect bindings.",
                       "--function-prefix prints matching visible functions as sorted NUL records.",
                       "--word-slice bounds|node copies a UTF-8 word for the active syntax highlighter.",
@@ -611,5 +659,5 @@ static char *doc[] = {"Succeed when NAME is a directly visible, ordinary global 
 /* The loader requests a symbol tagged with the digest of its own executable. */
 struct builtin BLE_SCOPE_STRUCT = {
   "ble/builtin/visible-global", visible_global, BUILTIN_ENABLED, doc,
-  "ble/builtin/visible-global [--hidden-unset] NAME | --passive-reads [NAME ...] | --function-prefix PREFIX | --parse-tail OFFSET | --word-slice bounds|node | --copy-cells SRC DST [SIZE [MAX_OLD_SIZE | BEGIN END COUNT]] | --quoted-word-match path|simple WORD|noglob WORD | --save-parse-tail | --dense-color-buffers | --write-color-range [full] | --clear-word-colors ARRAY BEGIN END | --splice-cells BEGIN OLD_END NEW_END ARRAY [LENGTH] | --import-rows [OFFSET COUNT REGEX REGEX REGEX]", 0
+  "ble/builtin/visible-global [--hidden-unset] NAME | --passive-reads [NAME ...] | --function-prefix PREFIX | --parse-tail OFFSET | --word-slice bounds|node | --copy-cells SRC DST [SIZE [MAX_OLD_SIZE | BEGIN END COUNT]] | --quoted-word-match path|simple WORD|noglob WORD | --shift-layout-rows | --save-parse-tail | --dense-color-buffers | --write-color-range [full] | --clear-word-colors ARRAY BEGIN END | --splice-cells BEGIN OLD_END NEW_END ARRAY [LENGTH] | --import-rows [OFFSET COUNT REGEX REGEX REGEX]", 0
 };

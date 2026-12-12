@@ -49,6 +49,39 @@ pub unsafe extern "C" fn ble_utf8_word(
     text.wrapping_add(start)
 }
 
+// Only canonical cells from the text layout can bypass Bash word splitting.
+fn shifted_position(cell: &str, delta: i64, output: &mut [u8]) -> Option<()> {
+    use std::io::Write;
+    let (column, rest) = cell.split_once(' ')?;
+    let (row, wrap) = rest.split_once(' ')?;
+    fn decimal(s: &str) -> bool {
+        !s.is_empty() && (s == "0" || !s.starts_with('0')) && s.bytes().all(|c| c.is_ascii_digit())
+    }
+    if !decimal(column) || !decimal(row) || !matches!(wrap, "0" | "1") {
+        return None;
+    }
+    let row = row.parse::<i64>().ok()?.checked_add(delta)?;
+    if row < 0 {
+        return None;
+    }
+    let mut out = output;
+    write!(out, "{column} {row} {wrap}\0").ok()
+}
+
+/// # Safety
+/// The adapter supplies a valid input C string and a separate 64-byte output.
+#[no_mangle]
+pub unsafe extern "C" fn ble_shifted_position(
+    cell: *const c_char,
+    delta: i64,
+    output: *mut [u8; 64],
+) -> bool {
+    let Ok(cell) = (unsafe { CStr::from_ptr(cell) }).to_str() else {
+        return false;
+    };
+    shifted_position(cell, delta, unsafe { &mut *output }).is_some()
+}
+
 // Match exactly the standard is-simple, is-simple-noglob and slash-component
 // expressions built by simple-word/update and get-rex_element. A replacement
 // expression can capture an earlier token, even when it accepts the same word.

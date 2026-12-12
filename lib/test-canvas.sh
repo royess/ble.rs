@@ -643,7 +643,7 @@ ble/test/end-section
 
 #------------------------------------------------------------------------------
 
-ble/test/start-section 'ble/canvas/textmap' 60
+ble/test/start-section 'ble/canvas/textmap' 61
 
 function ble/test:canvas/textmap {
   local text=$1
@@ -667,6 +667,33 @@ function ble/test:canvas/textmap {
   ble/test 'ble/textmap#getxy.out 12; ret=$x,$y' ret='0,2'
   ble/test 'ble/textmap#getxy.out 17; ret=$x,$y' ret='5,2'
 )
+
+# A cached suffix changes screen rows when the preceding edit moves the
+# cursor vertically, even when its columns and wrapping already agree.
+if ((_ble_bash>=40400)) && { [[ ${_ble_syntax_scope_status-} == ready ]] || ble/syntax/.enable-native-scope; } &&
+    [[ $(builtin help -s ble/builtin/visible-global) == *' | --shift-layout-rows | '* ]] &&
+    builtin ble/builtin/visible-global --import-rows 2>/dev/null; then (
+  scope-shift-layout-rows() (
+    local i=1 iN=1025 ydelta=3 k IFS=$' \t\n' bleopt_native_backend=auto
+    local -a pos
+    _ble_textmap_pos=('0 0' '7 2 0')
+    for ((k=2;k<=iN;k++)); do _ble_textmap_pos[k]='12 9 1'; done
+    builtin ble/builtin/visible-global --shift-layout-rows &&
+      [[ ${_ble_textmap_pos[1]} == '7 2 0' && ${_ble_textmap_pos[2]} == '12 12 1' &&
+         ${_ble_textmap_pos[iN]} == '12 12 1' ]] || return 1
+    ydelta=-3
+    builtin ble/builtin/visible-global --shift-layout-rows &&
+      [[ ${_ble_textmap_pos[2]} == '12 9 1' && ${_ble_textmap_pos[iN]} == '12 9 1' ]] || return 1
+    _ble_textmap_pos[iN]='12 09 1'
+    ! builtin ble/builtin/visible-global --shift-layout-rows &&
+      [[ ${_ble_textmap_pos[2]} == '12 9 1' && ${_ble_textmap_pos[iN]} == '12 09 1' ]] || return 1
+    _ble_textmap_pos[iN]='12 9 1'
+    unset '_ble_textmap_pos[iN-1]'
+    ! builtin ble/builtin/visible-global --shift-layout-rows &&
+      [[ ! ${_ble_textmap_pos[iN-1]+set} && ${_ble_textmap_pos[2]} == '12 9 1' ]]
+  )
+  ble/test 'scope-shift-layout-rows'
+); fi
 
 # A complete native layout of one literal can leave the Bash adapter cold.
 # Its next incremental edit should still finish if the loader's local name

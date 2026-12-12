@@ -192,7 +192,7 @@ static int plain_setting(const char *name, const char *expected) {
          v->value && !v->dynamic_value && !v->assign_func && !strcmp(v->value, expected);
 }
 
-extern const char *ble_quoted_match_suffix(const char *, const char *);
+extern const char *ble_quoted_match_subject(const char *, const char *, char [9]);
 extern int mark_modified_vars, echo_command_at_execute, function_trace_mode, debugging_mode, unbound_vars_is_error;
 extern int match_ignore_case, glob_ignore_case, shell_compatibility_level;
 
@@ -229,28 +229,31 @@ static int quoted_word_match(WORD_LIST *args) {
     if (!pattern || !pattern->value || pattern->dynamic_value || pattern->assign_func ||
         (pattern->attributes & ~(att_local | att_exported | att_readonly))) return 1;
   }
-  const char *suffix = ble_quoted_match_suffix(word, pattern->value);
-  if (!suffix) return 1;
+  char sample[9];
+  const char *subject = ble_quoted_match_subject(word, pattern->value, sample);
+  if (!subject) return 1;
   regex_t regex;
   if (regcomp(&regex, pattern->value, REG_EXTENDED)) return 1;
   regmatch_t groups[10];
   size_t count = regex.re_nsub + 1;
   int matched = count <= sizeof(groups)/sizeof(*groups) &&
-    !regexec(&regex, suffix, count, groups, 0) &&
-    groups[0].rm_so == 0 && (size_t)groups[0].rm_eo == strlen(suffix);
+    !regexec(&regex, subject, count, groups, 0) &&
+    groups[0].rm_so == 0 && (size_t)groups[0].rm_eo == strlen(subject);
   regfree(&regex);
   if (!matched) return 1;
 
   /* Stage the complete result before replacing the live array. Unmatched
      groups are present with an empty value, just as in [[ WORD =~ ERE ]]. */
-  char *copy = strdup(suffix);
+  char *copy = strdup(subject);
   if (!copy) return 1;
   ARRAY *result = array_create();
   if (!result) { free(copy); return 1; }
   int ok = array_insert(result, 0, word) == 0;
   for (size_t k = 1; ok && k < count; ++k) {
     regoff_t start = groups[k].rm_so, end = groups[k].rm_eo;
-    if (start < 0) {
+    if (k == 1 && subject == sample) {
+      ok = array_insert(result, k, word) == 0;
+    } else if (start < 0) {
       ok = array_insert(result, k, "") == 0;
     } else {
       char saved = copy[end];

@@ -371,6 +371,7 @@ def main():
     library_cases = {
         "python-dataclasses-c-double": "dataclasses",
         "python-dataclasses-heredoc": "dataclasses",
+        "python-json-encoder-heredoc": "json.encoder",
         "python-c-after-dataclasses": "dataclasses",
         "python-c-in-dataclasses": "dataclasses",
         "python-c-in-contextlib": "contextlib",
@@ -396,7 +397,13 @@ def main():
         import importlib
         import inspect
         try:
-            source = inspect.getsource(importlib.import_module(module)).encode("utf-8")
+            library = importlib.import_module(module)
+            source = inspect.getsource(library).encode("utf-8")
+            if name == "python-json-encoder-heredoc":
+                # Replay the module setup and its string encoder functions.
+                class_line = inspect.getsourcelines(library.JSONEncoder)[1]
+                source = b"".join(source.splitlines(keepends=True)[:class_line - 1])
+                source += b'print(py_encode_basestring_ascii("level " + str(level)))\n'
         except (ImportError, OSError, TypeError) as error:
             parser.error(f"{name} requires the installed {module} source ({error})")
         if name == "python-c-after-dataclasses":
@@ -418,9 +425,15 @@ def main():
             SCENARIOS[name] = (PASTE_START + body + PASTE_END, marker)
             continue
         if name.endswith("-heredoc"):
-            delimiter = b"BLE_BENCH_PYTHON"
+            delimiter = b"PY" if name == "python-json-encoder-heredoc" else b"BLE_BENCH_PYTHON"
             while delimiter in source.splitlines():
                 delimiter += b"_"
+            if name == "python-json-encoder-heredoc":
+                # Bash expands the level and passes the original source to Python.
+                escaped = re.sub(rb'([\\$`])', rb'\\\1', source)
+                command = b"python3 - <<" + delimiter + b'\nlevel = int("${BENCH_LEVEL:-3}")\n' + escaped + delimiter
+                SCENARIOS[name] = multiline(command, comment_marker=True)
+                continue
             command = (b"python3 - <<'" + delimiter + b"'\n" + source
                        + (b"" if source.endswith(b"\n") else b"\n") + delimiter)
             marker = "DATACLASSES-STDIN"

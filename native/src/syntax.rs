@@ -308,13 +308,45 @@ fn literal_word<'a>(
     Some((word, tail, quoted))
 }
 
-fn heredoc(batch: &mut Batch, text: &str, args: &[&str]) -> io::Result<()> {
+// Locate the escapes that receive their own attribute and restart record.
+// For an unquoted heredoc, a backslash before an ordinary character belongs
+// to the surrounding plain run. Shell expansions and continuations stay live.
+fn heredoc_escapes(line: &str, specials: &str, escapes: &mut Vec<usize>) -> bool {
+    if !matches!(specials, "\\$`\n" | "\\$`\n!") {
+        return false;
+    }
+    let mut chars = line.chars().enumerate();
+    while let Some((offset, c)) = chars.next() {
+        if c == '\\' {
+            let Some((_, next)) = chars.next() else {
+                return false;
+            };
+            if matches!(next, '\\' | '$' | '`') {
+                escapes.push(offset);
+            }
+        } else if specials.contains(c) {
+            return false;
+        }
+    }
+    true
+}
+
+fn heredoc(
+    batch: &mut Batch,
+    text: &str,
+    args: &[&str],
+    escape_colors: Option<(isize, isize)>,
+) -> io::Result<()> {
     let [nest, prev, param, delimiter, specials] = args else {
         return Err(invalid());
     };
     let (nest, prev) = (num(nest)?, num(prev)?);
     let quoted = param.as_bytes().get(1) == Some(&b'Q');
     let indented = param.starts_with('I');
+    let mut escapes = Vec::new();
+    let line_ctx = batch.ctx;
+    let (inner_ctx, escape_attr) = escape_colors.unwrap_or((line_ctx, line_ctx));
+    let mut ended = false;
     for span in text.split_inclusive('\n') {
         let Some(line) = span.strip_suffix('\n') else {
             break;
@@ -324,16 +356,45 @@ fn heredoc(batch: &mut Batch, text: &str, args: &[&str]) -> io::Result<()> {
         } else {
             line
         };
-        if compare == *delimiter || (!quoted && line.contains(|c| specials.contains(c))) {
+        let len = span.chars().count();
+        if compare == *delimiter {
+            ended = batch.size + len <= batch.limit;
             break;
         }
-        let len = span.chars().count();
         if batch.size + len > batch.limit {
             break;
         }
+        escapes.clear();
+        if !quoted
+            && line.contains(|c| specials.contains(c))
+            && !(escape_colors.is_some() && heredoc_escapes(line, specials, &mut escapes))
+        {
+            break;
+        }
+        let mut offset = 0;
+        for &at in &escapes {
+            if offset < at {
+                batch.stat(nest, prev, param);
+                batch.attr.push(batch.size, line_ctx);
+                batch.size += at - offset;
+                batch.ctx = inner_ctx;
+            }
+            batch.stat(nest, prev, param);
+            batch.attr.push(batch.size, escape_attr);
+            batch.size += 2;
+            batch.ctx = inner_ctx;
+            offset = at + 2;
+        }
+        // The remaining plain run always includes the newline.
         batch.stat(nest, prev, param);
-        batch.attr.push(batch.size, batch.ctx);
-        batch.size += len;
+        batch.attr.push(batch.size, line_ctx);
+        batch.size += len - offset;
+        batch.ctx = line_ctx;
+    }
+    // Let Bash consume the delimiter and publish its live regex captures.
+    // An incomplete document or dirty range retains its ordinary parser.
+    if escape_colors.is_some() && !ended {
+        return Err(invalid());
     }
     Ok(())
 }
@@ -665,7 +726,13 @@ pub fn run(args: &[OsString]) -> io::Result<()> {
     match *op {
         "simple" => batch.simple(&text, mode_args)?,
         "quoted-argument" => batch.quoted_argument(&text, mode_args)?,
-        "heredoc" => heredoc(&mut batch, &text, mode_args)?,
+        "heredoc" => heredoc(&mut batch, &text, mode_args, None)?,
+        "heredoc-escapes" => {
+            let [inner, escape, rest @ ..] = mode_args else {
+                return Err(invalid());
+            };
+            heredoc(&mut batch, &text, rest, Some((num(inner)?, num(escape)?)))?
+        }
         "quoted" => quoted(&mut batch, &text, mode_args)?,
         _ => return Err(invalid()),
     }

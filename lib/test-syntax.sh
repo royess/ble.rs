@@ -3,7 +3,7 @@
 ble-import lib/core-syntax
 ble-import lib/core-test
 
-ble/test/start-section 'ble/syntax' 43
+ble/test/start-section 'ble/syntax' 44
 
 (
   # The adapter is optional. In particular Bash 3.0 lacks nocasematch.
@@ -72,6 +72,12 @@ ble/test/start-section 'ble/syntax' 43
   ble/test 'expected=$(snapshot bash "$input") && actual=$(snapshot auto "$input") && [[ $actual == "$expected" ]]'
   ble/string#repeat $'\t长文本 ${literal} text\n' 120
   input=$'cat <<-\'DELIMITER\'\n'$ret$'\tDELIMITER\necho done'
+  ble/test 'expected=$(snapshot bash "$input") && actual=$(snapshot auto "$input") && [[ $actual == "$expected" ]]'
+
+  # An unquoted heredoc keeps ordinary backslash pairs in a plain run,
+  # but gives each escaped shell character its own restart and attribute.
+  ble/string#repeat $'  pattern = r"\\w+\\t\\\\?\\$\\`"\n' 56
+  input=$'cat <<-END\n'$ret$'\tEND\necho done'
   ble/test 'expected=$(snapshot bash "$input") && actual=$(snapshot auto "$input") && [[ $actual == "$expected" ]]'
 
   # Exercise lexical hints inside function bodies and conditionals with
@@ -297,11 +303,12 @@ fi
       scope-quoted-word-match() (
         local bleopt_native_backend=auto LC_ALL=C ret word expected seed_rex='(seed)'
         ble/string#repeat a 16400
-        word="\"$ret\"\$'\\x21'\"last\""
-        [[ $word =~ $_ble_syntax_bash_simple_rex_word ]] || return 1
-        expected=$(builtin declare -p BASH_REMATCH)
-        [[ seed =~ $seed_rex ]] && builtin ble/builtin/visible-global --quoted-word-match simple "$word" &&
-          builtin test "$(builtin declare -p BASH_REMATCH)" = "$expected" || return 1
+        for word in "\"$ret\"\$'\\x21'\"last\"" "'${ret}界'" "\"$ret\\😀\"" "\$'$ret\\n'"; do
+          [[ $word =~ $_ble_syntax_bash_simple_rex_word ]] || return 1
+          expected=$(builtin declare -p BASH_REMATCH)
+          [[ seed =~ $seed_rex ]] && builtin ble/builtin/visible-global --quoted-word-match simple "$word" &&
+            builtin test "$(builtin declare -p BASH_REMATCH)" = "$expected" || return 1
+        done
 
         # A custom ERE can capture the entire word in a nested group.
         local _ble_syntax_bash_simple_rex_word='^(.+)$'

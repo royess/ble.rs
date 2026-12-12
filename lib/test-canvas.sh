@@ -643,7 +643,7 @@ ble/test/end-section
 
 #------------------------------------------------------------------------------
 
-ble/test/start-section 'ble/canvas/textmap' 58
+ble/test/start-section 'ble/canvas/textmap' 60
 
 function ble/test:canvas/textmap {
   local text=$1
@@ -667,6 +667,30 @@ function ble/test:canvas/textmap {
   ble/test 'ble/textmap#getxy.out 12; ret=$x,$y' ret='0,2'
   ble/test 'ble/textmap#getxy.out 17; ret=$x,$y' ret='5,2'
 )
+
+# A complete native layout of one literal can leave the Bash adapter cold.
+# Its next incremental edit should still finish if the loader's local name
+# would collide with a user's readonly variable.
+if ((_ble_bash>=40400)) && [[ -x $_ble_base/bin/ble-native && -s $_ble_base/bin/ble-native-scope.so ]]; then (
+  if builtin type -t ble/builtin/visible-global &>/dev/null; then
+    builtin enable -d ble/builtin/visible-global || exit
+  fi
+  unset _ble_syntax_scope_loaded
+  _ble_syntax_scope_loaded= _ble_syntax_scope_status=
+  (ble/syntax/.enable-native-scope) || exit 0
+  bleopt native_backend=auto
+  ble/string#repeat x 4500
+  text=$ret
+  COLUMNS=80 ble/test:canvas/textmap "$text"
+  function cold-layout-edit {
+    local x=0 y=0 COLUMNS=80
+    _ble_textmap_dbeg=4490 _ble_textmap_dend0=4490 _ble_textmap_dend=4491
+    ble/textmap#update "${text::4490}Y${text:4490}" '' &&
+      [[ ${_ble_textmap_glyph[4490]} == Y && ${#_ble_textmap_glyph[@]} == 4501 ]]
+  }
+  ble/test '(builtin readonly digest=original; cold-layout-edit && [[ ! $_ble_syntax_scope_status ]])'
+  ble/test 'cold-layout-edit && [[ $_ble_syntax_scope_status == ready ]]'
+); fi
 
 # The Unicode layout can also provide the plain cells on the first paint.
 # A later callback can replace a Unicode face between geometry and coloring.

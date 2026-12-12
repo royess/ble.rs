@@ -4486,7 +4486,13 @@ function ble/variable#for-global-variables {
 bleopt/declare -v native_backend auto
 function bleopt/check:native_backend {
   case $value in
-  (auto|bash) return 0 ;;
+  (auto) return 0 ;;
+  (bash)
+    if ((_ble_bash>=40400)) && builtin compgen -A arrayvar -X '!_ble_textmap_native_layout' -- _ble_textmap_native_layout &>/dev/null &&
+        builtin test "$(builtin declare -p _ble_textmap_native_layout)" = 'declare -a _ble_textmap_native_layout=([0]="1")'; then
+      builtin unset -v _ble_textmap_native_layout 2>/dev/null || :
+    fi
+    return 0 ;;
   (*) ble/util/print "bleopt: native_backend: expected 'auto' or 'bash'." >&2; return 1 ;;
   esac
 }

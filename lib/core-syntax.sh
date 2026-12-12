@@ -5587,6 +5587,7 @@ function ble/syntax/parse/.native {
     local delimiter
     ble/syntax:bash/ctx-heredoc-word/unescape-delimiter "${nparam:2}"
     args=("$inest" "$tprev" "$nparam" "$delimiter" "${_ble_syntax_bash_chars[CTX_HERE1]}")
+    [[ $op != heredoc-escapes ]] || args=("$CTX_HERE1" "$ATTR_QESC" "${args[@]}")
   fi
   ble/util/assign/consume '
     builtin printf %s "${text:i}" |
@@ -6152,6 +6153,32 @@ function ble/syntax/parse/.lex-step {
   return 1
 }
 
+# Keep user replacements of the line parser and the callbacks it invokes.
+_ble_syntax_heredoc_handlers=(ble/syntax:bash/ctx-heredoc-content
+  ble/syntax:bash/ctx-heredoc-word/unescape-delimiter ble/syntax/parse/check-end
+  ble/syntax/parse/serialize-stat ble/syntax/parse/.lex-step)
+if ((_ble_bash>=40400)); then
+  ble/util/assign _ble_syntax_stock_heredoc 'builtin declare -pf -- "${_ble_syntax_heredoc_handlers[@]}"'
+fi
+function ble/syntax/parse/.heredoc-escapes {
+  builtin ble/builtin/visible-global --passive-reads bleopt_native_backend BASH_REMATCH \
+    text i ctx nparam wbegin wtype inest tchild tprev ilook _ble_syntax_stat _ble_syntax_attr _ble_syntax_tree \
+    _ble_syntax_bash_chars _ble_syntax_context_proc _ble_syntax_context_end _ble_syntax_heredoc_handlers CTX_HERE0 CTX_HERE1 ATTR_QESC 2>/dev/null || return 1
+  ((ctx==CTX_HERE0)) && [[ $bleopt_native_backend == auto &&
+     ( ${BASH_REMATCH@a} == a || ${BASH_REMATCH@a} == ar ) &&
+     ${_ble_syntax_stat@a} == a && ${_ble_syntax_tree@a} == a && ${_ble_syntax_attr@a} == a &&
+     ${_ble_syntax_context_proc[ctx]} == ble/syntax:bash/ctx-heredoc-content &&
+     ${_ble_syntax_context_proc[CTX_HERE1]} == ble/syntax:bash/ctx-heredoc-content &&
+     ${_ble_syntax_bash_chars[CTX_HERE1]} == *'\'* &&
+     ! ${_ble_syntax_context_end[ctx]} && ! ${_ble_syntax_context_end[CTX_HERE1]} ]] || return 1
+  # A locally shadowed BASH_REMATCH can hold different captures from the
+  # global array Bash just filled. Preserve that parser on the old path.
+  ble/variable#is-global BASH_REMATCH || return 1
+  local _ble_local_defs
+  ble/util/assign _ble_local_defs 'builtin declare -pf -- "${_ble_syntax_heredoc_handlers[@]}"' &&
+    builtin test "$_ble_local_defs" = "$_ble_syntax_stock_heredoc"
+}
+
 ## @fn ble/syntax/parse text opts [beg end end0]
 ##
 ##   @param[in]     text
@@ -6278,6 +6305,7 @@ function ble/syntax/parse {
   local _ble_local_plan_dir= _ble_local_plan_flags= _ble_local_plan_nounset=0
   local _ble_local_lex_after=$i1 _ble_local_lex_wait=0 _ble_local_lex_tried= _ble_local_lex_active= _ble_local_encoding=ascii _ble_local_uchar=$'\360\237\230\200'
   local _ble_local_tmpfile
+  local _ble_local_here_tried=
   local _ble_local_value_rules= _ble_local_mixed_mode= _ble_local_quoted_arg_tried= _ble_local_quote_series=
   local native= _ble_local_native_scope= simple_retry=$i1 nested_retry=$i1 here_retry=$i1 quote_retry=$i1 _ble_local_indexed_retry=$i1 _ble_local_indexed_nest=-1
   if ((_ble_bash>=40400&&i2-i1>=1024)) &&
@@ -6434,6 +6462,27 @@ function ble/syntax/parse {
       else
         _ble_local_lex=()
       fi
+    fi
+    # An installed lexical plan remains available at the delimiter and to the
+    # commands that follow the body. Only extend a run the old reader rejects.
+    if [[ $native && $_ble_local_lex_active && ! $_ble_local_here_tried && ${nparam:1:1} == H ]] &&
+         ((wbegin<0 && wtype<0 && i>0 && i2-i>=256)) &&
+         [[ $- != *[Tx]* && ${text:i-1:1} == $'\n' && ${text:i:256} == *'\'* && ${_ble_syntax_scope_status-} == ready ]] &&
+         ! shopt -q extdebug && ! shopt -q nocasematch && ! shopt -q localvar_inherit 2>/dev/null; then
+      _ble_local_here_tried=1
+      # A bare expansion, history mark or continuation prevents a complete
+      # literal frame. Avoid starting the helper for an obvious miss.
+      case ${text:i:8192} in
+      (['!$`']*|*[!\\]['!$`']*|*'\'$'\n'*) ;;
+      (*)
+        ble/util/assign/mktmp
+        if builtin trap -p DEBUG RETURN ERR CHLD >| "$_ble_local_tmpfile" && [[ ! -s $_ble_local_tmpfile ]] &&
+             ble/syntax/parse/.heredoc-escapes && ble/syntax/parse/.native heredoc-escapes; then
+          ble/util/assign/rmtmp
+          continue
+        fi
+        ble/util/assign/rmtmp ;;
+      esac
     fi
     ble/syntax/parse/serialize-stat
     if ((i>=i2)) && [[ ${tail_syntax_stat[i-i2]} == "$sstat" ]]; then

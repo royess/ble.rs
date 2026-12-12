@@ -2808,6 +2808,27 @@ function ble/textmap#update/.read-native-records {
   x=${BASH_REMATCH[1]} y=${BASH_REMATCH[2]}
 }
 
+# Check the cold bindings in a copy of this shell. Plain declare -p invokes
+# variable getters. Only the module for this exact executable may inspect
+# them without running getters or following a nameref.
+function ble/textmap#update/.enable-scope {
+  set -- "$_ble_base/bin/ble-native-scope.so" "/proc/$BASHPID/exe"
+  [[ -s $1 && -r $2 ]] || return 1
+  set -- "$1" "$(command -p sha256sum "$2" 2>/dev/null)"
+  set -- "$1" "${2%% *}"
+  [[ ${#2} == 64 && $2 != *[!0-9a-f]* ]] || return 1
+  (
+    builtin enable -f "$1" "ble_scope_$2" &&
+      builtin ble/builtin/visible-global --passive-reads \
+        bleopt_native_backend _ble_syntax_scope_status _ble_syntax_scope_loaded \
+        _ble_textmap_scope_loader module image digest traps &&
+      builtin test "$(builtin declare -p bleopt_native_backend _ble_syntax_scope_status _ble_syntax_scope_loaded)" = \
+        $'declare -- bleopt_native_backend="auto"\ndeclare -- _ble_syntax_scope_status=""\ndeclare -- _ble_syntax_scope_loaded=""' &&
+      [[ ! $(builtin declare -p module image digest traps 2>/dev/null) ]] &&
+      builtin test "$_ble_textmap_scope_loader" = "$(builtin declare -pf ble/syntax/.enable-native-scope blehook)"
+  ) &>/dev/null && ble/syntax/.enable-native-scope
+}
+
 # Mixed-selector layouts invoke both a planning pass and a layout pass.
 # Keep the original scalar path when the user has replaced their readers.
 function ble/textmap#update/.width-functions {
@@ -2816,6 +2837,7 @@ function ble/textmap#update/.width-functions {
 }
 if ((_ble_bash>=40400)); then
   _ble_textmap_width_functions=$(ble/textmap#update/.width-functions)
+  _ble_textmap_scope_loader=$(builtin declare -pf ble/syntax/.enable-native-scope blehook)
 fi
 
 # Replay the scalar layout's ASCII break lookahead and first width lookups.
@@ -3052,6 +3074,18 @@ function ble/textmap#update {
     fi
   fi
 
+  # A previous native layout can leave a long literal word and its arrays
+  # in Bash. Enable the optional splice and word operations on its next edit.
+  if ((dbeg+iN-dend>=4096&&_ble_bash>=40400)) &&
+      [[ $- != *[auTx]* && ! -o errtrace ]] &&
+      ! builtin type -t ble/builtin/visible-global &>/dev/null &&
+      builtin compgen -A arrayvar -X '!_ble_textmap_native_layout' -- _ble_textmap_native_layout &>/dev/null &&
+      ! builtin shopt -q extdebug && ! builtin shopt -q localvar_inherit 2>/dev/null &&
+      builtin trap -p DEBUG RETURN ERR CHLD >| "$_ble_base_run/$$.$BASHPID.layout-traps" &&
+      [[ ! -s $_ble_base_run/$$.$BASHPID.layout-traps ]]; then
+    ble/textmap#update/.enable-scope || :
+  fi
+
   _ble_textmap_cols=$cols
   _ble_textmap_length=$iN
 
@@ -3071,6 +3105,10 @@ function ble/textmap#update {
           ble/textmap#update/.can-use-short "$_ble_base_run/$$.$BASHPID.layout-traps"
       }; } && ble/textmap#update/.native; then
     i=$iN native_suffix=1
+    if ((iN>=4096)) && ! builtin compgen -v -X '!_ble_textmap_native_layout' -- _ble_textmap_native_layout &>/dev/null &&
+        ! builtin declare -p _ble_textmap_native_layout &>/dev/null; then
+      _ble_textmap_native_layout=(1)
+    fi
     if ((dend-dbeg<1024)) && [[ ! $_ble_local_short_graphemes ]]; then
       ble/array#reserve-prototype "$iN"
       ble_textarea_short_locale=${LC_ALL:-${LC_CTYPE:-${LANG:-C}}}

@@ -89,63 +89,75 @@ fn standard_word_regex(pattern: &[u8]) -> bool {
 // In these repeated expressions group one is the last token, and the nested
 // groups refer to the last participating alternatives. Plain single quotes
 // have no nested group. No parameter alternative participates in a literal.
-fn quoted_match_suffix(word: &[u8]) -> Option<usize> {
+#[derive(Debug, PartialEq)]
+enum QuotedSubject {
+    Suffix(usize),
+    Single { opening: usize, last_atom: usize },
+}
+
+fn literal_char(c: char) -> bool {
+    !c.is_ascii_control() || matches!(c, '\t' | '\n' | '\r')
+}
+
+fn quoted_subject(word: &[u8]) -> Option<QuotedSubject> {
     if word.len() < 16384 {
         return None;
     }
-    let mut pos = 0;
+    let mut chars = std::str::from_utf8(word).ok()?.char_indices();
     let mut last_double = None;
     let mut last_ansi = None;
     let mut last_piece = 0;
-    while pos < word.len() {
-        last_piece = pos;
-        let (quote, ansi) = match &word[pos..] {
-            [b'$', b'\'', ..] => (b'\'', true),
-            [q @ (b'\'' | b'"'), ..] => (*q, false),
+    let mut last_atom = 0;
+    while let Some((begin, opener)) = chars.next() {
+        last_piece = begin;
+        let (quote, ansi) = match opener {
+            '$' if chars.next()?.1 == '\'' => ('\'', true),
+            '\'' | '"' => (opener, false),
             _ => return None,
         };
-        pos += if ansi { 2 } else { 1 };
-        let start = pos;
+        let mut nonempty = false;
         loop {
-            let c = *word.get(pos)?;
-            pos += 1;
+            let (offset, c) = chars.next()?;
             if c == quote {
                 break;
             }
-            if !matches!(c, b' '..=b'~' | b'\t' | b'\n' | b'\r')
-                || quote == b'"' && matches!(c, b'$' | b'`' | b'!')
-            {
+            if !literal_char(c) || quote == '"' && matches!(c, '$' | '`' | '!') {
                 return None;
             }
-            if c == b'\\' && (ansi || quote == b'"') {
-                if !matches!(word.get(pos)?, b' '..=b'~' | b'\t' | b'\n' | b'\r') {
-                    return None;
-                }
-                pos += 1;
+            last_atom = offset;
+            nonempty = true;
+            if c == '\\' && (ansi || quote == '"') && !literal_char(chars.next()?.1) {
+                return None;
             }
         }
-        if pos - start > 1 {
+        if nonempty {
             if ansi {
                 last_ansi = Some(last_piece);
-            } else if quote == b'"' {
+            } else if quote == '"' {
                 last_double = Some(last_piece);
             }
         }
     }
+    if last_piece == 0 {
+        let opening = if word[0] == b'$' { 2 } else { 1 };
+        return Some(QuotedSubject::Single { opening, last_atom });
+    }
     let start = last_piece
         .min(last_double.unwrap_or(last_piece))
         .min(last_ansi.unwrap_or(last_piece));
-    (start > word.len() / 2).then_some(start)
+    (start > word.len() / 2).then_some(QuotedSubject::Suffix(start))
 }
 
 /// Return a shorter subject for a supported POSIX ERE, or a null pointer.
 ///
 /// # Safety
-/// Both inputs must remain valid C strings through the match.
+/// Both inputs must remain valid C strings through the match. The caller
+/// supplies a separate writable nine-byte sample that also lives through it.
 #[no_mangle]
-pub unsafe extern "C" fn ble_quoted_match_suffix(
+pub unsafe extern "C" fn ble_quoted_match_subject(
     word: *const c_char,
     pattern: *const c_char,
+    sample: *mut [u8; 9],
 ) -> *const c_char {
     // SAFETY: The adapter inspects passive shell bindings and retains the input.
     let pattern = unsafe { CStr::from_ptr(pattern) }.to_bytes();
@@ -153,7 +165,23 @@ pub unsafe extern "C" fn ble_quoted_match_suffix(
         return ptr::null();
     }
     let bytes = unsafe { CStr::from_ptr(word) }.to_bytes();
-    quoted_match_suffix(bytes).map_or(ptr::null(), |start| word.wrapping_add(start))
+    match quoted_subject(bytes) {
+        Some(QuotedSubject::Suffix(start)) => word.wrapping_add(start),
+        Some(QuotedSubject::Single { opening, last_atom }) => {
+            // The entire token is group one. Its nested repetitions can
+            // only capture the final literal or escape. Let the same ERE
+            // match that atom between the original opening and closing quotes.
+            // SAFETY: The caller supplied nine bytes: two opening bytes, a
+            // backslash, a four-byte scalar, the closing quote and a NUL.
+            let sample = unsafe { &mut *sample };
+            let end = opening + bytes.len() - last_atom;
+            sample[..opening].copy_from_slice(&bytes[..opening]);
+            sample[opening..end].copy_from_slice(&bytes[last_atom..]);
+            sample[end] = 0;
+            sample.as_ptr().cast()
+        }
+        None => ptr::null(),
+    }
 }
 
 #[cfg(test)]
@@ -161,14 +189,36 @@ mod tests {
     use super::*;
 
     #[test]
+    fn single_quoted_subject_retains_the_whole_final_character_or_escape() {
+        let prefix = "x".repeat(16384);
+        for (open, atom, close) in [("'", "界", "'"), ("\"", "\\😀", "\""), ("$'", "\\n", "'")] {
+            let word = format!("{open}{prefix}{atom}{close}");
+            assert_eq!(
+                quoted_subject(word.as_bytes()),
+                Some(QuotedSubject::Single {
+                    opening: open.len(),
+                    last_atom: open.len() + prefix.len(),
+                })
+            );
+        }
+        let mut invalid = format!("'{prefix}'").into_bytes();
+        invalid[1] = 0xff;
+        assert_eq!(quoted_subject(&invalid), None);
+        assert_eq!(quoted_subject(b"''"), None);
+    }
+
+    #[test]
     fn quoted_matches_retain_prior_nonempty_captures_and_reject_expansions() {
         let prefix = format!("\"{}\"", "x".repeat(16384));
         let ending = r#"$'\x21'"last"$''""''"#;
         let word = format!("{prefix}{ending}");
-        assert_eq!(quoted_match_suffix(word.as_bytes()), Some(prefix.len()));
-        for ending in [r#""$var""#, r#""!event""#, "'open", "bare", "'界'"] {
+        assert_eq!(
+            quoted_subject(word.as_bytes()),
+            Some(QuotedSubject::Suffix(prefix.len()))
+        );
+        for ending in [r#""$var""#, r#""!event""#, "'open", "bare", "'\u{7f}'"] {
             let word = format!("{prefix}{ending}");
-            assert_eq!(quoted_match_suffix(word.as_bytes()), None);
+            assert_eq!(quoted_subject(word.as_bytes()), None);
         }
         assert!(!standard_word_regex(b"^(.+)$"));
     }

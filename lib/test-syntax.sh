@@ -356,7 +356,8 @@ fi
         ! builtin ble/builtin/visible-global --template-queries check || return 1
         (
           local _ble_bash_BASH_REMATCH_level=1 _ble_bash_IFS=$' \t\n' IFS=$' \t\n'
-          [[ abc =~ (b) ]] || return 1
+          local pattern='(b)'
+          [[ abc =~ $pattern ]] || return 1
           queries=('1 0 IFS' '2 0 BASH_REMATCH')
           _ble_local_query_index=0
           builtin ble/builtin/visible-global --template-queries saved &&
@@ -453,7 +454,7 @@ fi
         local j
         for ((j=0;j<16;j++)); do
           text+='[1]=2'
-          _ble_syntax_tree+=('' '' 'nd[ 3 -1 -1 -' '' '24 5 2 -1 -')
+          _ble_syntax_tree=("${_ble_syntax_tree[@]}" '' '' 'nd[ 3 -1 -1 -' '' '24 5 2 -1 -')
           iN=${#text}
           if ((j==14)); then
             builtin ble/builtin/visible-global --word-plan 24 &&
@@ -1363,7 +1364,7 @@ if ((_ble_bash>=40400)); then
   ble/test/end-section
 fi
 
-ble/test/start-section 'ble/syntax/highlight' 74
+ble/test/start-section 'ble/syntax/highlight' 79
 
 # Exercise the in-process tables directly as well as through the normal
 # composer. A late malformed cell must not install a partially painted frame.
@@ -1657,6 +1658,44 @@ ble/test/start-section 'ble/syntax/highlight' 74
       expected=$(snapshot bash "$input")
       ble/test '[[ $expected == *declare-hook* && $(snapshot auto "$input") == "$expected" ]]'
     )
+  )
+
+  (
+    # Commands named by path dispatch to the stock declaration painter
+    # by basename. Retain quoted lengths and check the live option policy.
+    function ble/decode/has-input { return 1; }
+    ble/cmdspec/initialize
+    declare -x bletest_decl_export=abc
+    ble/string#repeat $'tool/declare -v bletest_decl_export \'\'\ntool/declare +x \'bletest_decl_export\' plain\nlocal -i count\n' 12
+    input=$ret
+    expected=$(snapshot bash "$input")
+    ble/test '[[ $(snapshot auto "$input") == "$expected" ]]'
+    (
+      ble/cmdspec/opts no-options tool/declare
+      expected=$(snapshot bash "$input")
+      ble/test '[[ $(snapshot auto "$input") == "$expected" ]]'
+      ble/cmdspec/opts no-options declare
+      expected=$(snapshot bash "$input")
+      ble/test '[[ $(snapshot auto "$input") == "$expected" ]]'
+    )
+    (
+      function ble/cmdinfo/cmd:tool/declare/chroma {
+        printf 'path-hook\n'
+        ble/progcolor/default
+      }
+      expected=$(snapshot bash "$input")
+      ble/test '[[ $expected == *path-hook* && $(snapshot auto "$input") == "$expected" ]]'
+    )
+    # Later options may consult previously evaluated words. Preserve the
+    # evaluation cache as well as the rendered colors.
+    function declaration-cache {
+      snapshot "$1" "$2"
+      builtin printf '%s\n' "${_ble_syntax_bash_simple_eval[x-v]-}" "${_ble_syntax_bash_simple_eval[xplain]-}"
+    }
+    ble/string#repeat $'tool/declare -v plain -x abc\ntool/declare -v plain "$var"\n' 20
+    input=$ret
+    expected=$(declaration-cache bash "$input")
+    ble/test '[[ $(declaration-cache auto "$input") == "$expected" ]]'
   )
 
   (

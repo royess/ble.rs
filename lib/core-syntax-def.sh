@@ -116,6 +116,7 @@ function ble/syntax/defface.onload {
   }
 
   if ((_ble_bash>=50200)); then
+    ble/util/assign _ble_syntax_stock_face2g 'builtin declare -pf -- ble/color/face2g'
     ble/util/assign _ble_syntax_stock_attr2g 'builtin declare -pf -- ble/syntax/attr2g'
   fi
 

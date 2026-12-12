@@ -1143,7 +1143,8 @@ ble/syntax:bash/simple-word/update
 _ble_syntax_stock_word_grammar=(
   "$_ble_syntax_bash_simple_rex_word" "$_ble_syntax_bash_simple_rex_bquot"
   "$_ble_syntax_bash_simple_rex_squot" "$_ble_syntax_bash_simple_rex_dquot"
-  "$_ble_syntax_bash_simple_rex_param" "$_ble_syntax_bashc_simple")
+  "$_ble_syntax_bash_simple_rex_param" "$_ble_syntax_bashc_simple"
+  "$_ble_syntax_bash_simple_rex_incomplete_word1")
 
 function ble/syntax:bash/simple-word/is-literal {
   [[ $1 =~ $_ble_syntax_bash_simple_rex_literal ]]
@@ -9522,6 +9523,8 @@ _ble_syntax_declaration_readers=(
   ble/syntax:bash/simple-word/detect-separated-path ble/syntax:bash/simple-word/get-rex_element
   ble/progcolor/highlight-filename/.single.wattr ble/syntax/highlight/filetype
   ble/syntax/highlight/ls_colors ble/syntax/highlight/cmdtype
+  ble/progcolor/is-option-context ble/progcolor/load-cmdspec-opts ble/progcolor/stop-option#init
+  ble/cmdspec/opts#load ble/opts#extract-first-optarg ble/opts#has
   ble/syntax/highlight/vartype ble/progcolor/eval-word
   ble/syntax:bash/simple-word/reconstruct-incomplete-word
   ble/syntax:bash/simple-word/eval/.cache-update ble/syntax:bash/simple-word/eval/.cache-save
@@ -9617,6 +9620,33 @@ function ble/highlight/layer:syntax/word/.missing-command-path {
   wattr+=${#tail}:$g
 }
 
+# Only position one is grouped for options. Consult the live command
+# specification, including no-options and stop-options-at overrides.
+function ble/highlight/layer:syntax/word/.declaration-color {
+  local ret
+  if [[ $word == [-+]* ]]; then
+    local progcolor_iword=1 progcolor_cmdspec_opts=
+    local -a comp_words=("${cmd##*/}" "$word") progcolor_optctx=()
+    if ble/progcolor/is-option-context; then
+      ble/color/face2g argument_option
+    else
+      ble/color/face2g argument_error
+    fi
+    wattr=$ret
+  elif [[ $word == "''" ]]; then
+    ble/color/face2g argument_error
+    wattr=$ret
+  else
+    local name=$word
+    [[ $word == \'*\' ]] && name=${word:1:${#word}-2}
+    builtin ble/builtin/visible-global --passive-reads "$name" 2>/dev/null || return 1
+    ble/syntax/highlight/vartype "$name" global
+    ble/syntax/attr2g "$ret"
+    wattr=m${#name}:$g
+    if [[ $name != "$word" ]]; then wattr+=',$:d'; fi
+  fi
+}
+
 ## Resolve literal words and syntax-only nodes in groups. The shell supplies
 ## active faces and checks aliases, command-specific hooks and pending input.
 function ble/highlight/layer:syntax/word/.literal-groups {
@@ -9629,7 +9659,7 @@ function ble/highlight/layer:syntax/word/.literal-groups {
     [[ $_ble_syntax_bash_histc12 == '!^' && $text == *[:,]* ]] && file_check=$file_check-paths
   fi
   IFS=$'\n' ble/util/assign-array groups 'builtin printf "%s\0" "$text" "${_ble_syntax_tree[*]}" "${_ble_syntax_attr[*]}" |
-    "$_ble_base/bin/ble-native" highlight literal "$CTX_CMDI" "$CTX_ARGI" "$CTX_CONDI" "$CTX_FNAMEI" "$CTX_VALI" "$file_check" "$ATTR_VAR" "$CTX_ARGVI" nested 2>/dev/null' &&
+    "$_ble_base/bin/ble-native" highlight literal "$CTX_CMDI" "$CTX_ARGI" "$CTX_CONDI" "$CTX_FNAMEI" "$CTX_VALI" "$file_check" "$ATTR_VAR" "$CTX_ARGVI" nested-decls 2>/dev/null' &&
     ((${#groups[@]})) || return 1
 
   local header=${groups[0]} group_start=1 k record
@@ -9666,8 +9696,9 @@ function ble/highlight/layer:syntax/word/.literal-groups {
     __ble_command_plan_safe=1
   fi
 
+  local declaration_groups= declaration_word=
   local stock_declarations= quoted_arguments= declaration_names= prefix refname
-  if [[ $__ble_command_plan_safe && ( ${groups[group_start]} == '= '* || $text == *local* || $text == *'"$'* ) ]] &&
+  if [[ $__ble_command_plan_safe && ( ${groups[group_start]} == '= '* || ${groups[group_start]} == *" D "* || $text == *local* || $text == *'"$'* ) ]] &&
       ble/highlight/layer:syntax/word/.stock-declarations && ! ble/decode/has-input; then
     stock_declarations=1
     local attr_reader
@@ -9679,6 +9710,12 @@ function ble/highlight/layer:syntax/word/.literal-groups {
     if [[ $bleopt_highlight_filename && ${_ble_syntax_bash_simple_eval@a} == A ]] &&
         ble/progcolor/highlight-filename/.stock-eval-cache; then
       __ble_pending_only=1
+      if [[ $declaration_names && ${_ble_syntax_stock_face2g-} &&
+            $_ble_syntax_bash_simple_rex_incomplete_word1 == "${_ble_syntax_stock_word_grammar[6]}" ]] &&
+          ble/util/assign attr_reader 'builtin declare -pf -- ble/color/face2g' &&
+          builtin test "$attr_reader" = "$_ble_syntax_stock_face2g"; then
+        declaration_groups=1
+      fi
       [[ $text == *'"$'* ]] && quoted_arguments=1
     fi
   fi
@@ -9724,8 +9761,9 @@ function ble/highlight/layer:syntax/word/.literal-groups {
       previous_cmd=$cmd allowed_cmd=1
     elif [[ $cmd != "$previous_cmd" ]]; then
       previous_cmd=$cmd allowed_cmd=1
-      # Options, subscripts and expanded names still invoke local/chroma.
-      if [[ $stock_declarations && $cmd == local ]] && ! ble/alias#active "$cmd"; then
+      if [[ $stock_declarations && ( $cmd == local ||
+            $declaration_groups && ' local declare typeset readonly export ' == *" ${cmd##*/} "* ) ]] &&
+          ! ble/alias#active "$cmd"; then
         allowed_cmd=decl remaining=partial
       elif ble/alias#active "$cmd" || ble/is-function ble/cmdinfo/cmd:"$cmd"/chroma ||
         { [[ $cmd == */?* ]] && ble/is-function ble/cmdinfo/cmd:"${cmd##*/}"/chroma; } ||
@@ -9734,7 +9772,11 @@ function ble/highlight/layer:syntax/word/.literal-groups {
       fi
     fi
     [[ $allowed_cmd ]] || continue
-    if [[ $allowed_cmd == decl ]]; then
+    declaration_word=
+    if [[ $nofs == D ]]; then
+      [[ $allowed_cmd == decl && $declaration_groups ]] || continue
+      nofs=0 declaration_word=1
+    elif [[ $allowed_cmd == decl ]]; then
       [[ $nofs == 0 && ( ${_ble_syntax_tree[first-1]} == "$CTX_ARGVI "* ||
           $word == "$cmd" && ${_ble_syntax_tree[first-1]} == "$CTX_CMDI "* ) ]] || continue
     fi
@@ -9785,6 +9827,9 @@ function ble/highlight/layer:syntax/word/.literal-groups {
       done
       ble/syntax/urange#update color_ "$begin" "$last"
       continue
+    elif [[ $declaration_word ]]; then
+      ble/highlight/layer:syntax/word/.declaration-color || continue
+      direct=1
     elif [[ $allowed_cmd == decl && $wtype == "$CTX_ARGVI" ]]; then
       [[ $declaration_names ]] && builtin ble/builtin/visible-global --passive-reads "$word" 2>/dev/null || continue
       local ret

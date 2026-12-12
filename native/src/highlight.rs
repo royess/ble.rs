@@ -316,11 +316,39 @@ fn nested_operand(word: &str, child: &str) -> bool {
     }
 }
 
+// The stock declaration painter also handles commands by basename. Only
+// the first option is independent of previous arguments and stop markers.
+fn declaration_operand(word: &str, first: bool) -> bool {
+    identifier(word)
+        || word == "''"
+        || word.strip_prefix('\'').and_then(|s| s.strip_suffix('\'')).is_some_and(identifier)
+        || (first && matches!(word.as_bytes(), [b'-' | b'+', b'a'..=b'z' | b'A'..=b'Z']))
+}
+
+// A later option can evaluate earlier operands again and populate the
+// expansion cache. Only group a complete, flat list of literal operands.
+fn declaration_span(cmd: &str, tail: &str) -> usize {
+    if !matches!(cmd.rsplit('/').next(), Some("declare" | "local" | "export" | "typeset" | "readonly")) {
+        return 0;
+    }
+    let args = tail.split(['\n', ';', '|', '&']).next().unwrap_or("");
+    if !args.starts_with([' ', '\t']) {
+        return 0;
+    }
+    for (i, word) in args.split([' ', '\t']).filter(|s| !s.is_empty()).enumerate() {
+        if !declaration_operand(word, i == 0) {
+            return 0;
+        }
+    }
+    args.len()
+}
+
 fn literal_groups(
     input: &str,
     [command, argument, condition, function_name, value, assignment, declaration]: [&str; 7],
     file_mode: &str,
     nested: bool,
+    declarations: bool,
     out: &mut impl Write,
 ) -> io::Result<()> {
     let paths = matches!(file_mode, "files-paths" | "check-missing-paths");
@@ -335,6 +363,8 @@ fn literal_groups(
     }
     offsets.push(text.len());
     let mut groups = BTreeMap::new();
+    let mut decls = BTreeMap::new();
+    let mut decl_end = 0;
     let mut simple = BTreeMap::new();
     let mut files = BTreeMap::new();
     let mut plans = Vec::new();
@@ -359,6 +389,9 @@ fn literal_groups(
         // Previous-sibling links in the compact tree reference its first node.
         commands[end] = if row[0] == command {
             let (_, word) = at(row[1])?;
+            if declarations {
+                decl_end = offsets[end] + declaration_span(word, &text[offsets[end]..]);
+            }
             literal_word(word).then_some(word)
         } else {
             row[3]
@@ -432,6 +465,16 @@ fn literal_groups(
         }
         let (begin, word) = at(row[index + 1])?;
         let leaf = row[index + 2] == "-1";
+        if declarations && offsets[end] <= decl_end && index == 0 && leaf
+            && (kind == declaration || kind == argument) && declaration_operand(word, true)
+        {
+            if let Some(cmd) = commands[end] {
+                decls.entry((cmd, word)).or_insert_with(Vec::new).push(end);
+                words += 1;
+                remaining = true;
+                continue;
+            }
+        }
         // The stock local painter treats bare identifiers independently
         // of the surrounding options. Bash resolves each live global face.
         if index == 0
@@ -553,6 +596,15 @@ fn literal_groups(
     // "=" cannot be a literal command. Zero width denotes a condition.
     for ((width, value), ends) in simple {
         write!(out, "= {width} {value}")?;
+        for end in ends {
+            write!(out, " {end}")?;
+        }
+        writeln!(out)?;
+    }
+    // D marks a single-node declaration argument, distinct from an
+    // ordinary filename group or a command with the same spelling.
+    for ((cmd, word), ends) in decls {
+        write!(out, "{cmd} D {word}")?;
         for end in ends {
             write!(out, " {end}")?;
         }
@@ -747,7 +799,8 @@ pub fn run(args: &[OsString]) -> io::Result<()> {
             }
         }
         ["literal", command, argument, condition, function_name, options @ ..] => {
-            let nested = options.last() == Some(&"nested");
+            let declarations = options.last() == Some(&"nested-decls");
+            let nested = declarations || options.last() == Some(&"nested");
             let options = if nested { &options[..options.len() - 1] } else { options };
             let (value, mode, assignment, declaration) = match options {
                 [mode] => ("", *mode, "", ""),
@@ -771,6 +824,7 @@ pub fn run(args: &[OsString]) -> io::Result<()> {
                 ],
                 mode,
                 nested,
+                declarations,
                 &mut output,
             )?;
         }
@@ -861,6 +915,52 @@ mod tests {
     }
 
     #[test]
+    fn declaration_lists_stop_before_dynamic_or_option_dependent_words() {
+        for cmd in ["local", "bin/declare", "export", "typeset", "readonly"] {
+            let args = " -v name 'TITLE' ''";
+            assert_eq!(declaration_span(cmd, &format!("{args}; echo hi")), args.len());
+            for tail in [" -v name -x", " -- arg", " -x $name", " a[0]", " a=b", " foo >out"] {
+                assert_eq!(declaration_span(cmd, tail), 0, "{cmd}{tail}");
+            }
+        }
+        assert_eq!(declaration_span("notdeclare", " -v name"), 0);
+    }
+
+    #[test]
+    fn declaration_groups_keep_command_owners_and_exclude_later_options() {
+        let line = "bin/declare -v name ''; local -i count -x\n";
+        let text = line.repeat(6);
+        let mut tree = vec![""; text.len()];
+        for pos in (0..text.len()).step_by(line.len()) {
+            tree[pos + 10] = "2 11 -1 -1 -";
+            tree[pos + 13] = "4 2 -1 3 -";
+            tree[pos + 18] = "4 4 -1 5 -";
+            tree[pos + 21] = "4 2 -1 3 -";
+            tree[pos + 28] = "2 5 -1 -1 -";
+            tree[pos + 31] = "29 2 -1 3 -";
+            tree[pos + 37] = "29 5 -1 6 -";
+            tree[pos + 40] = "29 2 -1 3 -";
+        }
+        let attrs = vec![""; tree.len()].join("\n");
+        let input = format!("{text}\0{}\0{attrs}\0", tree.join("\n"));
+        let mut output = Vec::new();
+        literal_groups(
+            &input,
+            ["2", "4", "33", "22", "24", "7", "29"],
+            "files",
+            true,
+            true,
+            &mut output,
+        )
+        .unwrap();
+        let records = String::from_utf8(output).unwrap();
+        for prefix in ["bin/declare D -v 14 ", "bin/declare D name 19 ", "bin/declare D '' 22 "] {
+            assert!(records.lines().any(|line| line.starts_with(prefix)), "{records}");
+        }
+        assert!(!records.contains("local D "));
+    }
+
+    #[test]
     fn groups_local_names_and_preserves_quoted_argument_owners() {
         let line = "local ret; echo \"$name\" \"$1\" \"$@\" \"$?\" ";
         let text = line.repeat(4);
@@ -881,6 +981,7 @@ mod tests {
             &input,
             ["2", "4", "33", "22", "24", "7", "29"],
             "files",
+            false,
             false,
             &mut output,
         )
@@ -924,6 +1025,7 @@ mod tests {
             ["2", "4", "33", "22", "24", "7", "29"],
             "files",
             true,
+            false,
             &mut output,
         )
         .unwrap();
@@ -996,6 +1098,7 @@ mod tests {
             ["2", "4", "33", "22", "24", "7", "29"],
             "check-missing",
             false,
+            false,
             &mut output,
         )
         .unwrap();
@@ -1021,6 +1124,7 @@ mod tests {
             &input,
             ["2", "4", "33", "22", "24", "7", "29"],
             "default",
+            false,
             false,
             &mut output,
         )

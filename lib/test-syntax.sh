@@ -259,7 +259,7 @@ fi
 (
   if (( _ble_bash >= 40400 )) &&
       { [[ $_ble_syntax_scope_status == ready ]] || ble/syntax/.enable-native-scope; }; then
-    ble/test/start-section 'ble/syntax/visible-global' 46
+    ble/test/start-section 'ble/syntax/visible-global' 48
     declare -g bletest_scope_value=global
     function scope-shadow {
       local bletest_scope_value
@@ -387,6 +387,24 @@ fi
         scope-word '"$bletest_scope_value"' global && scope-word "'a b'" "a b" &&
           ! scope-word '$bletest_scope_value' global && ! scope-word '"$ext"' ""
       }
+      function scope-grouped-words {
+        local bleopt_native_backend=auto quoted_arguments=1 _ble_local_word_value= _ble_bash_IFS=$' \t\n' IFS=$' \t\n'
+        local -a _ble_edit_exec_lastparams=()
+        ! builtin ble/builtin/visible-global --word-value '"$@"' &&
+          builtin ble/builtin/visible-global --word-value '"$@"' grouped &&
+          builtin ble/builtin/visible-global --word-value '"$1"' grouped &&
+          builtin ble/builtin/visible-global --word-value '"$BLETEST_NO_BINDING"' grouped &&
+          ! builtin ble/builtin/visible-global --word-value '"$RANDOM"' grouped || return 1
+        _ble_edit_exec_lastparams=('')
+        local BLETEST_NO_BINDING=shadow
+        function ble/variable#load-user-state/variable:BLETEST_LOADER { return 1; }
+        ! builtin ble/builtin/visible-global --word-value '"$@"' grouped &&
+          ! builtin ble/builtin/visible-global --word-value '"$1"' grouped &&
+          ! builtin ble/builtin/visible-global --word-value '"$BLETEST_NO_BINDING"' grouped &&
+          ! builtin ble/builtin/visible-global --word-value '"$BLETEST_LOADER"' grouped &&
+          [[ ! $_ble_local_word_value ]]
+      }
+      ble/test '(scope-grouped-words)'
       ble/test 'scope-word-values'
       function scope-fields {
         local bleopt_native_backend=auto ble_highlight_native_full=1 _ble_bash_IFS=$' \t\n' IFS=$' \t\n'
@@ -513,6 +531,18 @@ fi
         builtin unset -v '_ble_syntax_tree[2]'
         ! builtin ble/builtin/visible-global --paint-group '1 4' d
       }
+      function scope-paint-quoted {
+        local stock_declarations=1 bleopt_native_backend=auto
+        _ble_syntax_tree=('4 5 0 -1 - nnone 5 -1 -1 - ' '4 5 0 7 - nnone 5 -1 -1 -'
+          '4 5 0 2 9 nnone 5 -1 -1 -' '4 5 0 2 - nnone 3 -1 -1 -')
+        ! builtin ble/builtin/visible-global --paint-group '1 2' '4 x' quoted &&
+          builtin ble/builtin/visible-global --paint-group '1 2 3 4' '4 5' quoted &&
+          [[ ${_ble_syntax_tree[0]} == '4 5 0 -1 d nnone 5 -1 -1 -' &&
+             ${_ble_syntax_tree[1]} == '4 5 0 7 d nnone 5 -1 -1 -' &&
+             ${_ble_syntax_tree[2]} == '4 5 0 2 9 nnone 5 -1 -1 -' &&
+             ${_ble_syntax_tree[3]} == '4 5 0 2 - nnone 3 -1 -1 -' ]]
+      }
+      ble/test '(scope-paint-quoted)'
       ble/test '(scope-paint-group)'
       ble/test '(scope-word-colors)'
     fi
@@ -1364,7 +1394,7 @@ if ((_ble_bash>=40400)); then
   ble/test/end-section
 fi
 
-ble/test/start-section 'ble/syntax/highlight' 79
+ble/test/start-section 'ble/syntax/highlight' 81
 
 # Exercise the in-process tables directly as well as through the normal
 # composer. A late malformed cell must not install a partially painted frame.
@@ -1696,6 +1726,29 @@ ble/test/start-section 'ble/syntax/highlight' 79
     input=$ret
     expected=$(declaration-cache bash "$input")
     ble/test '[[ $(declaration-cache auto "$input") == "$expected" ]]'
+  )
+
+  (
+    # With no positional arguments "$@" has zero fields while "$1" has
+    # one empty field. Later evaluations can read either cache.
+    function ble/decode/has-input { return 1; }
+    function quoted-cache {
+      snapshot "$1" "$2"
+      local key ret
+      for key in '"$@"' '"$1"' '"$BLETEST_NO_BINDING"'; do
+        ble/gdict#get _ble_syntax_bash_simple_eval "$key" && builtin printf '%s\n' "$ret"
+        ble/gdict#get _ble_syntax_bash_simple_eval_full "$key" && builtin printf '%s\n' "$ret"
+      done
+    }
+    ble/string#repeat $'echo "$1" "$@" "$BLETEST_NO_BINDING" "$1" "$@"\n' 24
+    input=$ret
+    _ble_edit_exec_lastparams=()
+    expected=$(quoted-cache bash "$input")
+    ble/test '[[ $(quoted-cache auto "$input") == "$expected" ]]'
+    _ble_edit_exec_lastparams=('' two)
+    BLETEST_NO_BINDING=present
+    expected=$(quoted-cache bash "$input")
+    ble/test '[[ $(quoted-cache auto "$input") == "$expected" ]]'
   )
 
   (

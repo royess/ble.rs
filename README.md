@@ -96,6 +96,8 @@ The tab-separated output reports the baseline, control and modified times in sec
 
 Use `--scenario source-array` to paste the editor's 100-line emoji data file. Its indexed array includes numeric values and quoted strings.
 
+Use `--scenario quoted-options` to replay 32 synthetic shell commands with distinct unset variables and repeated quoted positional parameters. This exercises both the first expansion of each name and later reads from the highlighter's cache.
+
 Use `--scenario graphemes-flags` to paste a quoted heredoc with flag pairs, an unpaired regional indicator, combining accents, CJK text and ZWJ emoji.
 
 Use `--scenario source-large` to paste the first 2,200 lines of `lib/keymap.vi.sh`, including its Japanese comments. This opt-in case exercises parser fallback beyond 65,536 characters and measures readiness for the next key. Use `--scenario source-stress` for the first 4,571 lines of the same file (150 KiB), with up to four minutes to repaint.

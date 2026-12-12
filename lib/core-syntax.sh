@@ -9586,21 +9586,26 @@ function ble/highlight/layer:syntax/word/.empty-argument {
   local expected="ext=0 count=$count ret=''"
   if [[ $_ble_syntax_bash_simple_eval_hash != "$-:${BASHOPTS-}:$_ble_edit_lineno:$_ble_textarea_version:$PWD" ||
         ${_ble_syntax_bash_simple_eval[x$word]-} != "$expected" ]]; then
-    [[ $wattr == - ]] || return 1
-    if [[ $name != [1-9@] && ${_ble_syntax_bash_simple_eval_full@a} == A &&
+    [[ ${_ble_syntax_tree[first-1]} == "$CTX_ARGI $wlen 0 "*" - nnone $wlen -1 -1 -"* ]] || return 1
+    if [[ ${_ble_syntax_bash_simple_eval_full@a} == A &&
           :$highlight_eval_opts: != *:limit=[0-]* ]] &&
         local _ble_local_word_value= 2>/dev/null &&
-        builtin ble/builtin/visible-global --word-value "$word" 2>/dev/null &&
+        builtin ble/builtin/visible-global --word-value "$word" grouped 2>/dev/null &&
         [[ ! $_ble_local_word_value ]]; then
       ble/syntax:bash/simple-word/eval/.cache-update
       if [[ ! ${_ble_syntax_bash_simple_eval[x$word]+set} &&
             ! ${_ble_syntax_bash_simple_eval_full[x$word]+set} ]]; then
         local ext=0
-        ble/syntax:bash/simple-word/eval/.cache-save "$word" 0 ''
+        if ((count)); then
+          ble/syntax:bash/simple-word/eval/.cache-save "$word" 0 ''
+        else
+          ble/syntax:bash/simple-word/eval/.cache-save "$word" 0
+        fi
         [[ ${_ble_syntax_bash_simple_eval[x$word]-} == "$expected" ]]
         return "$?"
       fi
     fi
+    ble/progcolor/load-word-data "$first:0"
     ble/progcolor/word:default
     [[ ${node[4]} == d && ${_ble_syntax_bash_simple_eval[x$word]-} == "$expected" ]] || return 1
   fi
@@ -9781,7 +9786,21 @@ function ble/highlight/layer:syntax/word/.literal-groups {
           $word == "$cmd" && ${_ble_syntax_tree[first-1]} == "$CTX_CMDI "* ) ]] || continue
     fi
 
-    if [[ $word == '"$'* && ! $quoted_arguments ]]; then continue; fi
+    if [[ $word == '"$'* ]]; then
+      [[ $quoted_arguments && $nofs == 0 ]] || continue
+      wlen=${#word} begin=$((first-wlen))
+      ble/highlight/layer:syntax/word/.empty-argument || continue
+      if ! builtin ble/builtin/visible-global --paint-group "$ends" "$CTX_ARGI $wlen" quoted 2>/dev/null; then
+        ble/string#split-words locations "$ends"
+        for e in "${locations[@]}"; do
+          entry=${_ble_syntax_tree[e-1]% }
+          [[ $entry == "$CTX_ARGI $wlen 0 "*" - nnone $wlen -1 -1 -" ]] || continue
+          _ble_syntax_tree[e-1]="${entry% - nnone *} d nnone $wlen -1 -1 -"
+        done
+      fi
+      ble/syntax/urange#update color_ "$begin" "$last"
+      continue
+    fi
     # For direct assignment and default colors only the first span is
     # needed. Other groups still load the live node for the Bash painter.
     if [[ $stock_declarations && $nofs == 0 && $word != '()' &&
@@ -9790,7 +9809,7 @@ function ble/highlight/layer:syntax/word/.literal-groups {
       [[ $entry && $entry != *[!0-9]* ]] || return 1
       begin=$((first-10#$entry))
     else
-      if [[ ! $stock_declarations || $word == '()' || $word == '"$'* ]]; then
+      if [[ ! $stock_declarations || $word == '()' ]]; then
         ble/string#split-words locations "$ends"
       fi
       ble/progcolor/load-word-data "$first:$nofs"
@@ -9818,15 +9837,6 @@ function ble/highlight/layer:syntax/word/.literal-groups {
       if [[ $prefix != 0 && $word != '!' && $bleopt_highlight_filename ]]; then
         wattr="m$prefix:d,\$:d"
       fi
-    elif [[ $word == '"$'* ]]; then
-      ble/highlight/layer:syntax/word/.empty-argument || continue
-      for e in "${locations[@]}"; do
-        entry=${_ble_syntax_tree[e-1]% }
-        [[ $entry == "$CTX_ARGI $wlen 0 "*" - nnone $wlen -1 -1 -" ]] || continue
-        _ble_syntax_tree[e-1]="${entry% - nnone *} d nnone $wlen -1 -1 -"
-      done
-      ble/syntax/urange#update color_ "$begin" "$last"
-      continue
     elif [[ $declaration_word ]]; then
       ble/highlight/layer:syntax/word/.declaration-color || continue
       direct=1

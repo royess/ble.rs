@@ -963,21 +963,23 @@ static bool write_paint_cell(void *ctx, int64_t i, const char *value) {
   return array_insert(((ARRAY **)ctx)[5], i, (char *)value) >= 0;
 }
 
-extern bool ble_paint_group(void *, int64_t, const char *, const char *,
+extern bool ble_paint_group(void *, int64_t, const char *, const char *, bool,
                             const char *(*)(void *, size_t, int64_t),
                             bool (*)(void *, int64_t, const char *));
 
 static int paint_group(WORD_LIST *args) {
   SHELL_VAR *tree = var_lookup("_ble_syntax_tree", shell_variables);
   ARRAY *cells = copyable_array(tree);
-  if (!args || !args->word || !args->next || !args->next->word || args->next->next ||
+  WORD_LIST *mode = args && args->next ? args->next->next : NULL;
+  if (mode && (mode->next || !mode->word || strcmp(mode->word->word, "quoted"))) return 1;
+  if (!args || !args->word || !args->next || !args->next->word ||
       !cells || local_p(tree) || echo_command_at_execute || function_trace_mode || debugging_mode ||
       mark_modified_vars || unbound_vars_is_error || match_ignore_case ||
       !plain_setting("bleopt_native_backend", "auto") || !plain_setting("_ble_syntax_scope_status", "ready") ||
       !plain_setting("stock_declarations", "1")) return 1;
   ARRAY *tables[6] = {cells, NULL, NULL, NULL, NULL, cells};
   return !ble_paint_group(tables, array_num_elements(cells), args->word->word, args->next->word->word,
-                          read_paint_cell, write_paint_cell);
+                          mode != NULL, read_paint_cell, write_paint_cell);
 }
 
 extern bool ble_word_colors(void *, int64_t, int64_t, int64_t, int64_t, int64_t,
@@ -1424,13 +1426,31 @@ extern int32_t ble_word_operand(const char *, unsigned char *, size_t);
 
 static int word_value(WORD_LIST *args) {
   SHELL_VAR *dst = var_lookup("_ble_local_word_value", shell_variables);
-  if (!args || !args->word || args->next || !local_scalar(dst) || dst->context != variable_context ||
+  int grouped = args && args->next;
+  if (grouped && (args->next->next || !args->next->word ||
+                  strcmp(args->next->word->word, "grouped") ||
+                  !plain_setting("quoted_arguments", "1"))) return 1;
+  if (!args || !args->word || !local_scalar(dst) || dst->context != variable_context ||
       *dst->value) return 1;
   unsigned char buf[1024] = {0};
   int kind = ble_word_operand(args->word->word, buf, sizeof(buf));
   if (!kind) return 1;
   char *value = (char *)buf;
-  if (kind != 1) {
+  if (kind == 4) {
+    /* Uppercase bindings include Bash special variables. Only handle
+       completely absent names without a user-state loader. */
+    char loader[256] = "ble/variable#load-user-state/variable:";
+    if (!grouped || !strcmp(value, "Q") || strlen(value) >= sizeof(loader) - strlen(loader) ||
+        var_lookup(value, shell_variables) || var_lookup(value, global_variables) ||
+        find_function(strcat(loader, value))) return 1;
+    value = "";
+  } else if (kind == 5) {
+    /* Match .eval-set: an absent index zero clears positional arguments. */
+    SHELL_VAR *params = var_lookup("_ble_edit_exec_lastparams", shell_variables);
+    if (!grouped || !params || !array_p(params) || !passive_name("_ble_edit_exec_lastparams") ||
+        !array_cell(params) || array_reference(array_cell(params), 0)) return 1;
+    value = "";
+  } else if (kind != 1) {
     /* .eval-set itself declares ext. Its binding differs from this frame. */
     if (!word_parameter(value) || !strcmp(value, "ext")) return 1;
     if (absent_global(value, 0)) {
@@ -1847,10 +1867,10 @@ static char *doc[] = {"Succeed when NAME is a directly visible, ordinary global 
                       "--template-queries saved|check|paint checks saved readers, validates a frame or colors its next scalar run.",
                       "--parameter-face NAME MODE selects a live scalar color for a template.",
                       "--quoted-literal decodes a complete literal double-quoted word.",
-                      "--word-value WORD resolves a literal or ordinary parameter for the highlighter.",
+                      "--word-value WORD [grouped] resolves a literal or ordinary parameter for the highlighter.",
                       "--word-defs [NAME ...] prepares default IFS and hidden unset declarations.",
                       "--word-ifs accepts words needing only the default IFS declaration.",
-                      "--paint-group ENDS COLOR fills pending word attributes in a literal group.",
+                      "--paint-group ENDS COLOR or --paint-group ENDS \"KIND WIDTH\" quoted paints a literal group.",
                       "--word-colors FIRST LAST BEGIN END paints syntax words in the second color layer.",
                       "--read-paste [codes] reads a terminal packet with a replayable byte backup.",
                       "--word-plan KIND [ARG ARGV ARGE VAR] stages indexed words or command records.",
@@ -1882,7 +1902,7 @@ struct builtin BLE_SCOPE_STRUCT = {
   " | --parse-slice delimiter|word|operand|completed | --parse-tail OFFSET|resumed | --parse-slice reference|operator | --same-source-word | --word-slice bounds|node"
 #endif
 #ifdef BLE_SCOPE_ARRAYS
-  " | --copy-cells SRC DST [SIZE [MAX_OLD_SIZE | BEGIN END COUNT]] | --template-queries saved|check|paint | --parameter-face NAME MODE | --quoted-literal | --word-value WORD | --word-defs [NAME ...] | --word-ifs [NAME ...] | --read-paste [codes] | --word-plan KIND [ARG ARGV ARGE VAR] | --tree-links | --paint-group ENDS COLOR | --word-colors FIRST LAST BEGIN END | --word-match path|simple WORD|noglob WORD|expanded WORD | --quoted-word-match path|simple WORD|noglob WORD"
+  " | --copy-cells SRC DST [SIZE [MAX_OLD_SIZE | BEGIN END COUNT]] | --template-queries saved|check|paint | --parameter-face NAME MODE | --quoted-literal | --word-value WORD [grouped] | --word-defs [NAME ...] | --word-ifs [NAME ...] | --read-paste [codes] | --word-plan KIND [ARG ARGV ARGE VAR] | --tree-links | --paint-group ENDS COLOR [quoted] | --word-colors FIRST LAST BEGIN END | --word-match path|simple WORD|noglob WORD|expanded WORD | --quoted-word-match path|simple WORD|noglob WORD"
   " | --literal-readers NAME ... | --plan-handlers NAME ... | --confirm-prefix PREFIX | --pack-files | --layout-frame ARGS | --prepare-layout-tail | --shift-layout-rows | --skip-empty-parse-cells | --save-parse-tail"
   " | --dense-color-buffers | --write-color-range [full]"
 #ifndef BLE_FORWARD_ONLY_ARRAY

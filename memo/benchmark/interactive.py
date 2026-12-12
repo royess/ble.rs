@@ -91,6 +91,11 @@ PREFILL_MARKER = b"PYTHONPREFILLREADY"
 
 SCENARIOS = {
     "paste": (b"\x1b[200~" + b"echo word value\n" * 512 + b"TAILENDPASTE \x1b[201~", b"TAILENDPASTE"),
+    # Distinct unset names exercise cold expansion caches. Repeated positional
+    # parameters share those caches across command groups.
+    "quoted-options": multiline(b"".join(
+        b'worker_%d "$OPTION_%d" "$ARG_%d" "$@" "$1" "$2" "$*"\n' % (i, i, i)
+        for i in range(32)), comment_marker=True),
     "heredoc": (b"\x1b[200~cat <<'EOF'\n" + b"The quick brown fox jumps over the lazy dog.\n" * 450
                 + b"EOF\nTAILENDPASTE \x1b[201~", b"TAILENDPASTE"),
     "chinese": (b"\x1b[200~cat <<'EOF'\n" + "这是中文测试。\n".encode() * 512

@@ -403,6 +403,8 @@ enum Operand<'a> {
     Literal(&'a [u8]),
     Quoted(&'a [u8]),
     Bare(&'a [u8]),
+    QuotedUpper(&'a [u8]),
+    QuotedPositional(&'a [u8]),
 }
 
 fn operand(word: &[u8]) -> Option<Operand<'_>> {
@@ -417,6 +419,16 @@ fn operand(word: &[u8]) -> Option<Operand<'_>> {
         [b'$', name @ ..] => (name, false),
         _ => return None,
     };
+    // Only the grouped painter can confirm the absence of positional
+    // arguments and distinguish zero fields ("$@") from one empty field.
+    if quoted && matches!(name, [b'1'..=b'9' | b'@']) {
+        return Some(Operand::QuotedPositional(name));
+    }
+    if quoted && matches!(name.first(), Some(b'A'..=b'Z'))
+        && name.iter().all(|c| c.is_ascii_alphanumeric() || *c == b'_')
+    {
+        return Some(Operand::QuotedUpper(name));
+    }
     if !matches!(name.first(), Some(b'a'..=b'z' | b'_'))
         || !name.iter().all(|c| c.is_ascii_alphanumeric() || *c == b'_')
         || name == b"_"
@@ -499,8 +511,9 @@ pub unsafe extern "C" fn ble_quoted_literal(word: *const c_char, out: *mut u8, c
 }
 
 /// Copy the literal or parameter name into independent adapter storage.
-/// Return 1 for a literal, 2 for a quoted name, 3 for a bare name, or 0
-/// when the original Bash evaluator is required.
+/// Return 1 for a literal, 2 for a quoted name, 3 for a bare name,
+/// 4 for a quoted uppercase name, 5 for a quoted positional parameter,
+/// or 0 when the original Bash evaluator is required.
 ///
 /// # Safety
 /// The input is a stable C string. The caller supplies a disjoint,
@@ -515,6 +528,8 @@ pub unsafe extern "C" fn ble_word_operand(word: *const c_char, out: *mut u8, cap
         Some(Operand::Literal(value)) => (1, value),
         Some(Operand::Quoted(name)) => (2, name),
         Some(Operand::Bare(name)) => (3, name),
+        Some(Operand::QuotedUpper(name)) => (4, name),
+        Some(Operand::QuotedPositional(name)) => (5, name),
         None => return 0,
     };
     if value.len() >= cap {
@@ -625,6 +640,8 @@ struct PaintTables {
 }
 
 /// Apply a resolved color to pending leaves of one literal group.
+/// In quoted mode the descriptor is "kind width". The quote child shares
+/// the same end, so only the outer node can receive the default face.
 ///
 /// # Safety
 /// The adapter keeps both strings stable. Each cell stays valid through
@@ -635,6 +652,7 @@ pub unsafe extern "C" fn ble_paint_group(
     len: i64,
     ends: *const c_char,
     color: *const c_char,
+    quoted: bool,
     read: ReadCell,
     write: WriteCell,
 ) -> bool {
@@ -642,9 +660,19 @@ pub unsafe extern "C" fn ble_paint_group(
         return false;
     };
     let attr = unsafe { CStr::from_ptr(color) }.to_bytes();
-    if attr.is_empty()
+    let shape = if quoted {
+        let Ok(spec) = std::str::from_utf8(attr) else { return false };
+        let Some((kind, width)) = spec.split_once(' ') else { return false };
+        if ![kind, width].iter().all(|s| {
+            (1..=9).contains(&s.len()) && s.bytes().all(|c| c.is_ascii_digit()) && !s.starts_with('0')
+        }) {
+            return false;
+        }
+        Some((format!("{spec} 0 "), format!(" - nnone {width} -1 -1 -")))
+    } else { None };
+    if !quoted && (attr.is_empty()
         || attr.len() > 4096
-        || !attr.iter().all(|b| matches!(b, b'0'..=b'9' | b'd' | b'm' | b':' | b',' | b'$'))
+        || !attr.iter().all(|b| matches!(b, b'0'..=b'9' | b'd' | b'm' | b':' | b',' | b'$')))
     {
         return false;
     }
@@ -669,11 +697,22 @@ pub unsafe extern "C" fn ble_paint_group(
         }
         let bytes = unsafe { CStr::from_ptr(cell) }.to_bytes();
         let entry = bytes.strip_suffix(b" ").unwrap_or(bytes);
-        let Some(prefix) = entry.strip_suffix(b" -") else { continue };
         buffer.clear();
-        buffer.extend_from_slice(prefix);
-        buffer.push(b' ');
-        buffer.extend_from_slice(attr);
+        if let Some((head, tail)) = &shape {
+            let Some(links) = entry.strip_suffix(tail.as_bytes()) else { continue };
+            let Some(sibling) = links.strip_prefix(head.as_bytes()) else { continue };
+            if sibling != b"-1" && (sibling.is_empty() || !sibling.iter().all(u8::is_ascii_digit)) {
+                continue;
+            }
+            buffer.extend_from_slice(links);
+            buffer.extend_from_slice(b" d");
+            buffer.extend_from_slice(&tail.as_bytes()[2..]);
+        } else {
+            let Some(prefix) = entry.strip_suffix(b" -") else { continue };
+            buffer.extend_from_slice(prefix);
+            buffer.push(b' ');
+            buffer.extend_from_slice(attr);
+        }
         buffer.push(0);
         // No borrow of the old cell survives the overwrite.
         if !unsafe { write(ctx, pos, buffer.as_ptr().cast()) } {
@@ -1144,6 +1183,12 @@ mod tests {
         assert_eq!(operand(b"-v"), Some(Operand::Literal(b"-v")));
         assert_eq!(operand(br#""$name""#), Some(Operand::Quoted(b"name")));
         assert_eq!(operand(b"$name"), Some(Operand::Bare(b"name")));
+        assert_eq!(operand(br#""$ARG""#), Some(Operand::QuotedUpper(b"ARG")));
+        assert_eq!(operand(br#""$1""#), Some(Operand::QuotedPositional(b"1")));
+        assert_eq!(operand(br#""$@""#), Some(Operand::QuotedPositional(b"@")));
+        for word in [&br#""$0""#[..], br#""$10""#, br#""$*""#, br#""$A-B""#, br#""$ARG$x""#] {
+            assert_eq!(operand(word), None);
+        }
         for word in ["", "$_", "$?", "$1", "$PATH", "$a*", "$a$b", "'a''b'", "${x}", "a=b"] {
             assert_eq!(operand(word.as_bytes()), None, "{word}");
         }

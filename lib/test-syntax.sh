@@ -259,7 +259,7 @@ fi
 (
   if (( _ble_bash >= 40400 )) &&
       { [[ $_ble_syntax_scope_status == ready ]] || ble/syntax/.enable-native-scope; }; then
-    ble/test/start-section 'ble/syntax/visible-global' 51
+    ble/test/start-section 'ble/syntax/visible-global' 52
     declare -g bletest_scope_value=global
     function scope-shadow {
       local bletest_scope_value
@@ -292,7 +292,7 @@ fi
       if builtin ble/builtin/visible-global --import-rows 2>/dev/null; then
         [[ $usage == *--import-rows* && $bletest_scope_help == *--import-rows* ]]
       else
-        for operation in --local-shadow --template-queries --parameter-face --word-ifs --word-defs --word-value --label --unpack-paste --read-paste --literal-groups --word-plan --tree-links --paint-group --word-colors --import-rows --confirm-prefix --pack-files --copy-cells --dense-color-buffers --write-color-range --paint-changed-glyphs; do
+        for operation in --local-shadow --template-queries --parameter-face --word-ifs --word-defs --word-value --label --simple-batch --unpack-paste --read-paste --literal-groups --word-plan --tree-links --paint-group --word-colors --import-rows --confirm-prefix --pack-files --copy-cells --dense-color-buffers --write-color-range --paint-changed-glyphs; do
           [[ $usage != *"$operation"* && $bletest_scope_help != *"$operation"* ]] || return 1
         done
       fi
@@ -564,6 +564,28 @@ fi
       ble/test '(scope-paint-quoted)'
       ble/test '(scope-paint-group)'
       ble/test '(scope-word-colors)'
+    fi
+    if [[ $bletest_scope_help == *--simple-batch* && $_ble_util_locale_encoding == UTF-8 ]]; then
+      scope-simple-batch() (
+        local bleopt_native_backend=auto _ble_local_simple_header= text= seed_rex='(seed)'
+        local -a args=(270 1 -1 -1 1 3 2 5 4 6 7 8 9 '$' '$' ' if ')
+        [[ seed =~ $seed_rex ]] || return 1
+        printf -v text "cmd '%256s\n'\n# tail" ''
+        ble/array#reserve-prototype 270
+        _ble_syntax_stat=("${_ble_array_prototype[@]::270}")
+        _ble_syntax_tree=("${_ble_syntax_stat[@]}")
+        _ble_syntax_attr=("${_ble_syntax_stat[@]}")
+        _ble_syntax_attr[269]=keep
+        ! builtin ble/builtin/visible-global --simple-batch "${args[@]}" &&
+          [[ ! $_ble_local_simple_header && ! ${_ble_syntax_tree[2]} && ${_ble_syntax_attr[269]} == keep ]] || return 1
+        _ble_syntax_attr[269]=
+        builtin ble/builtin/visible-global --simple-batch "${args[@]}" &&
+          [[ $_ble_local_simple_header == 'syntax-v1 270 1 263 265 3 263' &&
+             ${_ble_syntax_tree[262]} == '4 259 -1 260 - ' &&
+             ${_ble_syntax_attr[262]} == 7 && ${_ble_syntax_attr[264]} == 9 &&
+             ${_ble_syntax_stat[0]} == '1 -1 -1 -1 -1 -1 none 1' ]]
+      )
+      ble/test 'scope-simple-batch'
     fi
     if [[ $bletest_scope_help == *--unpack-paste* ]]; then
       function scope-unpack-paste/read {

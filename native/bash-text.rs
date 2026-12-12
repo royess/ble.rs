@@ -19,6 +19,76 @@ pub(crate) mod layout;
 #[allow(dead_code)] // The CLI also supports conversion of buffered key codes.
 pub(crate) mod paste;
 
+#[allow(dead_code)] // Quoted fragments are still handled by the CLI.
+mod simple {
+    use std::fmt;
+    use std::io::{self, Write};
+    include!("src/syntax/batch.rs");
+
+    // Below the CLI threshold accept one plain invocation with a single
+    // multiline argument and optional trailing comment. Do not consume a
+    // prefix of a short compound command or change how a later edit resumes.
+    fn short_literal(text: &str, comments: bool) -> bool {
+        let Some((prefix, rest)) = text.split_once('\'') else { return false };
+        let Some((body, tail)) = rest.split_once('\'') else { return false };
+        let tail = tail.trim_start_matches([' ', '\t', '\n']);
+        prefix.ends_with([' ', '\t'])
+            && prefix.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
+            && prefix.bytes().all(|b| b.is_ascii_alphanumeric() || b" _-./\t".contains(&b))
+            && body.contains('\n')
+            && (tail.is_empty() || comments && tail.starts_with('#') && !tail.contains('\n'))
+    }
+
+    pub(super) fn parse(text: &str, args: &[&str]) -> Option<(String, [Vec<u8>; 3])> {
+        let [ctx, mode @ ..] = args else { return None };
+        let limit = text.chars().count();
+        if mode.len() < 14 || mode[..11].iter().chain([ctx]).any(|n| n.parse::<i16>().is_err())
+            || limit < 1024 && !short_literal(text, mode[10] != "-1")
+        {
+            return None;
+        }
+        let mut batch = Batch {
+            stat: Table::default(), tree: Table::default(), attr: Table::default(),
+            start: 0, size: 0, limit, ctx: num(ctx).ok()?,
+            child: -1, look: 1, first_word: -1, last_word: -1,
+        };
+        batch.simple(text, mode).ok()?;
+        if batch.size < MIN_BATCH || limit < 1024 && batch.size != limit {
+            return None;
+        }
+        let header = format!("syntax-v1 {} {} {} {} {} {}\0",
+            batch.size, batch.ctx, batch.child, batch.look, batch.first_word, batch.last_word);
+        // The destination already has a blank cell for every character.
+        // Trailing empty cells need no writes.
+        Some((header, [batch.stat.data, batch.tree.data, batch.attr.data]))
+    }
+}
+
+/// # Safety
+/// The adapter supplies argc stable C strings and a stable UTF-8 candidate.
+/// save consumes the header and the three NUL-delimited tables synchronously.
+#[no_mangle]
+pub unsafe extern "C" fn ble_simple_batch(
+    text: *const c_char, argc: usize, argv: *const *const c_char, ctx: *mut std::ffi::c_void,
+    save: unsafe extern "C" fn(*mut std::ffi::c_void, *const c_char, *const *const u8, *const usize) -> bool,
+) -> i32 {
+    // SAFETY: The borrowed Bash arguments stay live until the callback.
+    let (text, args) = unsafe {
+        (CStr::from_ptr(text).to_str(), std::slice::from_raw_parts(argv, argc))
+    };
+    let Ok(text) = text else { return 1 };
+    if text.len() > 262144 { return 1; }
+    let Ok(args) = args.iter().map(|&p| {
+        // SAFETY: Each entry is a non-null Bash word.
+        unsafe { CStr::from_ptr(p) }.to_str()
+    }).collect::<Result<Vec<_>, _>>() else { return 1 };
+    let Some((header, tables)) = simple::parse(text, &args) else { return 2 };
+    let data = [0, 1, 2].map(|i| tables[i].as_ptr());
+    let sizes = [0, 1, 2].map(|i| tables[i].len());
+    // SAFETY: All four buffers are live and immutable through save.
+    if unsafe { save(ctx, header.as_ptr().cast(), data.as_ptr(), sizes.as_ptr()) } { 0 } else { 1 }
+}
+
 /// Deliver the replay record even if validation or a later read failed.
 /// Only a failure before opening the terminal can select another reader.
 ///
@@ -1220,6 +1290,21 @@ pub unsafe extern "C" fn ble_paint_changed_glyphs(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn simple_prefix_preserves_character_offsets_and_rejects_short_joins() {
+        let args = ["1", "-1", "-1", "1", "3", "2", "5", "4", "6", "7", "8", "9", "$", "$", " if "];
+        let input = format!("cmd '{}\n'\n# tail", "界".repeat(256));
+        let (header, [_, tree, attr]) = simple::parse(&input, &args).unwrap();
+        assert_eq!(header, "syntax-v1 270 1 263 265 3 263\0");
+        assert_eq!(tree.split(|&b| b == 0).nth(262).unwrap(), b"4 259 -1 260 - ");
+        assert_eq!(attr.split(|&b| b == 0).nth(262).unwrap(), b"7");
+        for bad in ["if", "x=y", "$cmd", "cmd; echo"] {
+            assert!(simple::parse(&input.replacen("cmd", bad, 1), &args).is_none());
+        }
+        assert!(simple::parse(&input.replace("'\n#", "'suffix\n#"), &args).is_none());
+        assert!(simple::parse(&input.replace("# tail", "echo other"), &args).is_none());
+    }
 
     #[test]
     fn full_paste_preserves_captures_and_trailing_controls() {

@@ -1038,6 +1038,63 @@ static int read_paste(WORD_LIST *args) {
   return ble_read_paste(args != NULL, dst, save_paste_packet);
 }
 
+struct simple_output {
+  SHELL_VAR *header;
+  ARRAY *table[3];
+  long count;
+};
+extern int32_t ble_simple_batch(const char *, size_t, const char **, void *,
+                               bool (*)(void *, const char *, const unsigned char **, const size_t *));
+
+static bool save_simple(void *ctx, const char *header, const unsigned char **data, const size_t *sizes) {
+  struct simple_output *out = ctx;
+  /* A fresh parse reserves dense empty rows. Check all three destinations
+     before writing only the nonempty records from the CLI's table builder. */
+  for (int k = 0; k < 3; ++k) {
+    struct parse_cursor cells = parse_cursor_at(out->table[k], out->count - 1);
+    for (long i = out->count; i--;)
+      if (!parse_cell_empty(&cells, i)) return false;
+    long n = 0;
+    for (size_t j = 0; j < sizes[k]; ++j) n += !data[k][j];
+    if (n > out->count || (sizes[k] && data[k][sizes[k]-1])) return false;
+  }
+  if (!bind_variable_value(out->header, (char *)header, 0)) return false;
+  for (int k = 0; k < 3; ++k) {
+    long i = 0;
+    for (size_t j = 0; j < sizes[k]; ++i) {
+      char *value = (char *)data[k] + j;
+      if (*value) array_insert(out->table[k], i, value);
+      j += strlen(value) + 1;
+    }
+  }
+  return true;
+}
+
+static int simple_batch(WORD_LIST *args) {
+  SHELL_VAR *src = var_lookup("text", shell_variables);
+  struct simple_output out = { .header = var_lookup("_ble_local_simple_header", shell_variables) };
+  if (!local_scalar(src) || !local_scalar(out.header) || out.header->context != variable_context ||
+      *out.header->value || echo_command_at_execute || function_trace_mode || debugging_mode ||
+      unbound_vars_is_error || mark_modified_vars || match_ignore_case ||
+      strcmp(nl_langinfo(CODESET), "UTF-8") || !ordinary_rematch() ||
+      !plain_setting("bleopt_native_backend", "auto") || !plain_setting("_ble_syntax_scope_status", "ready") ||
+      !args || !args->word || !decimal_offset(args->word->word, &out.count) ||
+      out.count < 256 || out.count > 262144) return 1;
+  static const char *const names[] = {"_ble_syntax_stat", "_ble_syntax_tree", "_ble_syntax_attr"};
+  for (int k = 0; k < 3; ++k) {
+    SHELL_VAR *v = var_lookup(names[k], shell_variables);
+    out.table[k] = copyable_array(v);
+    if (!out.table[k] || local_p(v) || array_num_elements(out.table[k]) != out.count) return 1;
+  }
+  const char *words[256];
+  size_t n = 0;
+  for (args = args->next; args; args = args->next) {
+    if (!args->word || n == 256) return 1;
+    words[n++] = args->word->word;
+  }
+  return ble_simple_batch(src->value, n, words, &out, save_simple);
+}
+
 extern bool ble_unpack_paste(unsigned char *, size_t, void *,
                              bool (*)(void *, const char *, const char *, const char *));
 
@@ -1935,6 +1992,7 @@ static int visible_global(WORD_LIST *args) {
   if (!strcmp(args->word->word, "--paint-group")) return paint_group(args->next);
   if (!strcmp(args->word->word, "--word-colors")) return word_colors(args->next);
   if (!strcmp(args->word->word, "--label")) return trace_label(args->next);
+  if (!strcmp(args->word->word, "--simple-batch")) return simple_batch(args->next);
   if (!strcmp(args->word->word, "--unpack-paste")) return unpack_paste(args->next);
   if (!strcmp(args->word->word, "--read-paste")) return read_paste(args->next);
   if (!strcmp(args->word->word, "--literal-groups")) return literal_groups(args->next);
@@ -2026,6 +2084,7 @@ static char *doc[] = {"Succeed when NAME is a directly visible, ordinary global 
                       "--paint-group ENDS COLOR or --paint-group ENDS \"KIND WIDTH\" quoted paints a literal group.",
                       "--word-colors FIRST LAST BEGIN END paints syntax words in the second color layer.",
                       "--label stages plain text and palette lookups for a short ASCII label.",
+                      "--simple-batch parses an initial literal command span into blank syntax tables.",
                       "--unpack-paste extracts a complete text packet and its replay header.",
                       "--read-paste [codes] reads a terminal packet with a replayable byte backup.",
                       "--literal-groups MODE CMD ARG COND FUNC VAL VAR ARGV PAT FOR1 FOR2 CASE2 groups literal words.",
@@ -2058,7 +2117,7 @@ struct builtin BLE_SCOPE_STRUCT = {
   " | --parse-slice delimiter|word|operand|completed | --parse-tail OFFSET|resumed | --parse-slice reference|operator | --same-source-word | --word-slice bounds|node"
 #endif
 #ifdef BLE_SCOPE_ARRAYS
-  " | --copy-cells SRC DST [SIZE [MAX_OLD_SIZE | BEGIN END COUNT]] | --template-queries saved|check|paint | --parameter-face NAME MODE | --quoted-literal | --word-value WORD [grouped|list] | --word-defs [NAME ...] | --word-ifs [NAME ...] | --label | --unpack-paste | --read-paste [codes] | --literal-groups MODE CMD ARG COND FUNC VAL VAR ARGV PAT FOR1 FOR2 CASE2 | --word-plan KIND [ARG ARGV ARGE VAR] | --tree-links | --paint-group ENDS COLOR [quoted] | --word-colors FIRST LAST BEGIN END | --word-match path|simple WORD|noglob WORD|expanded WORD | --quoted-word-match path|simple WORD|noglob WORD"
+  " | --copy-cells SRC DST [SIZE [MAX_OLD_SIZE | BEGIN END COUNT]] | --template-queries saved|check|paint | --parameter-face NAME MODE | --quoted-literal | --word-value WORD [grouped|list] | --word-defs [NAME ...] | --word-ifs [NAME ...] | --label | --simple-batch SIZE CTX ARGS | --unpack-paste | --read-paste [codes] | --literal-groups MODE CMD ARG COND FUNC VAL VAR ARGV PAT FOR1 FOR2 CASE2 | --word-plan KIND [ARG ARGV ARGE VAR] | --tree-links | --paint-group ENDS COLOR [quoted] | --word-colors FIRST LAST BEGIN END | --word-match path|simple WORD|noglob WORD|expanded WORD | --quoted-word-match path|simple WORD|noglob WORD"
   " | --local-shadow NAME | --literal-readers NAME ... | --plan-handlers NAME ... | --confirm-prefix PREFIX | --pack-files | --layout-frame ARGS | --prepare-layout-tail | --shift-layout-rows | --skip-empty-parse-cells | --save-parse-tail"
   " | --dense-color-buffers | --write-color-range [full]"
 #ifndef BLE_FORWARD_ONLY_ARRAY

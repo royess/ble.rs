@@ -5714,6 +5714,18 @@ function ble/syntax/parse/.native {
         [[ ! $_ble_local_simple_skip ]] || return 1
       fi
     fi
+    if ((i==0&&i2==iN&&tchild==-1&&ilook==1&&inest==-1&&tprev==-1)) &&
+        [[ $encoding == utf8 && ${_ble_syntax_scope_status-} == ready && $- != *[aeuTx]* ]] &&
+        ! shopt -q localvar_inherit 2>/dev/null && local _ble_local_simple_header=; then
+      if builtin ble/builtin/visible-global --simple-batch "$iN" "$ctx" "${args[@]}" 2>/dev/null; then
+        ble/syntax/parse/.read-native "$_ble_local_simple_header"
+        return "$?"
+      elif (($?==2)); then
+        # The same Rust scanner found no sufficiently long simple prefix.
+        return 1
+      fi
+    fi
+    [[ ${2-} != builtin-only ]] || return 1
   elif [[ $op == quoted-argument ]]; then
     args=("$inest" "$tprev" "$CTX_ARGI" "$ATTR_QDEL" "$CTX_QUOT" "${_ble_syntax_bash_chars[CTX_QUOT]}")
   elif [[ $op == quoted ]]; then
@@ -5732,20 +5744,23 @@ function ble/syntax/parse/.native {
 
 function ble/syntax/parse/.read-native {
   local header rex='^syntax-v1 ([0-9]+) ([0-9]+) (-?[0-9]+) ([0-9]+) (-?[0-9]+) (-?[0-9]+)$'
-  IFS= builtin read -r header && [[ $header =~ $rex ]] || return 1
+  if (($#)); then header=$1; else IFS= builtin read -r header || return 1; fi
+  [[ $header =~ $rex ]] || return 1
   local len=${BASH_REMATCH[1]} next_ctx=${BASH_REMATCH[2]} child=${BASH_REMATCH[3]}
   local look=${BASH_REMATCH[4]} first=${BASH_REMATCH[5]} last=${BASH_REMATCH[6]}
   ((len>0&&i+len<=i2)) || return 1
-  builtin mapfile -d '' -t -n "$len" -O "$i" _ble_syntax_stat &&
-    builtin mapfile -d '' -t -n "$len" -O "$i" _ble_syntax_tree &&
-    builtin mapfile -d '' -t -n "$len" -O "$i" _ble_syntax_attr &&
-    IFS= builtin read -r header && [[ $header == end-syntax-v1 ]] || {
-      # The dirty span was empty on entry. Restore it before Bash retries.
-      ble/array#fill-range _ble_syntax_stat "$i" "$((i+len))" ''
-      ble/array#fill-range _ble_syntax_tree "$i" "$((i+len))" ''
-      ble/array#fill-range _ble_syntax_attr "$i" "$((i+len))" ''
-      return 1
-    }
+  if ((!$#)); then
+    builtin mapfile -d '' -t -n "$len" -O "$i" _ble_syntax_stat &&
+      builtin mapfile -d '' -t -n "$len" -O "$i" _ble_syntax_tree &&
+      builtin mapfile -d '' -t -n "$len" -O "$i" _ble_syntax_attr &&
+      IFS= builtin read -r header && [[ $header == end-syntax-v1 ]] || {
+        # The dirty span was empty on entry. Restore it before Bash retries.
+        ble/array#fill-range _ble_syntax_stat "$i" "$((i+len))" ''
+        ble/array#fill-range _ble_syntax_tree "$i" "$((i+len))" ''
+        ble/array#fill-range _ble_syntax_attr "$i" "$((i+len))" ''
+        return 1
+      }
+  fi
   ((first>=0)) && ble/syntax/wrange#update _ble_syntax_word_ "$first" "$last"
   i=$((i+len)) ctx=$next_ctx tchild=$child ilook=$look
 }
@@ -5911,6 +5926,8 @@ function ble/syntax/parse/.template-grammar {
   local actual="${!_ble_syntax_context_proc[*]}|${_ble_syntax_context_proc[*]}|${!_ble_syntax_context_end[*]}|${_ble_syntax_context_end[*]}"
   if [[ $1 == initialize ]]; then _ble_syntax_template_grammar=$actual
   elif [[ $actual != "$_ble_syntax_template_grammar" ]]; then return 1
+  elif [[ $1 == simple ]]; then
+    builtin ble/builtin/visible-global --plan-handlers "${_ble_syntax_plan_handler_names[@]}" 2>/dev/null
   elif [[ $1 == plan ]]; then ble/syntax/parse/.stock-handlers
   else ble/syntax/parse/.value-handlers; fi
 }
@@ -6520,7 +6537,18 @@ function ble/syntax/parse {
 #%if !release
   local debug_p1
 #%end
-  for ((i=i1;i<iN;)); do
+  i=$i1
+  # A fresh multiline literal can fill the whole buffer below the CLI
+  # threshold. Only try it with the loaded adapter and stock handlers.
+  if ((_ble_bash>=40400&&i==0&&j2==0&&i2==iN&&iN>=256&&iN<1024&&ctx==CTX_CMDX)) &&
+      [[ ${_ble_syntax_scope_status-} == ready && $bleopt_native_backend == auto &&
+         $_ble_syntax_lang == bash && ! $bleopt_syntax_debug && $- != *[aeuTx]* &&
+         $_ble_syntax_bash_histc12 == '!^' && $text == *\'*$'\n'* ]] &&
+      ! shopt -q nocasematch && ble/syntax/parse/.indexed-grammar &&
+      ble/syntax/parse/.template-grammar simple; then
+    ble/syntax/parse/.native simple builtin-only || i=$i1
+  fi
+  for ((;i<iN;)); do
     # A user variable loader may switch character units or collation. Every
     # existing hint and frame was computed with the old locale and offsets.
     if [[ $native && ( $_ble_local_native_ctype != "${LC_ALL:-${LC_CTYPE:-${LANG:-C}}}" ||

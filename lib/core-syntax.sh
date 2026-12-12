@@ -9447,6 +9447,7 @@ _ble_syntax_declaration_readers=(
   ble/syntax/highlight/vartype ble/progcolor/eval-word
   ble/syntax:bash/simple-word/reconstruct-incomplete-word
   ble/syntax:bash/simple-word/eval/.cache-update ble/syntax:bash/simple-word/eval/.cache-save
+  ble/syntax:bash/simple-word/eval/.cache-clear ble/string#quote-words ble/gdict#set ble/dict#set
   ble/syntax:bash/simple-word/is-simple ble/syntax:bash/simple-word/eval/.impl
   ble/progcolor/highlight-filename/.pathspec-by-name.wattr
   ble/progcolor/highlight-filename/.pathspec.wattr
@@ -9464,8 +9465,8 @@ function ble/highlight/layer:syntax/word/.stock-declarations {
     builtin test "$def" = "$_ble_syntax_declaration_defs"
 }
 
-# The first occurrence uses the normal painter and fills both evaluation
-# caches. Only reuse a successful empty expansion for the current shell state.
+# Only reuse a successful empty expansion for the current shell state.
+# A verified empty scalar has one quoted field and no pathname to paint.
 function ble/highlight/layer:syntax/word/.empty-argument {
   local name=${word:2:${#word}-3} count=1
   if [[ $name == [1-9@] ]]; then
@@ -9482,6 +9483,20 @@ function ble/highlight/layer:syntax/word/.empty-argument {
   if [[ $_ble_syntax_bash_simple_eval_hash != "$-:${BASHOPTS-}:$_ble_edit_lineno:$_ble_textarea_version:$PWD" ||
         ${_ble_syntax_bash_simple_eval[x$word]-} != "$expected" ]]; then
     [[ $wattr == - ]] || return 1
+    if [[ $name != [1-9@] && ${_ble_syntax_bash_simple_eval_full@a} == A &&
+          :$highlight_eval_opts: != *:limit=[0-]* ]] &&
+        local _ble_local_word_value= 2>/dev/null &&
+        builtin ble/builtin/visible-global --word-value "$word" 2>/dev/null &&
+        [[ ! $_ble_local_word_value ]]; then
+      ble/syntax:bash/simple-word/eval/.cache-update
+      if [[ ! ${_ble_syntax_bash_simple_eval[x$word]+set} &&
+            ! ${_ble_syntax_bash_simple_eval_full[x$word]+set} ]]; then
+        local ext=0
+        ble/syntax:bash/simple-word/eval/.cache-save "$word" 0 ''
+        [[ ${_ble_syntax_bash_simple_eval[x$word]-} == "$expected" ]]
+        return "$?"
+      fi
+    fi
     ble/progcolor/word:default
     [[ ${node[4]} == d && ${_ble_syntax_bash_simple_eval[x$word]-} == "$expected" ]] || return 1
   fi
@@ -9582,7 +9597,7 @@ function ble/highlight/layer:syntax/word/.literal-groups {
         continue
       fi
       # Rust returns the width of NAME= in place of the node offset.
-      # Only simple leaf nodes can appear in these groups.
+      # Each cell has one node, possibly linked to an earlier bracket expression.
       prefix=$nofs nofs=0
       if [[ $prefix == 0 && $word != '$'[1-9] ]]; then
         [[ $bleopt_highlight_filename ]] && ! ble/decode/has-input || continue

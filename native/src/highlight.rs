@@ -190,12 +190,39 @@ fn condition_group(word: &str) -> Option<&str> {
         })
     {
         Some(word)
-    } else if word.contains(['*', '?'])
-        && word.bytes().all(|c| c.is_ascii_alphanumeric() || b"_./+@:*?-".contains(&c))
-    {
-        Some("*")
     } else {
-        None
+        // Only static globs. Reject incomplete classes, nested POSIX
+        // classes and expansions, which still need the shell painter.
+        let mut pattern = false;
+        let mut bytes = word.bytes();
+        while let Some(c) = bytes.next() {
+            match c {
+                b'*' | b'?' => pattern = true,
+                b'$' => {
+                    // ANSI-C quoted whitespace is literal even next to a glob.
+                    if !matches!(
+                        (bytes.next(), bytes.next(), bytes.next(), bytes.next()),
+                        (Some(b'\''), Some(b'\\'), Some(b'n' | b't'), Some(b'\''))
+                    ) {
+                        return None;
+                    }
+                }
+                b'[' => {
+                    let mut member = false;
+                    loop {
+                        match bytes.next()? {
+                            b']' if member => break,
+                            b if b.is_ascii_alphanumeric() || b == b'_' => member = true,
+                            _ => return None,
+                        }
+                    }
+                    pattern = true;
+                }
+                b if b.is_ascii_alphanumeric() || b"_./+@:-".contains(&b) => {}
+                _ => return None,
+            }
+        }
+        pattern.then_some("*")
     }
 }
 
@@ -370,8 +397,10 @@ fn literal_groups(
             remaining = true;
             continue;
         }
-        if !assignment.is_empty() && index == 0 && leaf {
-            let key = if kind == assignment {
+        // A bracket pattern can have a child ending earlier. Updating the
+        // last field of this single-node cell preserves that child link.
+        if !assignment.is_empty() && index == 0 {
+            let key = if kind == assignment && leaf {
                 assignment_group(word)
             } else if kind == condition {
                 condition_group(word).map(|value| (0, value))
@@ -1115,7 +1144,13 @@ mod tests {
     fn condition_groups_keep_dynamic_patterns_in_the_shell() {
         assert_eq!(condition_group("$_ble_keymap"), Some("$_ble_keymap"));
         assert_eq!(condition_group("*/vi:?"), Some("*"));
-        for word in ["$_", "$?", "$PATH", "$a*", "a[b]*", "$a[0]", "${a}", "$1x"] {
+        for word in ["a[b]*", "vi_[xs]map", "[12][ab]", r"*$'\n'*"] {
+            assert_eq!(condition_group(word), Some("*"));
+        }
+        for word in [
+            "$_", "$?", "$PATH", "$a*", "a[$b]*", "$a[0]", "${a}", "$1x", "[", "[]", "[a-z]",
+            "[[:alpha:]]", "vi_[a", "a]b*",
+        ] {
             assert_eq!(condition_group(word), None, "{word}");
         }
     }

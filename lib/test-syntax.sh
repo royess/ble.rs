@@ -1164,7 +1164,7 @@ if ((_ble_bash>=40400)); then
   ble/test/end-section
 fi
 
-ble/test/start-section 'ble/syntax/highlight' 62
+ble/test/start-section 'ble/syntax/highlight' 64
 
 # Exercise the in-process tables directly as well as through the normal
 # composer. A late malformed cell must not install a partially painted frame.
@@ -1501,6 +1501,20 @@ ble/test/start-section 'ble/syntax/highlight' 62
       expected=$(snapshot bash "$input")
       ble/test '[[ $(snapshot auto "$input") == "$expected" ]]'
     )
+  )
+
+  (
+    # A bracket child ends before the containing pattern. Keep its links,
+    # and leave dynamic classes and quoted parameters to their live bindings.
+    function ble/decode/has-input { return 1; }
+    ble/string#repeat $'[[ $key == vi_[xs]map || $key == *$\'\\n\'* || $key == a[$class]* ]]\necho "$bletest_missing" "$bletest_missing" "$ext"\n' 14
+    input=$ret
+    class=x
+    expected=$(snapshot bash "$input")
+    ble/test '[[ $(snapshot auto "$input") == "$expected" ]]'
+    bletest_missing=GNUmakefile
+    expected=$(snapshot bash "$input")
+    ble/test '[[ $(snapshot auto "$input") == "$expected" ]]'
   )
 
   # A closing bracket inside a nested or quoted subscript must not start

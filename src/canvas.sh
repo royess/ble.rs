@@ -2738,8 +2738,11 @@ function ble/textmap#update/.can-use-short {
   if [[ -s $1 ]]; then : >| "$1"; return 1; fi
   ((dbeg==0&&dend0==0&&dend==iN)) && [[ ${ble_textarea_short_locale+set} && $text == *$'\n'* && $- != *[Tx]* ]] &&
     ! shopt -q extdebug && builtin test "$_ble_util_rex_isprint" = '^[ -~]+' || return 1
+  if [[ :${opts-}: == *:relative:* ]]; then
+    ble/textmap#update/.can-use-relative || return 1
+  fi
   if ! ble/textmap#update/.is-native-ascii "$text"; then
-    ble/textmap#update/.has-dense-unicode "$text" "$iN" &&
+    { ((iN>=1024)) || ble/textmap#update/.has-dense-unicode "$text" "$iN"; } &&
       ! builtin shopt -q localvar_inherit 2>/dev/null &&
       "$_ble_base/bin/ble-native" layout --here-string compact-check <<< "$text" &>/dev/null &&
       ble/textmap#update/.can-use-graphemes "$1" mixed && _ble_local_short_graphemes=1
@@ -2751,10 +2754,34 @@ function ble/textmap#update/.can-use-short {
   for ((boundary=256;boundary<iN;boundary+=256)); do
     # A printable run ending at the boundary invokes the grapheme extender
     # when the next window starts with a tab or newline.
-    [[ ${text:boundary:1} != [$'\t\n'] || ${text:boundary-1:1} == [$'\t\n'] ]] || return 1
+    if [[ ${text:boundary:1} == [$'\t\n'] && ${text:boundary-1:1} != [$'\t\n'] ]]; then
+      [[ :${opts-}: == *:relative:* ]] && ((iN>=1024)) &&
+        ble/textmap#update/.can-use-graphemes "$1" mixed || return 1
+      _ble_local_short_graphemes=ascii
+      break
+    fi
   done
   ble/textmap#update/.short-functions layout _ble_local_defs &&
     builtin test "$_ble_local_defs" = "$_ble_textmap_short_layout"
+}
+
+# A right prompt reserves columns on every row. Only batch the cursor
+# movements when their terminal capabilities can be read without callbacks.
+function ble/textmap#update/.can-use-relative {
+  [[ $- != *[aeu]* && ! -o errtrace ]] && ! builtin shopt -q nocasematch &&
+    ! builtin shopt -q localvar_inherit 2>/dev/null || return 1
+  if ! builtin type -t ble/builtin/visible-global &>/dev/null; then
+    ((iN>=1024)) && ble/textmap#update/.enable-scope || return 1
+  fi
+  builtin compgen -A arrayvar -X '!_ble_syntax_scope_loaded' -- _ble_syntax_scope_loaded &>/dev/null &&
+    [[ $(builtin help -s ble/builtin/visible-global 2>/dev/null) == *' | --passive-reads [NAME ...] | '* ]] &&
+    builtin ble/builtin/visible-global --passive-reads _ble_term_cub _ble_term_cud _ble_term_ech \
+      _ble_term_cr _ble_term_el _ble_term_nl _ble_string_prototype cols _ble_syntax_scope_status _ble_textmap_width_functions 2>/dev/null &&
+    [[ $_ble_syntax_scope_status == ready ]] &&
+    builtin test "$_ble_textmap_width_functions"$'\nbuiltin' = "$(ble/textmap#update/.width-functions
+      builtin type -t mapfile)" &&
+    { [[ $_ble_term_ech ]] || { ((cols>=2 && cols<=65535 && ${#_ble_string_prototype}>=cols)) &&
+        [[ ${_ble_string_prototype::cols} != *[!\ ]* ]]; }; }
 }
 
 function ble/textmap#update/.is-native-ascii {
@@ -2895,7 +2922,11 @@ function ble/textmap#update/.resolve-widths {
 function ble/textmap#update/.native {
   local span=${text:dbeg} size=$((iN-dbeg)) _ble_local_stock_clusters=
   local -a widths=()
-  if ! ble/textmap#update/.is-native-ascii "$span"; then
+  if [[ ${_ble_local_short_graphemes-} == ascii ]]; then
+    # Replay the scalar grapheme lookups at chunk boundaries before rendering.
+    local -a _ble_local_pending_widths=()
+    ble/textmap#update/.resolve-widths || return 1
+  elif ! ble/textmap#update/.is-native-ascii "$span"; then
     [[ $_ble_util_locale_encoding == UTF-8 ]] && ((_ble_unicode_GraphemeCluster_ucs4len==1)) || return 1
     # Query the editor's character tables once per distinct non-ASCII scalar.
     local -a codes
@@ -2986,6 +3017,9 @@ function ble/textmap#update/.native {
   local erase1=${_ble_term_ech//'%d'/1} newline=$_ble_term_el$_ble_term_nl
   local -a _ble_local_layout_args=("$cols" "$x" "$y" "$((xenl!=0))" "$it" "$dbeg"
     "$newline" "$_ble_term_cr" "${erase1:- }" "${widths[@]}")
+  if [[ :$opts: == *:relative:* ]]; then
+    _ble_local_layout_args=(--relative "$_ble_term_cub" "${_ble_term_cud//'%d'/1}" "$_ble_term_ech" "${_ble_local_layout_args[@]}")
+  fi
   local _ble_local_writer='builtin printf %s "$span" | "$_ble_base/bin/ble-native" layout "${_ble_local_layout_args[@]}"'
   if ((size<1024)); then
     _ble_local_writer='"$_ble_base/bin/ble-native" layout --here-string "${_ble_local_layout_args[@]}" <<< "$span"'
@@ -3099,8 +3133,8 @@ function ble/textmap#update {
 
   local i=$dbeg extend chunk chunk_beg=0 chunk_end=0 native_suffix= _ble_local_short_graphemes=
   if ((dend-dbeg>=128&&iN-dend<=dend-dbeg&&_ble_bash>=40400)) &&
-      [[ $bleopt_native_backend == auto && :$opts: != *:relative:* && -x $_ble_base/bin/ble-native ]] &&
-      { ((dend-dbeg>=1024)) || {
+      [[ $bleopt_native_backend == auto && -x $_ble_base/bin/ble-native ]] &&
+      { { [[ :$opts: != *:relative:* ]] && ((dend-dbeg>=1024)); } || {
         builtin trap -p DEBUG RETURN ERR CHLD >| "$_ble_base_run/$$.$BASHPID.layout-traps" &&
           ble/textmap#update/.can-use-short "$_ble_base_run/$$.$BASHPID.layout-traps"
       }; } && ble/textmap#update/.native; then
@@ -3109,7 +3143,7 @@ function ble/textmap#update {
         ! builtin declare -p _ble_textmap_native_layout &>/dev/null; then
       _ble_textmap_native_layout=(1)
     fi
-    if ((dend-dbeg<1024)) && [[ ! $_ble_local_short_graphemes ]]; then
+    if { ((dend-dbeg<1024)) || [[ :$opts: == *:relative:* ]]; } && [[ $_ble_local_short_graphemes != 1 ]]; then
       ble/array#reserve-prototype "$iN"
       ble_textarea_short_locale=${LC_ALL:-${LC_CTYPE:-${LANG:-C}}}
       # The next render callback can inspect the last printable run.

@@ -327,6 +327,37 @@ fn width_plan(text: &str, args: &[OsString], output: &mut impl Write) -> io::Res
     writeln!(output, "width-plan-v2:{}", seen.len())
 }
 
+// ble.sh stores parameterized terminal capabilities with literal %d slots.
+fn append_parameter(output: &mut Vec<u8>, mut capability: &[u8], count: usize) {
+    while let Some(i) = capability.windows(2).position(|s| s == b"%d") {
+        output.extend_from_slice(&capability[..i]);
+        write!(output, "{count}").unwrap(); // Vec writes are infallible
+        capability = &capability[i + 2..];
+    }
+    output.extend_from_slice(capability);
+}
+
+struct RelativeMotion<'a> {
+    left: &'a [u8],
+    down: &'a [u8],
+    erase: &'a [u8],
+}
+
+impl RelativeMotion<'_> {
+    fn newline(&self, glyph: &mut Vec<u8>, column: usize, columns: usize) {
+        let remaining = columns - column;
+        let from = if self.erase.is_empty() {
+            glyph.resize(glyph.len() + remaining, b' ');
+            columns
+        } else {
+            append_parameter(glyph, self.erase, remaining);
+            column
+        };
+        append_parameter(glyph, self.left, from);
+        glyph.extend_from_slice(self.down);
+    }
+}
+
 pub fn run(args: &[OsString]) -> io::Result<()> {
     let mut text = String::new();
     io::stdin().read_to_string(&mut text)?;
@@ -351,6 +382,17 @@ pub fn run(args: &[OsString]) -> io::Result<()> {
         width_plan(&text, &args[1..], &mut output)?;
         return output.flush();
     }
+    let (relative, args) = match args {
+        [flag, left, down, erase, rest @ ..] if flag == "--relative" => (
+            Some(RelativeMotion {
+                left: left.as_encoded_bytes(),
+                down: down.as_encoded_bytes(),
+                erase: erase.as_encoded_bytes(),
+            }),
+            rest,
+        ),
+        _ => (None, args),
+    };
     let [cols, x, y, xenl, tab, offset, newline, cr, erase1, width_args @ ..] = args else {
         return Err(invalid());
     };
@@ -362,6 +404,20 @@ pub fn run(args: &[OsString]) -> io::Result<()> {
     let xenl = number(xenl)? != 0;
     let newline = newline.as_encoded_bytes();
     let cr = cr.as_encoded_bytes();
+    let wrap = |glyph: &mut Vec<u8>, column: usize| {
+        if let Some(motion) = &relative {
+            if column != 0 {
+                append_parameter(glyph, motion.left, column);
+            }
+            glyph.extend_from_slice(motion.down);
+            true
+        } else {
+            if xenl {
+                glyph.extend_from_slice(cr);
+            }
+            xenl
+        }
+    };
     let erase1 = erase1.as_encoded_bytes();
     if cols < 2 || x >= cols || cols > 65535 || !(1..=256).contains(&tab) {
         return Err(invalid());
@@ -385,7 +441,12 @@ pub fn run(args: &[OsString]) -> io::Result<()> {
         let mut wrapping = 0;
         match c {
             '\n' => {
-                glyphs.extend_from_slice(newline);
+                if let Some(motion) = &relative {
+                    motion.newline(&mut glyphs, x, cols);
+                    changed = true;
+                } else {
+                    glyphs.extend_from_slice(newline);
+                }
                 plain.extend_from_slice(newline);
                 y += 1;
                 x = 0;
@@ -394,10 +455,7 @@ pub fn run(args: &[OsString]) -> io::Result<()> {
                 plain.extend_from_slice(&spaces);
                 if x + 1 >= cols {
                     glyphs.push(b' ');
-                    if xenl {
-                        glyphs.extend_from_slice(cr);
-                        changed = true;
-                    }
+                    changed = wrap(&mut glyphs, x);
                     y += 1;
                     x = 0;
                 } else {
@@ -417,9 +475,7 @@ pub fn run(args: &[OsString]) -> io::Result<()> {
                 if x + width > cols {
                     // Width two at the last column: clear the spare cell, then wrap.
                     glyphs.extend_from_slice(erase1);
-                    if xenl {
-                        glyphs.extend_from_slice(cr);
-                    }
+                    wrap(&mut glyphs, cols);
                     y += 1;
                     x = 0;
                     changed = true;
@@ -434,10 +490,7 @@ pub fn run(args: &[OsString]) -> io::Result<()> {
                 plain.extend_from_slice(base);
                 x += width;
                 if x == cols {
-                    if xenl {
-                        glyphs.extend_from_slice(cr);
-                        changed = true;
-                    }
+                    changed |= wrap(&mut glyphs, x);
                     y += 1;
                     x = 0;
                 }
@@ -470,6 +523,21 @@ pub fn run(args: &[OsString]) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn relative_newlines_erase_only_the_editable_columns() {
+        let mut motion = RelativeMotion {
+            left: b"L%d",
+            down: b"D",
+            erase: b"E%d/%d",
+        };
+        let mut out = Vec::new();
+        motion.newline(&mut out, 2, 5);
+        motion.newline(&mut out, 0, 5);
+        motion.erase = b"";
+        motion.newline(&mut out, 2, 5);
+        assert_eq!(out, b"E3/3L2DE5/5L0D   L5D");
+    }
 
     #[test]
     fn compact_layout_declines_isolated_marks_before_planning_widths() {

@@ -643,7 +643,7 @@ ble/test/end-section
 
 #------------------------------------------------------------------------------
 
-ble/test/start-section 'ble/canvas/textmap' 62
+ble/test/start-section 'ble/canvas/textmap' 65
 
 function ble/test:canvas/textmap {
   local text=$1
@@ -655,7 +655,7 @@ function ble/test:canvas/textmap {
   _ble_textmap_dbeg=0
   _ble_textmap_dend=${#text}
   _ble_textmap_dend0=0
-  ble/textmap#update "$text"
+  ble/textmap#update "$text" "${2-}"
   [[ :$opts: == *:stderr:* ]] &&
     declare -p _ble_textmap_pos >&2
 }
@@ -667,6 +667,34 @@ function ble/test:canvas/textmap {
   ble/test 'ble/textmap#getxy.out 12; ret=$x,$y' ret='0,2'
   ble/test 'ble/textmap#getxy.out 17; ret=$x,$y' ret='5,2'
 )
+
+# A right prompt must survive both an explicit newline and a soft wrap.
+# Compare every glyph and position, including a Tab in the final column.
+if ((_ble_bash>=40400)) && [[ -x $_ble_base/bin/ble-native ]] &&
+    { [[ ${_ble_syntax_scope_status-} == ready ]] || ble/syntax/.enable-native-scope; }; then (
+  function relative-layout {
+    local bleopt_native_backend=$1 _ble_term_cub='left(%d,%d)' _ble_term_cud='down(%d)' _ble_term_ech=$2
+    local ble_textarea_short_locale= ble_textarea_native_plain_beg=-1
+    local -a ble_textarea_native_plain=()
+    COLUMNS=5 ble/test:canvas/textmap "$input" relative
+    result=$(builtin declare -p _ble_textmap_pos _ble_textmap_glyph _ble_textmap_ichg x y BASH_REMATCH)
+    route=$ble_textarea_native_plain_beg
+  }
+  ble/string#repeat $'abcd\t!\n\nabcdefgh' 120
+  input=$ret
+  for clear in 'erase(%d)' ''; do
+    relative-layout bash "$clear"; expected=$result
+    relative-layout auto "$clear"
+    ble/test 'builtin test "$result" = "$expected" && [[ $route == 0 ]]'
+  done
+  # The scalar layout checks the next grapheme when a printable run fills
+  # its 256-character window and the following character is a newline.
+  ble/string#repeat x 256
+  input=$ret$'\n'$input
+  relative-layout bash 'erase(%d)'; expected=$result
+  relative-layout auto 'erase(%d)'
+  ble/test 'builtin test "$result" = "$expected"'
+); fi
 
 # A cached suffix changes screen rows when the preceding edit moves the
 # cursor vertically, even when its columns and wrapping already agree.

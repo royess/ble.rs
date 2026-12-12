@@ -155,6 +155,8 @@ SCENARIOS = {
     "cd": (b"cd wide\r", b"BENCH-wide>"),
     "ls": (b"ls wide\r", b"file09999.*" + PROMPT),
 }
+# Exercise the same input with fewer columns available for editing.
+SCENARIOS.update({case + "-rprompt": SCENARIOS[case] for case in ("python-c-short", "python-c", "python-c-double")})
 
 
 def wait_for(fd, pattern, *, timeout=60):
@@ -247,6 +249,8 @@ def write_all(fd, data):
 
 def measure(work, home, build, scenario, backend=None, *, phases=None):
     init = f"PS1='START>'\nsource {shlex.quote(str(build))} --norc || exit 1\n"
+    if scenario.endswith("-rprompt"):
+        init += "bleopt prompt_rps1=right || exit 1\n"
     if backend is not None:
         init += f"bleopt native_backend={backend} || exit 1\n"
     if phases is not None:

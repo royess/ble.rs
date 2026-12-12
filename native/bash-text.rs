@@ -359,10 +359,26 @@ fn word_regex_slot(pattern: &[u8]) -> Option<u32> {
     const QUOTED: &[u8] = br#"^(\\.|'[^']*'|\$'([^'\]|\\.)*'|\$?"([^$"`\!]|\\.|"#;
     const PARAM: &[u8] = br#"\$([-*@#?$!0_]|[1-9][0-9]*|[_a-zA-Z][_a-zA-Z0-9]*)|\$\{(#?[-*@#?$!0]|[#!]?([1-9][0-9]*|[_a-zA-Z][_a-zA-Z0-9]*))\}"#;
     const SPECIAL: &[u8] = b" \t\n;|&()<>$\"`\\'^!]";
-    let rest = pattern
-        .strip_prefix(QUOTED)
-        .and_then(|p| p.strip_prefix(PARAM))
-        .and_then(|p| p.strip_prefix(br#")*"|"#))?;
+    // Separator detection wraps a whole word in an optional capture.
+    // Only the matching stock separator suffixes may use that extra group.
+    let wrapped = pattern.starts_with(b"^((");
+    let rest = if wrapped {
+        pattern.strip_prefix(b"^(")?.strip_prefix(&QUOTED[1..])?
+    } else {
+        pattern.strip_prefix(QUOTED)?
+    };
+    let rest = rest.strip_prefix(PARAM)?.strip_prefix(br#")*"|"#)?;
+    if wrapped {
+        let class = rest.strip_prefix(PARAM)?.strip_prefix(br"|\[[!^]|[^")?;
+        let (sep, tail) = class.split_first()?;
+        return match (*sep, tail.strip_prefix(SPECIAL)?) {
+            (b':', b")+)?$") => Some(5),
+            (b':', b")+)?[:]") => Some(6),
+            (b',', b")+)?$") => Some(7),
+            (b',', b")+)?[,]") => Some(8),
+            _ => None,
+        };
+    }
     if let Some(end) = rest
         .strip_prefix(b"[^[?*")
         .and_then(|p| p.strip_prefix(SPECIAL))
@@ -377,8 +393,11 @@ fn word_regex_slot(pattern: &[u8]) -> Option<u32> {
     if class.strip_prefix(SPECIAL) == Some(b")+$") {
         return Some(3);
     }
-    match class.strip_prefix(b"/")?.strip_prefix(SPECIAL)? {
-        b")+/?|^/" | b")+[/]?|^[/]" => Some(4),
+    let (sep, tail) = class.split_first()?;
+    match (*sep, tail.strip_prefix(SPECIAL)?) {
+        (b'/', b")+/?|^/" | b")+[/]?|^[/]") => Some(4),
+        (b':', b")+[:]|^[:]") => Some(9),
+        (b',', b")+[,]|^[,]") => Some(10),
         _ => None,
     }
 }

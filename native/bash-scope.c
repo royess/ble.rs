@@ -347,7 +347,7 @@ static struct word_regex {
   char *pattern;
   char ctype[16], collate[16];
   regex_t regex;
-} word_regexes[4];
+} word_regexes[10];
 
 static void clear_word_regex(struct word_regex *entry) {
   if (entry->pattern) {
@@ -408,9 +408,10 @@ static int word_match(WORD_LIST *args, int cached) {
   if (!dest) return 1;
   char *word, *name = args->word->word;
   SHELL_VAR *pattern;
-  if (!args->next && !strcmp(name, "path")) {
+  int separated = cached && !strcmp(name, "separated");
+  if (!args->next && (separated || !strcmp(name, "path"))) {
     SHELL_VAR *tail = var_lookup("tail", shell_variables);
-    pattern = var_lookup("rex", shell_variables);
+    pattern = var_lookup(separated ? "rex_hascolon" : "rex", shell_variables);
     if (!local_scalar(tail) || !local_scalar(pattern)) return 1;
     word = tail->value;
   } else {
@@ -436,9 +437,22 @@ static int word_match(WORD_LIST *args, int cached) {
     if (!subject || regcomp(&temporary, pattern->value, REG_EXTENDED)) return 1;
     regex = &temporary;
   }
-  regmatch_t groups[10];
+  regmatch_t groups[11];
   size_t count = regex->re_nsub + 1;
-  int rc = count <= sizeof(groups)/sizeof(*groups)
+  int rc = 0;
+  if (separated) {
+    /* Bash only exposes the last match in the && pair. A failed head
+       clears BASH_REMATCH without evaluating the tail expression. */
+    SHELL_VAR *head = var_lookup("head", shell_variables);
+    SHELL_VAR *prefix = var_lookup("rex_nocolon", shell_variables);
+    if (!local_scalar(head) || !local_scalar(prefix) || strlen(head->value) > 4096) return 1;
+    uint32_t slot = ble_word_regex_slot(pattern->value);
+    if ((slot != 6 && slot != 8) || ble_word_regex_slot(prefix->value) != slot - 1) return 1;
+    regex_t *before = cached_word_regex(prefix->value, collate);
+    if (!before) return 1;
+    rc = regexec(before, head->value, 0, NULL, 0);
+  }
+  if (!rc) rc = count <= sizeof(groups)/sizeof(*groups)
     ? regexec(regex, subject, count, groups, 0) : REG_ESPACE;
   if (!cached) regfree(regex);
   if (cached && rc == REG_NOMATCH) {
@@ -2091,7 +2105,7 @@ static char *doc[] = {"Succeed when NAME is a directly visible, ordinary global 
                       "--word-plan KIND [ARG ARGV ARGE VAR] stages indexed words or command records.",
                       "--tree-links indexes syntax nodes and forward sibling links in a local array.",
                       "--dense-color-buffers checks all five dense arrays used for cached painting.",
-                      "--word-match path|simple WORD|noglob WORD|expanded WORD reuses compiled stock expressions during highlighting.",
+                      "--word-match path|separated|simple WORD|noglob WORD|expanded WORD reuses compiled stock expressions during highlighting.",
                       "--quoted-word-match path|simple WORD|noglob WORD matches standard EREs on long literals.",
                       "--skip-empty-parse-cells skips empty parser rows before the next live callback.",
                       "--save-parse-tail saves the unchanged suffix of the parser tables.",
@@ -2117,7 +2131,7 @@ struct builtin BLE_SCOPE_STRUCT = {
   " | --parse-slice delimiter|word|operand|completed | --parse-tail OFFSET|resumed | --parse-slice reference|operator | --same-source-word | --word-slice bounds|node"
 #endif
 #ifdef BLE_SCOPE_ARRAYS
-  " | --copy-cells SRC DST [SIZE [MAX_OLD_SIZE | BEGIN END COUNT]] | --template-queries saved|check|paint | --parameter-face NAME MODE | --quoted-literal | --word-value WORD [grouped|list] | --word-defs [NAME ...] | --word-ifs [NAME ...] | --label | --simple-batch SIZE CTX ARGS | --unpack-paste | --read-paste [codes] | --literal-groups MODE CMD ARG COND FUNC VAL VAR ARGV PAT FOR1 FOR2 CASE2 | --word-plan KIND [ARG ARGV ARGE VAR] | --tree-links | --paint-group ENDS COLOR [quoted] | --word-colors FIRST LAST BEGIN END | --word-match path|simple WORD|noglob WORD|expanded WORD | --quoted-word-match path|simple WORD|noglob WORD"
+  " | --copy-cells SRC DST [SIZE [MAX_OLD_SIZE | BEGIN END COUNT]] | --template-queries saved|check|paint | --parameter-face NAME MODE | --quoted-literal | --word-value WORD [grouped|list] | --word-defs [NAME ...] | --word-ifs [NAME ...] | --label | --simple-batch SIZE CTX ARGS | --unpack-paste | --read-paste [codes] | --literal-groups MODE CMD ARG COND FUNC VAL VAR ARGV PAT FOR1 FOR2 CASE2 | --word-plan KIND [ARG ARGV ARGE VAR] | --tree-links | --paint-group ENDS COLOR [quoted] | --word-colors FIRST LAST BEGIN END | --word-match path|separated|simple WORD|noglob WORD|expanded WORD | --quoted-word-match path|simple WORD|noglob WORD"
   " | --local-shadow NAME | --literal-readers NAME ... | --plan-handlers NAME ... | --confirm-prefix PREFIX | --pack-files | --layout-frame ARGS | --prepare-layout-tail | --shift-layout-rows | --skip-empty-parse-cells | --save-parse-tail"
   " | --dense-color-buffers | --write-color-range [full]"
 #ifndef BLE_FORWARD_ONLY_ARRAY

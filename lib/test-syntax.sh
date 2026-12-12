@@ -259,7 +259,7 @@ fi
 (
   if (( _ble_bash >= 40400 )) &&
       { [[ $_ble_syntax_scope_status == ready ]] || ble/syntax/.enable-native-scope; }; then
-    ble/test/start-section 'ble/syntax/visible-global' 52
+    ble/test/start-section 'ble/syntax/visible-global' 53
     declare -g bletest_scope_value=global
     function scope-shadow {
       local bletest_scope_value
@@ -656,6 +656,38 @@ fi
           builtin test "${BASH_REMATCH[1]}" = seed
       )
       ble/test 'scope-word-match'
+    fi
+    if [[ $bletest_scope_help == *'--word-match path|separated|'* ]]; then
+      scope-separated-match() (
+        local seed_rex='(seed)' bleopt_native_backend=auto LC_ALL=C sep expected status actual
+        local head tail rex rex_nocolon rex_hascolon rex_element
+        for sep in : ,; do
+          ble/syntax:bash/simple-word/get-rex_element "$sep"
+          rex_nocolon='^('$rex_element')?$'
+          rex_hascolon='^('$rex_element')?['$sep']'
+          rex='^'$rex_element'['$sep']|^['$sep']'
+          for tail in '' plain "$sep" "abc${sep}def" "'a${sep}b'$sep" '"$name"'"${sep}x" '$1'"${sep}z" "'open"; do
+            for head in '' dir/ "bad${sep}prefix"; do
+              if [[ $head =~ $rex_nocolon && $tail =~ $rex_hascolon ]]; then status=0; else status=3; fi
+              expected=$(builtin declare -p BASH_REMATCH)
+              [[ seed =~ $seed_rex ]]
+              actual=0
+              builtin ble/builtin/visible-global --word-match separated || actual=$?
+              ((actual==status)) && builtin test "$(builtin declare -p BASH_REMATCH)" = "$expected" || return 1
+            done
+            if [[ $tail =~ $rex ]]; then status=0; else status=3; fi
+            expected=$(builtin declare -p BASH_REMATCH)
+            [[ seed =~ $seed_rex ]]
+            actual=0
+            builtin ble/builtin/visible-global --word-match path || actual=$?
+            ((actual==status)) && builtin test "$(builtin declare -p BASH_REMATCH)" = "$expected" || return 1
+          done
+        done
+        rex_nocolon='^(.+)$'
+        [[ seed =~ $seed_rex ]] && ! builtin ble/builtin/visible-global --word-match separated &&
+          builtin test "${BASH_REMATCH[1]}" = seed
+      )
+      ble/test 'scope-separated-match'
     fi
     if [[ $bletest_scope_help == *--quoted-word-match* ]] && builtin ble/builtin/visible-global --import-rows 2>/dev/null; then
       scope-quoted-word-match() (

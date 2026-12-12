@@ -3363,6 +3363,13 @@ fi
 ##   @param[in] command
 ##     種類を判定するコマンド名を指定します。
 function ble/util/type {
+  # During grouped highlighting Bash 5.3 can capture all type -at results
+  # without a temporary file. The output consists only of type names.
+  if [[ $1 == cmd_type && ${__ble_direct_type-} ]] && ((_ble_bash>=50300)) &&
+      local IFS=$'\n' 2>/dev/null; then
+    builtin eval 'cmd_type=(${ builtin type -a -t -- "$2" 2>/dev/null; })'
+    return "$?"
+  fi
   ble/util/assign-array "$1" 'builtin type -a -t -- "$3" 2>/dev/null' "$2"
 }
 

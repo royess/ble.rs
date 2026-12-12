@@ -2,7 +2,7 @@
 
 ble-import lib/core-test
 
-ble/test/start-section 'ble/util' 1335
+ble/test/start-section 'ble/util' 1336
 
 # bleopt
 
@@ -1582,6 +1582,20 @@ function is-global { (builtin readonly "$1"; ! local "$1" 2>/dev/null); }
   function ble/fun:type { return 0; }
   function ble/fun#meth { return 0; }
 
+  if ((_ble_bash>=50300)); then
+    function check-type-list {
+      local cmd_type __ble_direct_type= name expected expected_status actual_status
+      for name in aaa fun alias for mkfifo ble/fun1 'name with spaces' '$(echo test)'; do
+        __ble_direct_type= expected_status=0 actual_status=0
+        ble/util/type cmd_type "$name" || expected_status=$?
+        expected=$(builtin declare -p cmd_type)
+        __ble_direct_type=1 cmd_type=(stale)
+        ble/util/type cmd_type "$name" || actual_status=$?
+        ((expected_status==actual_status)) && builtin test "$expected" = "$(builtin declare -p cmd_type)" || return 1
+      done
+    }
+    ble/test 'check-type-list'
+  fi
   ble/test 'ble/util/type ret aaa' ret=alias
   ble/test 'ble/util/type ret fun' ret=function
   ble/test 'ble/util/type ret alias' ret=builtin

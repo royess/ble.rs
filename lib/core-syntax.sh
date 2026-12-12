@@ -1849,7 +1849,11 @@ function ble/syntax:bash/simple-word/detect-separated-path {
     ble/syntax:bash/simple-word/get-rex_element "$sep1"
     local rex_nocolon='^('$rex_element')?$'
     local rex_hascolon='^('$rex_element')?['$sep1']'
-    [[ $head =~ $rex_nocolon && $tail =~ $rex_hascolon ]] && ret=$ret$sep1
+    if { [[ ${ble_highlight_native_full-} && ${_ble_syntax_scope_status-} == ready ]] &&
+          builtin ble/builtin/visible-global --word-match separated 2>/dev/null; } ||
+        { (($?!=3)) && [[ $head =~ $rex_nocolon && $tail =~ $rex_hascolon ]]; }; then
+      ret=$ret$sep1
+    fi
   done
   [[ $ret ]]
 }
@@ -1908,7 +1912,9 @@ function ble/syntax:bash/simple-word/locate-filename {
 
   local -a seppos=()
   local tail=$word p=0
-  while [[ $tail =~ $rex ]]; do
+  while { [[ ${ble_highlight_native_full-} && ${_ble_syntax_scope_status-} == ready ]] &&
+          builtin ble/builtin/visible-global --word-match path 2>/dev/null; } ||
+        { (($?!=3)) && [[ $tail =~ $rex ]]; }; do
     ((p+=${#BASH_REMATCH}))
     tail=${tail:${#BASH_REMATCH}}
     ble/array#push seppos "$((p-1))"
@@ -9540,6 +9546,7 @@ function ble/highlight/layer:syntax/word/.can-group {
 # Grouping declarations elides the per-word callbacks. Check the methods
 # used for both standalone assignments and declaration arguments.
 _ble_syntax_declaration_readers=(
+  ble/util/assign-array ble/util/assign/mktmp ble/util/assign/rmtmp
   ble/highlight/layer:syntax/word/.update-attributes/.proc
   ble/progcolor ble/progcolor/load-word-data ble/progcolor/set-wattr ble/string#split-words
   ble/progcolor/word:default ble/progcolor/word:default/impl.wattr
@@ -9767,11 +9774,14 @@ function ble/highlight/layer:syntax/word/.literal-groups {
     __ble_command_plan_safe=1
   fi
 
-  local declaration_groups= declaration_word=
+  local declaration_groups= declaration_word= __ble_direct_type=
   local stock_declarations= quoted_arguments= declaration_names= prefix refname
   if [[ $__ble_command_plan_safe && ( ${groups[group_start]} == '= '* || ${groups[group_start]} == *" D "* || $text == *local* || $text == *'"$'* ) ]] &&
       ble/highlight/layer:syntax/word/.stock-declarations && ! ble/decode/has-input; then
     stock_declarations=1
+    if ((_ble_bash>=50300)) && ! builtin declare -F mapfile &>/dev/null; then
+      __ble_direct_type=1
+    fi
     local attr_reader
     if [[ ${_ble_syntax_stock_attr2g-} ]] &&
         ble/util/assign attr_reader 'builtin declare -pf -- ble/syntax/attr2g' &&

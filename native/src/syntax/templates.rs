@@ -616,8 +616,23 @@ fn condition_operator(
     let i = cur.i;
     let p = i - base;
     let chars = &m.chars;
-    if cur.ctx == CTX_CONDX && matches!(chars[p], '|' | '&') {
+    if cur.ctx == CTX_CONDX && matches!(chars[p], '|' | '&' | '(' | ')') {
         db.put(2, i, CTX_CONDI);
+        cur.i += 1;
+        return Some(());
+    }
+    if m.mixed
+        && chars[p] == '='
+        && chars.get(p + 1) == Some(&'~')
+        && p + 2 <= m.end
+        && delimiter(chars.get(p + 2))
+    {
+        // Bash records the tilde separately inside the same condition word.
+        cur.push_word();
+        db.put(2, i, CTX_CONDI);
+        cur.i += 1;
+        cur.record(db);
+        db.put(2, cur.i, CTX_CONDI);
         cur.i += 1;
         return Some(());
     }
@@ -647,6 +662,25 @@ fn condition_operator(
     }
     None
 }
+
+fn finish_command(
+    db: &mut Store,
+    cur: &mut State,
+    count: &mut [i64; 2],
+    i: usize,
+    next: usize,
+) -> Option<()> {
+    cur.tree(db, CTX_CMDI, i as i64);
+    cur.wb = -1;
+    cur.wt = -1;
+    cur.child = cur.i as i64;
+    cur.reset(db)?;
+    cur.ctx = CTX_ARGX;
+    cur.look = cur.look.max((next + 1) as i64);
+    changed_word(count, cur.i);
+    Some(())
+}
+
 fn extended_command(
     db: &mut Store,
     m: &Model,
@@ -676,6 +710,29 @@ fn extended_command(
             cur.ctx = CTX_CMDXT;
             changed_word(count, cur.i);
             return Some(());
+        }
+        // A whole quoted parameter cannot be an alias or a keyword. Keep
+        // the quote child and resolve the variable through the usual query.
+        if m.mixed && chars[p..].starts_with(&['"', '$']) && m.hints[p].kind == b'o' {
+            let len = identifier_length(&chars[p + 2..]);
+            let end = p + len + 3;
+            if len == 0 || end > m.end || chars[end - 1] != '"' || !delimiter(chars.get(end)) {
+                return None;
+            }
+            let next = skip_horizontal(chars, end, chars.len());
+            if chars.get(next) == Some(&'(') {
+                return None;
+            }
+            cur.push_word();
+            quoted_word(db, cur, m.hints[p]);
+            cur.record(db);
+            dollar(db, m, base, cur, false)?;
+            cur.record(db);
+            quote_literal(db, m, base, cur)?;
+            if cur.i != base + end || cur.ctx != CTX_CMDI {
+                return None;
+            }
+            return finish_command(db, cur, count, i, base + next);
         }
         let plain = |c: char| c.is_ascii_alphanumeric() || "_./-#".contains(c);
         if chars[p].is_ascii_alphanumeric() || chars[p] == '_' {
@@ -746,15 +803,7 @@ fn extended_command(
                 if cur.ctx == CTX_BRACE1 {
                     cur.pop_nest(db)?;
                 }
-                cur.tree(db, CTX_CMDI, i as i64);
-                cur.wb = -1;
-                cur.wt = -1;
-                cur.child = cur.i as i64;
-                cur.reset(db)?;
-                cur.ctx = CTX_ARGX;
-                cur.look = cur.look.max((base + k + 1) as i64);
-                changed_word(count, cur.i);
-                return Some(());
+                return finish_command(db, cur, count, i, base + k);
             }
         }
     }
@@ -867,6 +916,58 @@ fn identifier_length(chars: &[char]) -> usize {
 fn ambiguous_prefix(chars: &[char]) -> bool {
     let n = identifier_length(chars);
     n != 0 && matches!(chars.get(n), Some('=' | '+' | '['))
+}
+
+// Commit the bracket and assignment together. A standalone bracket may
+// still turn into a glob, so it must not leave an assignment checkpoint.
+fn array_assignment(
+    db: &mut Store,
+    m: &Model,
+    base: usize,
+    cur: &mut State,
+    name: usize,
+) -> Option<()> {
+    let p = cur.i - base;
+    let rest = &m.chars[p..m.end];
+    let subscript = rest.get(name + 1..)?;
+    let n = subscript
+        .iter()
+        .take_while(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '+' | '-'))
+        .count();
+    if n == 0
+        || name + n + 3 > 8192
+        || subscript.get(n..n + 2) != Some(&[']', '='])
+        || matches!(m.chars.get(p + name + n + 3), Some('~' | '('))
+    {
+        return None;
+    }
+    db.variable(&rest[..name], cur.i, Access::Write)?;
+    cur.push_word();
+    cur.ctx = match cur.ctx {
+        CTX_CMDI => CTX_VRHS,
+        CTX_ARGVI => CTX_ARGVR,
+        CTX_ARGEI => CTX_ARGER,
+        _ => return None,
+    };
+    cur.wt = ATTR_VAR;
+    cur.i += name;
+    db.put(2, cur.i, CTX_EXPR);
+    cur.push_nest(db, CTX_EXPR, "a[");
+    cur.i += 1;
+    let close = cur.i + n;
+    while cur.i < close {
+        cur.record(db);
+        arithmetic(db, m, base, cur)?;
+    }
+    if cur.i != close {
+        return None;
+    }
+    cur.record(db);
+    db.put(2, cur.i, CTX_EXPR);
+    cur.i += 1;
+    cur.pop_nest(db)?;
+    cur.i += 1;
+    Some(())
 }
 
 // A leading identifier followed by a bracket is tentatively an array
@@ -1335,6 +1436,24 @@ fn token(
         {
             cur.ctx = CTX_CMDX;
         }
+        if cur.wb < 0
+            && matches!(
+                cur.ctx,
+                CTX_CMDX | CTX_CMDX1 | CTX_CMDXV | CTX_CMDXT | CTX_ARGVX | CTX_ARGEX
+            )
+        {
+            let name = identifier_length(&chars[p..]);
+            if name > 0 && chars.get(p + name) == Some(&'[') {
+                return array_assignment(db, m, base, cur, name);
+            }
+        }
+        if cur.ctx == CTX_CONDX
+            && chars[p] == '['
+            && matches!(&chars[p + 1..], ['"', ..] | ['$', '\'', ..])
+        {
+            cur.push_word();
+            return expansions::bracket_expression(db, m, base, cur);
+        }
         if matches!(cur.ctx, CTX_CONDX | CTX_CPATX) {
             let name = identifier_length(&chars[p..]);
             if name > 0 && chars.get(p + name) == Some(&'[') {
@@ -1360,7 +1479,7 @@ fn token(
     if cur.ctx == CTX_FNAMEX && (chars[p].is_ascii_alphanumeric() || chars[p] == '_') {
         return function_name(db, m, base, cur, count);
     }
-    if cur.ctx == CTX_CONDX && matches!(chars[p], '|' | '&' | '=') {
+    if cur.ctx == CTX_CONDX && matches!(chars[p], '|' | '&' | '=' | '(' | ')') {
         return condition_operator(db, m, base, cur, count);
     }
     if cur.wb < 0 && matches!(cur.ctx, CTX_CMDX | CTX_CMDX1 | CTX_CMDXT | CTX_CMDXV) {
@@ -1740,7 +1859,8 @@ pub(super) fn plan(args: &[&str]) -> io::Result<()> {
         }
         parent = next_parent;
         line = eol + 1;
-        for (start, ctx, child, look, outer) in seeds {
+        seeds.reverse();
+        while let Some((start, ctx, child, look, outer)) = seeds.pop() {
             if frame_count >= frame_limit {
                 break;
             }
@@ -1783,6 +1903,21 @@ pub(super) fn plan(args: &[&str]) -> io::Result<()> {
             headers.push(start, state.stat());
             previous_end = tail.i - base;
             frame_count += 1;
+            // At a top-level command boundary the next frame can reuse
+            // the exact sibling distance, even in a long run of comments.
+            if mixed
+                && !pending
+                && tail.ctx == CTX_CMDX
+                && tail.wb < 0
+                && tail.nest < 0
+                && tail.prev < 0
+                && tail.child >= base as i64
+                && previous_end < limit
+            {
+                let look = (tail.look - tail.i as i64).max(1) as usize;
+                let sibling = tail.child as usize - base;
+                seeds.push((previous_end, CTX_CMDX, Some(sibling), look, None));
+            }
         }
     }
     headers.output(limit, &mut output)?;
@@ -1835,6 +1970,43 @@ mod tests {
         let (tail, _, _) = step(&mut db, &incomplete, 20, start, false).unwrap();
         assert_eq!((tail.ctx, tail.i), (CTX_CPATX, 21));
         assert!(db.rows[3].is_empty());
+    }
+
+    #[test]
+    fn indexed_assignment_requires_a_complete_subscript_and_equals() {
+        let chars: Vec<_> = "arr[48+n]=".chars().collect();
+        let m = Model {
+            mixed: true,
+            end: chars.len(),
+            hints: vec![Hint::default(); chars.len()],
+            chars,
+            word_specials: HashSet::new(),
+            expr_specials: "[]".chars().collect(),
+            parameter_specials: HashSet::new(),
+            replacement_specials: HashSet::new(),
+            brace_expansion: true,
+        };
+        let start = State {
+            i: 0,
+            ctx: CTX_CMDX,
+            wb: -1,
+            wt: -1,
+            nest: -1,
+            child: -1,
+            prev: -1,
+            look: 1,
+        };
+        let mut db = Store::default();
+        let (tail, pending, _) = step(&mut db, &m, 0, start, false).unwrap();
+        assert!(!pending);
+        assert_eq!((tail.ctx, tail.i), (CTX_CMDXV, 10));
+        assert_eq!(db.cell(1, 8), "na[ 6 -1 -1 - ");
+        assert_eq!(db.cell(1, 9), format!("{ATTR_VAR} 10 1 -1 - "));
+        assert_eq!(db.resolved.len(), 2);
+        let mut db = Store::default();
+        let incomplete = Model { end: 9, ..m };
+        assert!(step(&mut db, &incomplete, 0, start, false).is_none());
+        assert!(db.resolved.is_empty() && db.rows.iter().all(|rows| rows.is_empty()));
     }
 
     #[test]

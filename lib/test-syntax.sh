@@ -822,7 +822,7 @@ fi
 # Compare a reusable function-body template, including a dirty insertion
 # in front of an existing command and a callback that changes later syntax.
 if ((_ble_bash>=40400)); then
-  ble/test/start-section 'ble/syntax/templates' 47
+  ble/test/start-section 'ble/syntax/templates' 51
   (
     function template-edit {
       local bleopt_native_backend=$1 prefix=$'echo before\n' suffix='() { echo after; }'
@@ -886,6 +886,20 @@ if ((_ble_bash>=40400)); then
       ble/test '(_ble_bash_set+=u; expected=$(compound-edit bash) && actual=$(compound-edit auto) && [[ $actual == "$expected" ]])'
       head=$'#!/bin/bash\ncase $x in (foo['
       input=$head$'a-z]|bar) echo x ;;& (x) ;; esac\n[[ $x == vi_[abc ]]\n'$suffix
+      ble/test 'expected=$(compound-edit bash) && actual=$(compound-edit auto) && [[ $actual == "$expected" ]]'
+      head=$'#!/bin/bash\nfunction demo {\n  arr[48+'
+      input=$head$'n]=$value; local d[idx]=word; a[0]=\n  "$filter" "${data:i}"\n}\n'$suffix
+      ble/test 'expected=$(compound-edit bash) && actual=$(compound-edit auto) && [[ $actual == "$expected" ]]'
+      head=$'#!/bin/bash\n[[ ( $x =~ $re || $y == ["$'
+      input=$head$'chars"] ) && $key == [$\' \\t\'] ]] || ((i++))\nout=${out%$\'\\n\'}\n'$suffix
+      ble/test 'expected=$(compound-edit bash) && actual=$(compound-edit auto) && [[ $actual == "$expected" ]]'
+      head=$'#!/bin/bash\narr[1]+=v; a[$k]=foo; arr['
+      input=$head$'index]=$value; a[0]=~user; [[ $x == ["$v" ]]\n'$suffix
+      ble/test 'expected=$(compound-edit bash) && actual=$(compound-edit auto) && [[ $actual == "$expected" ]]'
+      # A run of comments crosses the template limit at a command boundary.
+      ble/string#repeat $'# abcdefghijklmnopqrstuvwxyz\n' 320
+      head=$'#!/bin/bash\necho first\n'$ret$'a[0'
+      input=$head$']=second\necho "$a"\n'$suffix
       ble/test 'expected=$(compound-edit bash) && actual=$(compound-edit auto) && [[ $actual == "$expected" ]]'
     )
 

@@ -6506,8 +6506,11 @@ function ble/syntax/parse {
       _ble_local_value_rules=stock
     fi
     if [[ $native ]] && ((i2-i>=1024&&wbegin<0)); then
+      # A simple span of comments can consume the entry of a longer
+      # template. Let the live state check below try that template first.
       if ((i>=(inest<0?simple_retry:nested_retry)&&(ctx==CTX_CMDX||ctx==CTX_CMDX1||ctx==CTX_ARGX))) &&
-            [[ ! $nparam && ( ! $_ble_local_lex_active || ${_ble_local_lex[i]-} == [A-Z]* ) ]]; then
+            [[ ! $nparam && ! ${_ble_local_templates[i]-} &&
+               ( ! $_ble_local_lex_active || ${_ble_local_lex[i]-} == [A-Z]* ) ]]; then
         ble/syntax/parse/.native simple && continue
         # Start a bounded mixed-script plan at the known empty command state.
         # A short heredoc preamble can still reach its specialized parser first.

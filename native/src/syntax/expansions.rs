@@ -265,15 +265,24 @@ pub(super) fn parameter_operator(
 // A closed bracket expression in a parameter expansion inherits its parent's
 // word separators. Keep the whole expression speculative, so an incomplete
 // class or a delimiter can resume at the opening bracket in the Bash parser.
-fn parameter_bracket(db: &mut Store, m: &Model, base: usize, cur: &mut State) -> Option<()> {
+pub(super) fn bracket_expression(
+    db: &mut Store,
+    m: &Model,
+    base: usize,
+    cur: &mut State,
+) -> Option<()> {
     let start = cur.i;
     let enclosing = cur.ctx;
-    let special = if enclosing == CTX_PWORDR {
-        &m.replacement_specials
-    } else {
-        &m.parameter_specials
+    let special = match enclosing {
+        CTX_CONDI => &m.word_specials,
+        CTX_PWORDR => &m.replacement_specials,
+        _ => &m.parameter_specials,
     };
-    cur.push_nest(db, CTX_BRAX, &format!("glob_ctx={enclosing}"));
+    if enclosing == CTX_CONDI {
+        cur.push_nest(db, CTX_BRAX, "none");
+    } else {
+        cur.push_nest(db, CTX_BRAX, &format!("glob_ctx={enclosing}"));
+    }
     db.put(2, start, ATTR_GLOB);
     cur.i += 1;
     if m.chars.get(cur.i - base) == Some(&'!') {
@@ -296,6 +305,8 @@ fn parameter_bracket(db: &mut Store, m: &Model, base: usize, cur: &mut State) ->
                 return None;
             }
             super::quote_literal(db, m, base, cur)?;
+        } else if c == '$' && m.chars.get(p + 1) == Some(&'\'') {
+            ansi_quote(db, &m.chars[p..m.end], cur)?;
         } else if c == ']' {
             db.put(2, cur.i, ATTR_GLOB);
             cur.i += 1;
@@ -340,7 +351,10 @@ pub(super) fn parameter_word(
         return Some(());
     }
     match rest[0] {
-        '[' if m.mixed => parameter_bracket(db, m, base, cur),
+        '[' if m.mixed => bracket_expression(db, m, base, cur),
+        '$' if m.mixed && rest.get(1) == Some(&'\'') => {
+            ansi_quote(db, &m.chars[p..m.end], cur)
+        }
         '$' => dollar(db, m, base, cur, nounset),
         '/' if cur.ctx == CTX_PWORDR => {
             db.put(2, cur.i, CTX_PARAM);

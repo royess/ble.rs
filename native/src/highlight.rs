@@ -179,6 +179,24 @@ fn simple_reference(word: &str) -> bool {
             && name.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_'))
 }
 
+// These patterns need no expansion for condition colors. The shell
+// checks the live bindings of references before accepting a group.
+fn condition_group(word: &str) -> Option<&str> {
+    if simple_reference(word)
+        || word.strip_prefix("$_").is_some_and(|tail| {
+            !tail.is_empty() && tail.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_')
+        })
+    {
+        Some(word)
+    } else if word.contains(['*', '?'])
+        && word.bytes().all(|c| c.is_ascii_alphanumeric() || b"_./+@:*?-".contains(&c))
+    {
+        Some("*")
+    } else {
+        None
+    }
+}
+
 fn identifier(name: &str) -> bool {
     matches!(
         name.as_bytes().first(),
@@ -353,8 +371,8 @@ fn literal_groups(
         if !assignment.is_empty() && index == 0 && leaf {
             let key = if kind == assignment {
                 assignment_group(word)
-            } else if kind == condition && simple_reference(word) {
-                Some((0, word))
+            } else if kind == condition {
+                condition_group(word).map(|value| (0, value))
             } else {
                 None
             };
@@ -1144,6 +1162,15 @@ mod tests {
         )
         .unwrap();
         assert_eq!(output, b"partial\n= 0 () 6 13 20 27 34 41 48 55 62 69 76 83 90 97 104 111\n");
+    }
+
+    #[test]
+    fn condition_groups_keep_dynamic_patterns_in_the_shell() {
+        assert_eq!(condition_group("$_ble_keymap"), Some("$_ble_keymap"));
+        assert_eq!(condition_group("*/vi:?"), Some("*"));
+        for word in ["$_", "$?", "$PATH", "$a*", "a[b]*", "$a[0]", "${a}", "$1x"] {
+            assert_eq!(condition_group(word), None, "{word}");
+        }
     }
 
     #[test]

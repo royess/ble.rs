@@ -143,6 +143,10 @@ SCENARIOS = {
     "graphemes-flags": multiline(b"cat <<'LOG'\n"
                                + "界 e\u0301 👩‍💻 🇯🇵 A🇦🇧🇨🇩 Z🇪\n".encode() * 90 + b"LOG",
                                comment_marker=True),
+    # Isolate conditional operand painting from mixed real-source replays.
+    "source-conditions": multiline(
+        b"[[ $_ble_edit_ind == *foo* && $unbound != ?a && $_ble_attached ]]\n" * 100,
+        comment_marker=True),
     "source": multiline(b"".join((REPO_ROOT / "lib/keymap.emacs.sh")
                                  .read_bytes().splitlines(keepends=True)[:160])),
     "source-large": multiline(b"".join((REPO_ROOT / "lib/keymap.vi.sh")

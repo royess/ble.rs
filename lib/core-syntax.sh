@@ -8758,6 +8758,23 @@ function ble/progcolor/highlight-filename/.missing-list {
   return 0
 }
 
+function ble/progcolor/highlight-filename/.passive-condition {
+  local __ble_reference=
+  if [[ $1 == '$'[[:lower:]_]* && $1 != '$_' && $- != *u* ]] && ! shopt -q nocasematch; then
+    # Keep named loaders, special parameters and namerefs in the evaluator.
+    __ble_reference=${1:1}
+    if [[ $__ble_reference == *[!a-zA-Z_0-9]* ]] || builtin test -R "$__ble_reference" ||
+        ble/is-function ble/variable#load-user-state/variable:"$__ble_reference"; then
+      __ble_reference=
+    elif [[ ${!__ble_reference+set} || ${!__ble_reference@a} ]] ||
+        builtin declare -p -- "$__ble_reference" &>/dev/null; then
+      # A local scalar could be hiding a global nameref.
+      ble/variable#is-global "$__ble_reference" || __ble_reference=
+    fi
+  fi
+  [[ $__ble_reference ]]
+}
+
 function ble/progcolor/highlight-filename.wattr {
   local p0=$1 p1=$2
   # These word types cannot receive a file color. Skip unused expansion
@@ -8779,17 +8796,8 @@ function ble/progcolor/highlight-filename.wattr {
     local __ble_static_pattern= __ble_reference=
     if [[ $wtxt == *[\*\?]* && $wtxt != *[![:alnum:]_./+@:\*\?-]* ]]; then
       __ble_static_pattern=1
-    elif [[ $wtxt == '$'[[:lower:]_]* && $wtxt != '$_' && $- != *u* ]] && ! shopt -q nocasematch; then
-      # Keep named loaders, special parameters and namerefs in the evaluator.
-      __ble_reference=${wtxt:1}
-      if [[ $__ble_reference == *[!a-zA-Z_0-9]* ]] || builtin test -R "$__ble_reference" ||
-          ble/is-function ble/variable#load-user-state/variable:"$__ble_reference"; then
-        __ble_reference=
-      elif [[ ${!__ble_reference+set} || ${!__ble_reference@a} ]] ||
-          builtin declare -p -- "$__ble_reference" &>/dev/null; then
-        # A local scalar could be hiding a global nameref.
-        ble/variable#is-global "$__ble_reference" || __ble_reference=
-      fi
+    elif ble/progcolor/highlight-filename/.passive-condition "$wtxt"; then
+      __ble_reference=1
     fi
     if [[ $__ble_static_pattern$__ble_reference ]] && ble/progcolor/highlight-filename/.default-ifs &&
         { [[ $- == *f* || :$highlight_eval_opts: != *:stopcheck:* ||
@@ -9393,6 +9401,7 @@ _ble_syntax_declaration_readers=(
   ble/progcolor/word:default ble/progcolor/word:default/impl.wattr
   ble/progcolor/@wattr ble/progcolor/wattr#initialize ble/progcolor/wattr#finalize
   ble/progcolor/wattr#setg ble/progcolor/wattr#setattr
+  ble/progcolor/highlight-filename/.passive-condition
   ble/syntax:bash/find-rhs ble/progcolor/highlight-filename.wattr
   ble/progcolor/highlight-filename/.detect-separated-path
   ble/syntax:bash/simple-word/detect-separated-path ble/syntax:bash/simple-word/get-rex_element
@@ -9538,7 +9547,10 @@ function ble/highlight/layer:syntax/word/.literal-groups {
       # Rust returns the width of NAME= in place of the node offset.
       # Only simple leaf nodes can appear in these groups.
       prefix=$nofs nofs=0
-      if [[ $word == '$'* ]]; then
+      if [[ $prefix == 0 && $word != '$'[1-9] ]]; then
+        [[ $bleopt_highlight_filename ]] && ! ble/decode/has-input || continue
+        [[ $word == '*' ]] || ble/progcolor/highlight-filename/.passive-condition "$word" || continue
+      elif [[ $word == '$'* ]]; then
         refname=${word:1}
         if [[ $refname == [1-9] ]]; then
           [[ ! ${_ble_edit_exec_lastparams[0]+set} ]] || continue

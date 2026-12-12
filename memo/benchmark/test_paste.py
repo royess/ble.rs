@@ -116,6 +116,8 @@ def main():
     replay(build, "unavailable native reader", [start + b"a\n\n" + end, None, MARK],
            b"a\n\n" + MARK, helper_failure="before read")
     replay(build, "nounset before first prompt", [start + text + MARK + end], lines + MARK, setup="set -u\n")
+    replay(build, "readonly b before first prompt", ["中".encode() + start + MARK + end],
+           "中".encode() + MARK, setup="declare -r b=yes\n")
     replay(build, "Emacs undo", [start + b"insert" + end, None, b"\x1f", None, MARK], MARK)
     replay(build, "Vi insert and repeat", [start + b"insert." + end, None, b"\x1b", None,
                                           b".", None, b"A" + MARK], b"insertinsert.." + MARK, vi=True)

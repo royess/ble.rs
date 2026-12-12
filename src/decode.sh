@@ -4778,9 +4778,9 @@ function ble/encoding:UTF-8/decode {
   local M=$_ble_encoding_utf8_decode_mode
   local E='M=0,A[i++]=_ble_decode_Erro|C'
   local -a A=()
-  local i=0 b
-  for b; do
-    ((_ble_encoding_utf8_decode_table[b&255]))
+  local i=0 _ble_local_byte
+  for _ble_local_byte; do
+    ((_ble_encoding_utf8_decode_table[_ble_local_byte&255]))
   done
   _ble_encoding_utf8_decode_code=$C
   _ble_encoding_utf8_decode_mode=$M

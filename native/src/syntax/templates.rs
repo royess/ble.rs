@@ -238,6 +238,7 @@ enum Access {
 
 #[derive(Default)]
 struct Store<'a> {
+    saved_readers: bool,
     external_variables: &'a [&'a str],
     rows: [BTreeMap<usize, String>; 4],
     resolved: Vec<(usize, String, Access)>,
@@ -270,11 +271,11 @@ impl Store<'_> {
     }
     fn variable(&mut self, chars: &[char], pos: usize, access: Access) -> Option<()> {
         let name: String = chars.iter().collect();
-        if self.external_variables.contains(&name.as_str())
+        let saved = self.saved_readers && matches!(name.as_str(), "IFS" | "BASH_REMATCH");
+        if (!saved && (self.external_variables.contains(&name.as_str()) || name.starts_with("BASH")))
             || name.starts_with("_ble_syntax_")
             || name.starts_with("_ble_local_")
             || name.starts_with("__ble_")
-            || name.starts_with("BASH")
             || name.starts_with("COMP_")
             || name.starts_with("EPOCH")
             || matches!(
@@ -1881,6 +1882,7 @@ pub(super) fn plan(args: &[&str]) -> io::Result<()> {
             };
             let mut db = Store {
                 version,
+                saved_readers: flags.ends_with(":saved:mixed"),
                 external_variables,
                 ..Default::default()
             };
@@ -1928,6 +1930,21 @@ pub(super) fn plan(args: &[&str]) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn saved_readers_only_allow_the_two_stock_names() {
+        let mut db = Store {
+            external_variables: &["IFS", "BASH_REMATCH", "custom"],
+            ..Default::default()
+        };
+        for (pos, name) in ["IFS", "BASH_REMATCH", "BASH_SOURCE", "custom"].iter().enumerate() {
+            let chars: Vec<_> = name.chars().collect();
+            db.saved_readers = false;
+            assert!(db.variable(&chars, pos, Access::Read).is_none());
+            db.saved_readers = true;
+            assert_eq!(db.variable(&chars, pos, Access::Read).is_some(), pos < 2);
+        }
+    }
 
     #[test]
     fn case_pattern_keeps_the_identifier_and_bracket_in_one_step() {

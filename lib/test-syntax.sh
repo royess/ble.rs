@@ -354,6 +354,21 @@ fi
         ! builtin ble/builtin/visible-global --template-queries check || return 1
         queries[1]='5 0 name'
         ! builtin ble/builtin/visible-global --template-queries check || return 1
+        (
+          local _ble_bash_BASH_REMATCH_level=1 _ble_bash_IFS=$' \t\n' IFS=$' \t\n'
+          [[ abc =~ (b) ]] || return 1
+          queries=('1 0 IFS' '2 0 BASH_REMATCH')
+          _ble_local_query_index=0
+          builtin ble/builtin/visible-global --template-queries saved &&
+            builtin ble/builtin/visible-global --template-queries check &&
+            ! builtin ble/builtin/visible-global --template-queries paint &&
+            [[ $_ble_local_query_index == 0 ]] || return 1
+          _ble_bash_BASH_REMATCH_level=0
+          ! builtin ble/builtin/visible-global --template-queries check || return 1
+          _ble_bash_BASH_REMATCH_level=1
+          function ble/variable#load-user-state/variable:BASH_REMATCH { return 1; }
+          ! builtin ble/builtin/visible-global --template-queries check
+        ) || return 1
         queries[1]='2 0 bletest_absent'
         function ble/variable#load-user-state/variable:bletest_absent { return 1; }
         ! builtin ble/builtin/visible-global --template-queries check
@@ -944,7 +959,7 @@ fi
 # Compare a reusable function-body template, including a dirty insertion
 # in front of an existing command and a callback that changes later syntax.
 if ((_ble_bash>=40400)); then
-  ble/test/start-section 'ble/syntax/templates' 51
+  ble/test/start-section 'ble/syntax/templates' 55
   (
     function template-edit {
       local bleopt_native_backend=$1 prefix=$'echo before\n' suffix='() { echo after; }'
@@ -956,6 +971,20 @@ if ((_ble_bash>=40400)); then
     ble/string#repeat $'function f:one { if [[ "$x" == ok ]]; then echo "$x"; fi; }\nfunction ns/f { return 0; }\n' 23
     input=$ret'func '
     ble/test 'expected=$(template-edit bash) && actual=$(template-edit auto) && [[ $actual == "$expected" ]]'
+
+    (
+      local _ble_bash_BASH_REMATCH_level=1 _ble_bash_IFS=$' \t\n'
+      _ble_bash_BASH_REMATCH=('ab' 'b')
+      ble/string#repeat $'function demo { IFS=$x; echo "$IFS" "${#BASH_REMATCH}" "${BASH_REMATCH[1]}"; }\n' 20
+      input=$ret'func '
+      ble/test 'expected=$(template-edit bash) && actual=$(template-edit auto) && [[ $actual == "$expected" ]]'
+      ble/test '(_ble_bash_IFS=; expected=$(template-edit bash) && actual=$(template-edit auto) && [[ $actual == "$expected" ]])'
+      ble/test '(unset _ble_bash_IFS; expected=$(template-edit bash) && actual=$(template-edit auto) && [[ $actual == "$expected" ]])'
+      function ble/variable#load-user-state/variable:BASH_REMATCH {
+        __ble_var_set=set __ble_var_val=custom __ble_var_att=
+      }
+      ble/test 'expected=$(template-edit bash) && actual=$(template-edit auto) && [[ $actual == "$expected" ]]'
+    )
 
     (
       local bletest_missing=shadow

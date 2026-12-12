@@ -3330,6 +3330,7 @@ if ((_ble_bash>=40400)); then
   ble/util/assign _ble_syntax_stock_scope_walk 'builtin declare -pf -- ble/util/joblist/__suppress__ ble/set#add ble/array#push'
   ble/util/assign _ble_syntax_stock_hidden_readers 'builtin declare -pf -- \
     ble/variable#print-global-definitions/.print-decl ble/variable#is-global/.test ble/util/print'
+  ble/util/assign _ble_syntax_stock_rematch_loader 'builtin declare -pf -- ble/variable#load-user-state/variable:BASH_REMATCH'
   ble/util/assign _ble_syntax_stock_ifs_def 'builtin declare -f -- ble/variable#load-user-state/variable:IFS'
   ble/util/assign _ble_syntax_stock_dict_getters 'builtin declare -f -- ble/gdict#get ble/dict#get'
 fi

@@ -6047,6 +6047,7 @@ function ble/syntax/parse/.template {
             [[ ${text:off:${#name}} == "$name" ]] || return 1
           fi
         fi
+        [[ $name != BASH_REMATCH ]] || return 1
         if builtin declare -F -- ble/variable#load-user-state/variable:"$name" &>/dev/null; then return 1; fi
       done
       if [[ ${_ble_local_mixed_mode-} == mixed ]]; then
@@ -6499,6 +6500,7 @@ function ble/syntax/parse {
     _ble_local_edit_slice=1
   fi
   local -a _ble_local_lex=()
+  local _ble_local_saved_mode=
   local -a _ble_local_templates=() _ble_local_plan_loaders=()
   local _ble_local_native_ctype=${LC_ALL:-${LC_CTYPE:-${LANG:-C}}} _ble_local_native_collate=${LC_ALL:-${LC_COLLATE:-${LANG:-C}}}
   local _ble_local_plan_dir= _ble_local_plan_flags= _ble_local_plan_nounset=0
@@ -6646,11 +6648,15 @@ function ble/syntax/parse {
          # The per-frame check still handles any loader installed later.
          { ble/syntax/.native-function-list _ble_local_plan_loaders ble/variable#load-user-state/variable: ||
              ble/util/compgen _ble_local_plan_loaders -A function -- ble/variable#load-user-state/variable:
+           if [[ $_ble_local_mixed_mode == mixed ]] &&
+               builtin ble/builtin/visible-global --template-queries saved 2>/dev/null; then
+             _ble_local_saved_mode=:saved
+           fi
            ((${#_ble_local_plan_loaders[@]}<=128)) || _ble_local_plan_loaders=(); } &&
          ble/util/assign/consume '
           builtin printf %s "${text:i}" |
             "$_ble_base/bin/ble-native" syntax templates "$_ble_local_plan_dir" "$_ble_local_encoding" \
-              "${_ble_syntax_bash_chars[CTX_ARGI]}" "${_ble_syntax_bash_chars[CTX_QUOT]}" "$((i2-i))" "$i" "$_ble_bash" "$_ble_local_plan_nounset" "${_ble_syntax_bash_chars[CTX_EXPR]}" "${_ble_syntax_bash_chars[CTX_PWORD]}" "${_ble_syntax_bash_chars[CTX_PWORDR]}" "$-:$_ble_local_mixed_mode" "${_ble_local_plan_loaders[@]##*:}" 2>/dev/null' \
+              "${_ble_syntax_bash_chars[CTX_ARGI]}" "${_ble_syntax_bash_chars[CTX_QUOT]}" "$((i2-i))" "$i" "$_ble_bash" "$_ble_local_plan_nounset" "${_ble_syntax_bash_chars[CTX_EXPR]}" "${_ble_syntax_bash_chars[CTX_PWORD]}" "${_ble_syntax_bash_chars[CTX_PWORDR]}" "$-$_ble_local_saved_mode:$_ble_local_mixed_mode" "${_ble_local_plan_loaders[@]##*:}" 2>/dev/null' \
           'builtin mapfile -d "" -t -n "$((i2-i+1))" -O "$i" _ble_local_lex &&
            builtin mapfile -d "" -t -n "$((i2-i+2))" -O "$i" _ble_local_templates' &&
          [[ ${_ble_local_lex[i2]-} == end-lex-v1 && ${_ble_local_templates[i2]-} == done-templates-v2 ]]; then

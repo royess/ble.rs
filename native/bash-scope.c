@@ -384,6 +384,16 @@ static regex_t *cached_word_regex(const char *pattern, const char *collate) {
   return &entry->regex;
 }
 
+static SHELL_VAR *ordinary_rematch(void) {
+  /* Bash made BASH_REMATCH writable in 5.1. Let the shell recreate any
+     missing, shadowed or attributed binding under its own version's rules. */
+  SHELL_VAR *dest = var_lookup("BASH_REMATCH", shell_variables);
+  if (!dest || dest != var_lookup("BASH_REMATCH", global_variables) || dest->context != 0 ||
+      dest->attributes != (att_array | (DEFAULT_COMPAT_LEVEL < 51 ? att_readonly : 0)) ||
+      dest->dynamic_value || dest->assign_func || !array_cell(dest)) return NULL;
+  return dest;
+}
+
 static int word_match(WORD_LIST *args, int cached) {
   if (!args || !args->word || mark_modified_vars || echo_command_at_execute || function_trace_mode ||
       debugging_mode || unbound_vars_is_error || match_ignore_case || glob_ignore_case || shell_compatibility_level < 44 ||
@@ -394,12 +404,8 @@ static int word_match(WORD_LIST *args, int cached) {
                    strcmp(collate, "C.UTF-8") && strcmp(collate, "C.utf8")) ||
       (strcmp(codeset, "UTF-8") && strcmp(codeset, "ANSI_X3.4-1968"))) return 1;
 
-  /* Bash made BASH_REMATCH writable in 5.1. Let the shell recreate any
-     missing, shadowed or attributed binding under its own version's rules. */
-  SHELL_VAR *dest = var_lookup("BASH_REMATCH", shell_variables);
-  if (!dest || dest != var_lookup("BASH_REMATCH", global_variables) || dest->context != 0 ||
-      dest->attributes != (att_array | (DEFAULT_COMPAT_LEVEL < 51 ? att_readonly : 0)) ||
-      dest->dynamic_value || dest->assign_func || !array_cell(dest)) return 1;
+  SHELL_VAR *dest = ordinary_rematch();
+  if (!dest) return 1;
   char *word, *name = args->word->word;
   SHELL_VAR *pattern;
   if (!args->next && !strcmp(name, "path")) {
@@ -1164,6 +1170,18 @@ static int parameter_face(WORD_LIST *args) {
 
 extern const char *ble_template_query(const char *, size_t, size_t, size_t *, uint8_t *);
 
+static int word_ifs(WORD_LIST *);
+
+/* Only plan across the stock saved-state readers. Bash still performs
+   each lookup in order, including attribute and operator handling. */
+static int saved_readers(void) {
+  static const char *const readers[] = {"ble/variable#load-user-state/variable:BASH_REMATCH", NULL};
+  SHELL_VAR *saved = var_lookup("_ble_bash_BASH_REMATCH", shell_variables);
+  return ordinary_rematch() && saved && saved->attributes == att_array && copyable_array(saved) &&
+         plain_setting("_ble_bash_BASH_REMATCH_level", "1") &&
+         !word_ifs(NULL) && changed_readers_match("_ble_syntax_stock_rematch_loader", readers);
+}
+
 /* Validate the entire query list before importing a template. After import,
    paint one contiguous run, stopping before the first Bash-only lookup. */
 static int template_queries(WORD_LIST *args) {
@@ -1171,6 +1189,8 @@ static int template_queries(WORD_LIST *args) {
       debugging_mode || mark_modified_vars || unbound_vars_is_error || match_ignore_case ||
       !plain_setting("bleopt_native_backend", "auto") || !plain_setting("_ble_syntax_scope_status", "ready") ||
       !plain_setting("_ble_local_mixed_mode", "mixed")) return 1;
+  if (!strcmp(args->word->word, "saved")) return !saved_readers();
+  int checked_saved = 0;
   int paint = !strcmp(args->word->word, "paint");
   if (!paint && strcmp(args->word->word, "check")) return 1;
   SHELL_VAR *start = var_lookup("i", shell_variables), *size = var_lookup("n", shell_variables);
@@ -1201,7 +1221,11 @@ static int template_queries(WORD_LIST *args) {
     const char *row = array_reference(rows, k);
     const char *name = row ? ble_template_query(row, i, i + n, &off, &mode) : NULL;
     char loader[256] = "ble/variable#load-user-state/variable:";
-    if (!name || strlen(name) >= sizeof(loader) - strlen(loader) || find_function(strcat(loader, name))) break;
+    if (!name || strlen(name) >= sizeof(loader) - strlen(loader)) break;
+    if (!strcmp(name, "BASH_REMATCH") || !strcmp(name, "IFS")) {
+      if (paint || (!checked_saved && !saved_readers())) break;
+      checked_saved = 1;
+    } else if (find_function(strcat(loader, name))) break;
     if (!paint) {
       if (!passive_name(name)) break;
       if (mode == 3) {
@@ -1748,7 +1772,7 @@ static char *doc[] = {"Succeed when NAME is a directly visible, ordinary global 
                       "--prepare-layout-tail saves positions and shifts the cached positions and glyphs after an edit.",
                       "--shift-layout-rows translates a dense suffix of canonical screen positions.",
                       "--copy-cells SRC DST [SIZE [MAX_OLD_SIZE | BEGIN END COUNT]] copies dense indexed cells.",
-                      "--template-queries check|paint validates a parser frame or colors its next scalar run.",
+                      "--template-queries saved|check|paint checks saved readers, validates a frame or colors its next scalar run.",
                       "--parameter-face NAME MODE selects a live scalar color for a template.",
                       "--quoted-literal decodes a complete literal double-quoted word.",
                       "--word-value WORD resolves a literal or ordinary parameter for the highlighter.",
@@ -1784,7 +1808,7 @@ struct builtin BLE_SCOPE_STRUCT = {
   " | --parse-slice delimiter|word|operand|completed | --parse-tail OFFSET|resumed | --parse-slice reference|operator | --same-source-word | --word-slice bounds|node"
 #endif
 #ifdef BLE_SCOPE_ARRAYS
-  " | --copy-cells SRC DST [SIZE [MAX_OLD_SIZE | BEGIN END COUNT]] | --template-queries check|paint | --parameter-face NAME MODE | --quoted-literal | --word-value WORD | --word-defs [NAME ...] | --word-ifs [NAME ...] | --tree-links | --paint-group ENDS COLOR | --word-colors FIRST LAST BEGIN END | --word-match path|simple WORD|noglob WORD|expanded WORD | --quoted-word-match path|simple WORD|noglob WORD"
+  " | --copy-cells SRC DST [SIZE [MAX_OLD_SIZE | BEGIN END COUNT]] | --template-queries saved|check|paint | --parameter-face NAME MODE | --quoted-literal | --word-value WORD | --word-defs [NAME ...] | --word-ifs [NAME ...] | --tree-links | --paint-group ENDS COLOR | --word-colors FIRST LAST BEGIN END | --word-match path|simple WORD|noglob WORD|expanded WORD | --quoted-word-match path|simple WORD|noglob WORD"
   " | --literal-readers NAME ... | --plan-handlers NAME ... | --confirm-prefix PREFIX | --pack-files | --layout-frame ARGS | --prepare-layout-tail | --shift-layout-rows | --skip-empty-parse-cells | --save-parse-tail"
   " | --dense-color-buffers | --write-color-range [full]"
 #ifndef BLE_FORWARD_ONLY_ARRAY

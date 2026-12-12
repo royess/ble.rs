@@ -96,6 +96,14 @@ SCENARIOS = {
     "chinese": (b"\x1b[200~cat <<'EOF'\n" + "这是中文测试。\n".encode() * 512
                 + b"EOF\nTAILENDPASTE \x1b[201~", b"TAILENDPASTE"),
     "python-c-short": PYTHON_SHORT_PASTE,
+    "python-c-argv": multiline(
+        b"python3 -c 'import sys\n"
+        b"from pathlib import Path\n\n"
+        b"for name in sys.argv[1:]:\n"
+        b"    path = Path(name)\n"
+        b"    if path.is_file():\n"
+        b"        print(name, len(path.read_bytes().splitlines()))\n"
+        b"' README.md \"notes copy.txt\"", comment_marker=True),
     "python-c-short-paced": PYTHON_SHORT_PASTE,
     "python-c-short-double": multiline(b"python3 -c " + bash_double_quote(PYTHON_SHORT), comment_marker=True),
     "python-c-short-tabs": multiline(b"python3 -c '" + PYTHON_SHORT_TABS + b"'", comment_marker=True),

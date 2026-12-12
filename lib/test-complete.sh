@@ -3,7 +3,7 @@
 ble-import lib/core-complete
 ble-import lib/core-test
 
-ble/test/start-section 'ble/complete' 28
+ble/test/start-section 'ble/complete' 30
 
 (
   ## @fn _collect
@@ -154,7 +154,7 @@ ble/test/start-section 'ble/complete' 28
   menu_items[1]=file:7,7,4:dir/twodir/two
   function render-page {
     local bleopt_native_backend=$1 begin=0 end=0 menu_iloop=0 menu_interval=10
-    local x y esc cols=70 lines=12
+    local x y esc cols=${test_cols:-70} lines=${test_lines:-12}
     local _ble_complete_menu_style_measure=() _ble_complete_menu_style_icons=()
     ble/complete/menu-style:align/construct-page || return 1
     declare -p end x y esc menu_iloop _ble_complete_menu_style_measure _ble_complete_menu_style_icons
@@ -167,6 +167,12 @@ ble/test/start-section 'ble/complete' 28
   menu_items[3]=file:5,5,4:dir/路dir/路
   ble/test 'compare-page'
   menu_items[3]=${menu_items[0]}
+  # The first rejected item still belongs in the measurement cache.
+  # A later width increase must not change the visible columns.
+  menu_items[8]=file:15,15,4:dir/longer-namedir/longer-name
+  ble/test 'test_lines=1 bleopt_menu_align_max=20 compare-page'
+  menu_items[8]=${menu_items[0]}
+  ble/test 'test_cols=12 test_lines=2 menu_style=align-nowrap bleopt_menu_align_min=4 compare-page'
   function ble/complete/candidates/filter:head/match { ret=(0 1); }
   ble/test 'compare-page'
 )

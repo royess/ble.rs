@@ -297,6 +297,49 @@ function ble/complete/menu-style:align/construct/.measure-candidates-in-page {
   end=$index
 }
 
+# The worker plans the first page of short files. Resolve live colors and
+# poll in the same order as the two loops of the general constructor.
+function ble/complete/menu/.file-page {
+  local count=${#menu_items[@]} ret
+  local -a plan=() rendered=()
+  local traps
+  ble/util/assign traps 'builtin trap -p DEBUG RETURN ERR CHLD' &&
+    [[ ! $traps ]] && ! ble/array#is-sparse menu_items || return 1
+  ble/util/assign-array0 plan '
+    builtin printf "%s\0" "$cols" "$lines" "$bleopt_menu_align_min" "$bleopt_menu_align_max" "${#_ble_complete_menu_common_part}" "$count" "$menu_style" "${menu_items[@]::1024}" 2>/dev/null |
+      "$_ble_base/bin/ble-native" complete file-menu ascii 2>/dev/null' || return 1
+
+  # Each record contains name, display text, two cache headers and padding.
+  # A rejected last item is measured but not drawn.
+  local size=${#plan[@]}
+  ((size>=10&&(size-5)%5==0)) || return 1
+  local visible=${plan[1]} measured=$(((size-5)/5)) xpos=${plan[size-3]} ypos=${plan[size-2]}
+  [[ ${plan[0]} == file-menu-v1 && ${plan[size-1]} == end-file-menu-v1 &&
+     $visible == [123456789]* && ${#visible} -le 4 && $xpos && $ypos &&
+     $visible$xpos$ypos != *[!0123456789]* ]] &&
+    ((measured<=1024&&measured<=count&&visible<=measured&&measured<=visible+1)) || return 1
+
+  local i k g sgr item esc1 ACTION=file CAND DATA=
+  for ((i=0,k=2;i<measured;i++,k+=5)); do
+    ble/complete/menu#check-cancel && return 148
+    CAND=${plan[k]} item=${menu_items[i]} g=0
+    ble/complete/action:file/init-menu-item
+    ble/color/g2sgr "$g"; sgr=$ret
+    ble/color/g2sgr "$((g^_ble_color_gflags_Revert))"
+    esc1=$sgr${plan[k+1]}$_ble_term_sgr0
+    rendered[i]=$esc1
+    _ble_complete_menu_style_measure[i]=${plan[k+2]}${#esc1}:$item$esc1
+  done
+  for ((i=0,k=2;i<visible;i++,k+=5)); do
+    ble/complete/menu#check-cancel && return 148
+    esc1=${rendered[i]}
+    _ble_complete_menu_style_icons[i]=${plan[k+3]}${#esc1}:${menu_items[i]}$esc1
+    esc=$esc$esc1${plan[k+4]}
+  done
+  end=$visible x=$xpos y=$ypos
+  return 0
+}
+
 ## @fn ble/complete/menu-style:align/construct-page
 ##   @var[in,out] begin end x y esc
 ##   @arr[out] _ble_complete_menu_style_icons
@@ -307,6 +350,14 @@ function ble/complete/menu-style:align/construct-page {
 
   local prefix_width prefix_format
   ble/complete/menu#get-prefix-width "$bleopt_menu_align_prefix" "$bleopt_menu_align_max"
+
+  if ((_ble_bash>=40400)) && [[ $- != *[aeuTx]* && $begin == 0 && ${menu_items[0]} == file:* &&
+       $bleopt_native_backend == auto && -x $_ble_base/bin/ble-native ]] &&
+      ((${#menu_items[@]}>=64&&!${#_ble_complete_menu_style_measure[@]}&&!${#_ble_complete_menu_style_icons[@]})) &&
+      ble/complete/menu/.can-render-files; then
+    ble/complete/menu/.file-page && return 0
+    (($?==148)) && return 148
+  fi
 
   local wcell=2
   ble/complete/menu-style:align/construct/.measure-candidates-in-page
@@ -665,6 +716,14 @@ function ble/complete/menu#construct/.initialize-size {
   local maxlines=$((bleopt_complete_menu_maxlines))
   ((maxlines>0&&lines>maxlines)) && lines=$maxlines
 }
+# Avoid expanding a large pack into shell words at each menu handoff.
+# The builtin accepts only ordinary dense arrays and copies their values.
+function ble/complete/menu/.copy-items {
+  [[ ${_ble_syntax_scope_status-} == ready && $bleopt_native_backend == auto ]] &&
+    ble/syntax/parse/.can-use-operation '--copy-cells SRC DST [SIZE [MAX_OLD_SIZE | BEGIN END COUNT]]' &&
+    builtin ble/builtin/visible-global --copy-cells "$1" "$2" 2>/dev/null
+}
+
 ## @fn ble/complete/menu#construct opts
 ##   実装分離の adapter 部分
 ##
@@ -717,7 +776,9 @@ function ble/complete/menu#construct {
   local menu_iloop=0
   local menu_interval=$bleopt_complete_polling_cycle
 
-  _ble_complete_menu_items=("${menu_items[@]}")
+  if ((${#menu_items[@]}<1024)) || ! ble/complete/menu/.copy-items menu_items _ble_complete_menu_items; then
+    _ble_complete_menu_items=("${menu_items[@]}")
+  fi
   _ble_complete_menu_class=$menu_class
   _ble_complete_menu_param=$menu_param
   _ble_complete_menu_selected=-1
@@ -8055,7 +8116,10 @@ function ble/complete/menu/show {
 
   if [[ :$opts: != *:update-items:* ]]; then
     local comp_type=${_ble_complete_menu_comp[4]}
-    local cand_pack; cand_pack=("${_ble_complete_menu_items[@]}")
+    local -a cand_pack=()
+    if ((${#_ble_complete_menu_items[@]}<1024)) || ! ble/complete/menu/.copy-items _ble_complete_menu_items cand_pack; then
+      cand_pack=("${_ble_complete_menu_items[@]}")
+    fi
     local menu_common_part=$_ble_complete_menu_common_part
   fi
 
@@ -8072,7 +8136,10 @@ function ble/complete/menu/show {
     _ble_complete_menu_opts=$menu_opts
   fi
 
-  local menu_items; menu_items=("${cand_pack[@]}")
+  local -a menu_items=()
+  if ((${#cand_pack[@]}<1024)) || ! ble/complete/menu/.copy-items cand_pack menu_items; then
+    menu_items=("${cand_pack[@]}")
+  fi
 
   _ble_complete_menu_common_part=$menu_common_part
   local menu_class=ble/complete/menu-complete.class menu_param=
@@ -11293,6 +11360,7 @@ function ble/cmdinfo/complete:dirs {
 
 if ((_ble_bash>=40400)); then
   _ble_complete_file_render_procs=(
+    ble/complete/menu-style:align/construct/.measure-candidates-in-page ble/complete/menu/.render-file
     ble/complete/menu#render-item ble/complete/menu-complete.class/render-item
     ble/complete/action:file/init-menu-item ble/complete/action:file/.get-filename
     ble/complete/candidates/filter:head/match

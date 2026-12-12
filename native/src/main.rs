@@ -5,6 +5,7 @@ use std::process::ExitCode;
 mod completion;
 mod highlight;
 mod layout;
+mod menu;
 mod paste;
 mod syntax;
 #[cfg(test)]

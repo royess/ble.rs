@@ -119,6 +119,7 @@ pub fn run(args: &[OsString]) -> io::Result<()> {
     io::stdin().lock().read_to_end(&mut input)?;
     let mut out = BufWriter::new(io::stdout().lock());
     match operation.to_str() {
+        Some("file-menu") => crate::menu::plan(&input, &mut out),
         Some("pack") => pack(&input, utf8, &mut out),
         Some("pack-file-rows") => pack_rows(&input, utf8, true, &mut out),
         Some("pack-rows") => pack_rows(&input, utf8, false, &mut out),

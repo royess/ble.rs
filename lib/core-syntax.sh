@@ -8674,7 +8674,8 @@ function ble/progcolor/highlight-filename/.stock-word-grammar {
 }
 
 function ble/progcolor/highlight-filename/.is-quoted-literal {
-  [[ $ble_highlight_native_batch && $1 == \'*\' && ${1:1:${#1}-2} != *\'* ]] &&
+  [[ $1 == \'*\' && ( $ble_highlight_native_batch || ${ble_highlight_short_literal-} ) &&
+     ${1:1:${#1}-2} != *\'* ]] &&
     ble/progcolor/highlight-filename/.stock-word-grammar &&
     ble/progcolor/highlight-filename/.default-ifs
 }
@@ -8857,10 +8858,11 @@ function ble/progcolor/highlight-filename.wattr {
       return 0
     fi
     # A complete quoted literal has no unquoted path separators.
-    # Avoid applying the path and simple-word regular expressions to a
-    # large pasted argument before looking up its literal filename.
+    # Look up the literal filename before running path regexes. Separators
+    # inside a single-quoted argument are data even on shorter pastes.
     local ret
-    if ((p1-p0>=1024)) && ble/progcolor/highlight-filename/.decode-quoted-literal; then
+    if [[ p1-p0 -ge 1024 || p1-p0 -ge 256 && $wtxt == \'*\' ]] &&
+        ble/progcolor/highlight-filename/.decode-quoted-literal; then
       ble/progcolor/highlight-filename/.single.wattr "$p0:$p1" quoted "$ret"
       (($?==148)) && return 148
       return 0
@@ -9562,9 +9564,10 @@ function ble/highlight/layer:syntax/word/.literal-groups {
         builtin test "$attr_reader" = "$_ble_syntax_stock_attr2g"; then
       declaration_names=1
     fi
-    if [[ $text == *'"$'* && $bleopt_highlight_filename && ${_ble_syntax_bash_simple_eval@a} == A ]] &&
+    if [[ $bleopt_highlight_filename && ${_ble_syntax_bash_simple_eval@a} == A ]] &&
         ble/progcolor/highlight-filename/.stock-eval-cache; then
-      quoted_arguments=1
+      __ble_pending_only=1
+      [[ $text == *'"$'* ]] && quoted_arguments=1
     fi
   fi
   local rest word ends first last nofs direct attr type g
@@ -9723,7 +9726,7 @@ function ble/highlight/layer:syntax/word/.update-attributes {
     highlight_eval_opts=$highlight_eval_opts:timeout-carry
   fi
 
-  local ble_highlight_path_plans= __ble_command_plan_safe=
+  local ble_highlight_path_plans= __ble_command_plan_safe= __ble_pending_only=
   if [[ $ble_highlight_native_tree ]]; then local -A ble_highlight_paths=(); fi
   if [[ $ble_highlight_native_tree ]] && ((${#ble_highlight_tree_ends[@]}>=32)) &&
       ! shopt -q nocasematch && ble/progcolor/highlight-filename/.default-ifs &&
@@ -9741,6 +9744,16 @@ function ble/highlight/layer:syntax/word/.update-attributes {
       "$_ble_base/bin/ble-native" highlight commands "$iN" "$CTX_CMDI" "$CTX_ARGI" "$CTX_ARGVI" "$CTX_ARGEI" "$ATTR_VAR" 2>/dev/null' \
       'builtin mapfile -n "$((iN+1))" -t -d "" __ble_command_refs && builtin mapfile -t -d "" __ble_command_data' &&
       ((${#__ble_command_refs[@]}==iN+1 && ${#__ble_command_data[@]})) && [[ ${__ble_command_data[-1]} == "end $((${#__ble_command_data[@]}-1))" ]] || __ble_command_refs=()
+    # Stock painters only consume pending nodes. Recheck their live
+    # attributes since an earlier command can paint several at once.
+    # Indexed literals need the original ordinals. Older helpers leave
+    # slot zero empty and use the full traversal too.
+    local visit_pattern='^([1-9][0-9]{0,8} )+$'
+    if [[ $__ble_pending_only && ! ${ble_highlight_indexed_words[0]+set} &&
+          ${__ble_command_refs[0]-} =~ $visit_pattern ]]; then
+      local -a ble_highlight_tree_ends=()
+      ble/string#split-words ble_highlight_tree_ends "${__ble_command_refs[0]}"
+    fi
   fi
   ble/syntax/tree-enumerate-in-range "$_ble_syntax_word_umin" "$_ble_syntax_word_umax" \
     ble/highlight/layer:syntax/word/.update-attributes/.proc
@@ -10150,6 +10163,12 @@ function ble/highlight/layer:syntax/update {
       fi
       ble_highlight_native_full=1
     }
+  fi
+  local ble_highlight_short_literal=
+  if ((_ble_bash>=40400&&iN>=256&&iN<1024&&DMIN==0&&DMAX0==0&&DMAX==iN)) &&
+      [[ $player == plain && $_ble_syntax_lang == bash && $bleopt_native_backend == auto &&
+         $- != *[aTux]* && $bleopt_highlight_eval_word_limit != [0-]* ]]; then
+    ble_highlight_short_literal=1
   fi
   ble/cmdspec/initialize # load chroma
   ble/highlight/layer:syntax/update-attribute-table

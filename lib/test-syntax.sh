@@ -1164,7 +1164,7 @@ if ((_ble_bash>=40400)); then
   ble/test/end-section
 fi
 
-ble/test/start-section 'ble/syntax/highlight' 64
+ble/test/start-section 'ble/syntax/highlight' 66
 
 # Exercise the in-process tables directly as well as through the normal
 # composer. A late malformed cell must not install a partially painted frame.
@@ -1684,6 +1684,34 @@ ble/test/start-section 'ble/syntax/highlight' 64
   quoted="python3 -c '$program'\$HOME'$program'"
   expected_quoted=$(snapshot bash "$quoted")
   ble/test '[[ $(snapshot auto "$quoted") == "$expected_quoted" ]]'
+
+  (
+    # Short single-quoted paths can contain separators and newlines.
+    # The filename lookup must still use the entire unquoted value.
+    ble/test/chdir || exit
+    ble/bin/mkdir subdir
+    ble/string#repeat 'abc:,' 32
+    name=$ret$'\n'
+    : > "$name"
+    ble/string#repeat 'subdir/../' 12
+    quoted="echo '$ret$name' '$name'"
+    expected=$(snapshot bash "$quoted")
+    ble/test '[[ $(snapshot auto "$quoted") == "$expected" ]]'
+    ble/string#repeat $'print("a:b/c", 1)\n' 20
+    quoted="python3 -c '$ret'"
+    function ble/variable#load-user-state/variable:IFS {
+      ((bletest_ifs_calls++))
+      __ble_var_set=set __ble_var_val=$' \t\n' __ble_var_att=
+    }
+    function snapshot-short-ifs {
+      local bletest_ifs_calls=0
+      snapshot "$@"
+      printf 'ifs %s\n' "$bletest_ifs_calls"
+    }
+    expected=$(snapshot-short-ifs bash "$quoted")
+    ble/test '[[ $(snapshot-short-ifs auto "$quoted") == "$expected" ]]'
+    ble/test/rmdir
+  )
 
   # Basenames of the same inode type can share a color. The stored runs
   # still include source width, and suffix-specific LS_COLORS take priority.

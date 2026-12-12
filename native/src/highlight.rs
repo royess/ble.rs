@@ -844,7 +844,14 @@ fn command_data(input: &str, size: usize, kinds: &[&str], out: &mut impl Write) 
     offsets.push(text.len());
     let mut commands = Vec::new();
     let mut words = BTreeMap::new();
+    let mut visits = Vec::new();
     let (_, links) = tree_links::scan_links(tree.split('\n'), size, |end, offset, node| {
+        if node[4] == "-"
+            && node[0].bytes().all(|c| c.is_ascii_digit())
+            && visits.last() != Some(&end)
+        {
+            visits.push(end);
+        }
         if kinds.contains(&node[0]) {
             let start = end.checked_sub(number(node[1])?).ok_or_else(unsupported)?;
             let command = node[0] == kinds[0];
@@ -901,6 +908,11 @@ fn command_data(input: &str, size: usize, kinds: &[&str], out: &mut impl Write) 
         }
         base += members.len() + 1;
         groups.push(members);
+    }
+    // End positions are one-based. Slot zero holds the reverse traversal
+    // of cells with pending numeric nodes, once per shared end position.
+    for end in visits.into_iter().rev() {
+        write!(out, "{end} ")?;
     }
     for r in refs {
         if let Some((base, count, index)) = r {
@@ -1052,11 +1064,19 @@ mod tests {
         let tree = "2 1 -1 -1 d\n\n\n\n\n4 4 -1 5 -";
         let mut out = Vec::new();
         command_data(&format!("{text}\0{tree}"), 6, &["2", "4", "5", "6", "7"], &mut out).unwrap();
-        let expected = ["", "0 2 0", "", "", "", "", "0 2 1", "1:0 6:0 ", "a", "'界\n'", "end 3", ""];
+        let expected = ["6 ", "0 2 0", "", "", "", "", "0 2 1", "1:0 6:0 ", "a", "'界\n'", "end 3", ""];
         assert_eq!(out, expected.join("\0").as_bytes());
         out.clear();
         assert!(command_data(concat!("a\0", "2 2 -1 -1 -"), 1, &["2"], &mut out).is_err());
         assert!(out.is_empty());
+    }
+
+    #[test]
+    fn pending_visits_include_noncommand_words_and_deduplicate_shared_cells() {
+        let tree = "33 1 -1 -1 -\nnnone 1 -1 -1 -\n7 1 -1 -1 d\n7 2 0 -1 - 24 1 -1 -1 -";
+        let mut out = Vec::new();
+        command_data(&format!("abcd\0{tree}"), 4, &["2"], &mut out).unwrap();
+        assert_eq!(out, b"4 1 \0\0\0\0\0end 0\0");
     }
 
     #[test]

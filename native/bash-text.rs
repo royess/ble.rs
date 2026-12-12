@@ -496,6 +496,65 @@ struct PaintTables {
     write: WriteCell,
 }
 
+/// Apply a resolved color to pending leaves of one literal group.
+///
+/// # Safety
+/// The adapter keeps both strings stable. Each cell stays valid through
+/// the next read, and the writer copies its argument before returning.
+#[no_mangle]
+pub unsafe extern "C" fn ble_paint_group(
+    ctx: *mut std::ffi::c_void,
+    len: i64,
+    ends: *const c_char,
+    color: *const c_char,
+    read: ReadCell,
+    write: WriteCell,
+) -> bool {
+    let Ok(ends) = unsafe { CStr::from_ptr(ends) }.to_str() else {
+        return false;
+    };
+    let attr = unsafe { CStr::from_ptr(color) }.to_bytes();
+    if attr.is_empty()
+        || attr.len() > 4096
+        || !attr.iter().all(|b| matches!(b, b'0'..=b'9' | b'd' | b'm' | b':' | b',' | b'$'))
+    {
+        return false;
+    }
+    // Validate all locations before changing a cell. The helper emits
+    // increasing, one-based tree ends without leading zeroes.
+    let mut positions = Vec::new();
+    let mut previous = 0;
+    for field in ends.split(' ') {
+        let Ok(end) = field.parse::<i64>() else { return false };
+        if end <= previous || end > len || !matches!(field.as_bytes().first(), Some(b'1'..=b'9')) {
+            return false;
+        }
+        positions.push(end - 1);
+        previous = end;
+    }
+    let mut buffer = Vec::new();
+    for pos in positions {
+        // SAFETY: The adapter only supplies a dense, ordinary tree.
+        let cell = unsafe { read(ctx, 0, pos) };
+        if cell.is_null() {
+            return false;
+        }
+        let bytes = unsafe { CStr::from_ptr(cell) }.to_bytes();
+        let entry = bytes.strip_suffix(b" ").unwrap_or(bytes);
+        let Some(prefix) = entry.strip_suffix(b" -") else { continue };
+        buffer.clear();
+        buffer.extend_from_slice(prefix);
+        buffer.push(b' ');
+        buffer.extend_from_slice(attr);
+        buffer.push(0);
+        // No borrow of the old cell survives the overwrite.
+        if !unsafe { write(ctx, pos, buffer.as_ptr().cast()) } {
+            return false;
+        }
+    }
+    true
+}
+
 /// Build the two index rows without expanding the tree into shell words.
 ///
 /// # Safety

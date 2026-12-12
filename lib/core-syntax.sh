@@ -9496,7 +9496,7 @@ function ble/highlight/layer:syntax/word/.can-group {
 # used for both standalone assignments and declaration arguments.
 _ble_syntax_declaration_readers=(
   ble/highlight/layer:syntax/word/.update-attributes/.proc
-  ble/progcolor ble/progcolor/load-word-data ble/progcolor/set-wattr
+  ble/progcolor ble/progcolor/load-word-data ble/progcolor/set-wattr ble/string#split-words
   ble/progcolor/word:default ble/progcolor/word:default/impl.wattr
   ble/progcolor/@wattr ble/progcolor/wattr#initialize ble/progcolor/wattr#finalize
   ble/progcolor/wattr#setg ble/progcolor/wattr#setattr
@@ -9523,7 +9523,7 @@ function ble/highlight/layer:syntax/word/.stock-declarations {
   local def
   [[ $- != *[aTux]* && ${_ble_syntax_scope_status-} == ready &&
      $_ble_syntax_declaration_defs && $ble_highlight_native_full && $file_check != default ]] &&
-    ! shopt -q extdebug && ! shopt -q localvar_inherit 2>/dev/null &&
+    [[ $_ble_term_IFS == $' \t\n' ]] && ! shopt -q extdebug && ! shopt -q localvar_inherit 2>/dev/null &&
     builtin ble/builtin/visible-global --passive-reads _ble_edit_exec_lastparams 2>/dev/null &&
     ble/util/assign def 'builtin declare -pf -- "${_ble_syntax_declaration_readers[@]}"' &&
     builtin test "$def" = "$_ble_syntax_declaration_defs"
@@ -9724,9 +9724,20 @@ function ble/highlight/layer:syntax/word/.literal-groups {
     fi
 
     if [[ $word == '"$'* && ! $quoted_arguments ]]; then continue; fi
-    ble/string#split-words locations "$ends"
-    ble/progcolor/load-word-data "$first:$nofs"
-    begin=$wbeg
+    # For direct assignment and default colors only the first span is
+    # needed. Other groups still load the live node for the Bash painter.
+    if [[ $stock_declarations && $nofs == 0 && $word != '()' &&
+          ( $cmd == '=' || $word == - && $allowed_cmd != decl ) ]]; then
+      entry=${_ble_syntax_tree[first-1]#* } entry=${entry%% *}
+      [[ $entry && $entry != *[!0-9]* ]] || return 1
+      begin=$((first-10#$entry))
+    else
+      if [[ ! $stock_declarations || $word == '()' || $word == '"$'* ]]; then
+        ble/string#split-words locations "$ends"
+      fi
+      ble/progcolor/load-word-data "$first:$nofs"
+      begin=$wbeg
+    fi
     direct=
     if [[ $word == '()' ]]; then
       # The outer word cannot start a path. Retain its child and sibling
@@ -9799,6 +9810,13 @@ function ble/highlight/layer:syntax/word/.literal-groups {
       ble/progcolor/word:default
       wattr=${_ble_syntax_tree[first-1]##* }
       [[ $wattr && $wattr != - ]] || { remaining=partial; continue; }
+    fi
+    if [[ $stock_declarations ]]; then
+      if [[ $direct ]] && builtin ble/builtin/visible-global --paint-group "$ends" "$wattr" 2>/dev/null; then
+        ble/syntax/urange#update color_ "$begin" "$last"
+        continue
+      fi
+      ble/string#split-words locations "$ends"
     fi
     for e in "${locations[@]}"; do
       if [[ ! $direct && $e == "$first" ]]; then continue; fi

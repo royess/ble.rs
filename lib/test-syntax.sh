@@ -259,7 +259,7 @@ fi
 (
   if (( _ble_bash >= 40400 )) &&
       { [[ $_ble_syntax_scope_status == ready ]] || ble/syntax/.enable-native-scope; }; then
-    ble/test/start-section 'ble/syntax/visible-global' 42
+    ble/test/start-section 'ble/syntax/visible-global' 43
     declare -g bletest_scope_value=global
     function scope-shadow {
       local bletest_scope_value
@@ -292,7 +292,7 @@ fi
       if builtin ble/builtin/visible-global --import-rows 2>/dev/null; then
         [[ $usage == *--import-rows* && $bletest_scope_help == *--import-rows* ]]
       else
-        for operation in --parameter-face --word-ifs --word-value --tree-links --word-colors --import-rows --confirm-prefix --pack-files --copy-cells --dense-color-buffers --write-color-range --paint-changed-glyphs; do
+        for operation in --parameter-face --word-ifs --word-value --tree-links --paint-group --word-colors --import-rows --confirm-prefix --pack-files --copy-cells --dense-color-buffers --write-color-range --paint-changed-glyphs; do
           [[ $usage != *"$operation"* && $bletest_scope_help != *"$operation"* ]] || return 1
         done
       fi
@@ -403,6 +403,22 @@ fi
         builtin ble/builtin/visible-global --word-colors 3 5 0 6 &&
           [[ ${_ble_highlight_layer_syntax2_table[*]} == ' 7 9 3 8 ' ]]
       }
+      function scope-paint-group {
+        local stock_declarations=1 bleopt_native_backend=auto bad
+        _ble_syntax_tree=('2 1 -1 -1 - ' '2 1 -1 1 9' '' 'n 1 0 -1 - 2 1 -1 -1 -')
+        for bad in '0' '1 5' '1 01' '1 2 2' '1 3 2' '1 x'; do
+          ! builtin ble/builtin/visible-global --paint-group "$bad" d &&
+            [[ ${_ble_syntax_tree[0]} == '2 1 -1 -1 - ' ]] || return 1
+        done
+        ! builtin ble/builtin/visible-global --paint-group '1 4' 'bad value' &&
+          builtin ble/builtin/visible-global --paint-group '1 2 4' 'm1:3,$:d' &&
+          [[ ${_ble_syntax_tree[0]} == '2 1 -1 -1 m1:3,$:d' &&
+             ${_ble_syntax_tree[1]} == '2 1 -1 1 9' &&
+             ${_ble_syntax_tree[3]} == 'n 1 0 -1 - 2 1 -1 -1 m1:3,$:d' ]] || return 1
+        builtin unset -v '_ble_syntax_tree[2]'
+        ! builtin ble/builtin/visible-global --paint-group '1 4' d
+      }
+      ble/test '(scope-paint-group)'
       ble/test '(scope-word-colors)'
     fi
     if [[ $bletest_scope_help == *--quoted-literal* ]]; then

@@ -949,6 +949,23 @@ static bool write_paint_cell(void *ctx, int64_t i, const char *value) {
   return array_insert(((ARRAY **)ctx)[5], i, (char *)value) >= 0;
 }
 
+extern bool ble_paint_group(void *, int64_t, const char *, const char *,
+                            const char *(*)(void *, size_t, int64_t),
+                            bool (*)(void *, int64_t, const char *));
+
+static int paint_group(WORD_LIST *args) {
+  SHELL_VAR *tree = var_lookup("_ble_syntax_tree", shell_variables);
+  ARRAY *cells = copyable_array(tree);
+  if (!args || !args->word || !args->next || !args->next->word || args->next->next ||
+      !cells || local_p(tree) || echo_command_at_execute || function_trace_mode || debugging_mode ||
+      mark_modified_vars || unbound_vars_is_error || match_ignore_case ||
+      !plain_setting("bleopt_native_backend", "auto") || !plain_setting("_ble_syntax_scope_status", "ready") ||
+      !plain_setting("stock_declarations", "1")) return 1;
+  ARRAY *tables[6] = {cells, NULL, NULL, NULL, NULL, cells};
+  return !ble_paint_group(tables, array_num_elements(cells), args->word->word, args->next->word->word,
+                          read_paint_cell, write_paint_cell);
+}
+
 extern bool ble_word_colors(void *, int64_t, int64_t, int64_t, int64_t, int64_t,
                             const char *(*)(void *, size_t, int64_t),
                             bool (*)(void *, int64_t, const char *));
@@ -1550,6 +1567,7 @@ static int visible_global(WORD_LIST *args) {
   if (!strcmp(args->word->word, "--quoted-literal")) return quoted_literal(args->next);
   if (!strcmp(args->word->word, "--word-value")) return word_value(args->next);
   if (!strcmp(args->word->word, "--word-ifs")) return word_ifs(args->next);
+  if (!strcmp(args->word->word, "--paint-group")) return paint_group(args->next);
   if (!strcmp(args->word->word, "--word-colors")) return word_colors(args->next);
   if (!strcmp(args->word->word, "--tree-links")) return tree_links(args->next);
   if (!strcmp(args->word->word, "--plan-handlers")) return handlers_match(args->next, "_ble_syntax_plan_handler_defs");
@@ -1619,6 +1637,7 @@ static char *doc[] = {"Succeed when NAME is a directly visible, ordinary global 
                       "--quoted-literal decodes a complete literal double-quoted word.",
                       "--word-value WORD resolves a literal or ordinary parameter for the highlighter.",
                       "--word-ifs accepts words needing only the default IFS declaration.",
+                      "--paint-group ENDS COLOR fills pending word attributes in a literal group.",
                       "--word-colors FIRST LAST BEGIN END paints syntax words in the second color layer.",
                       "--tree-links indexes syntax nodes and forward sibling links in a local array.",
                       "--dense-color-buffers checks all five dense arrays used for cached painting.",
@@ -1648,7 +1667,7 @@ struct builtin BLE_SCOPE_STRUCT = {
   " | --parse-slice delimiter|word|operand|completed | --parse-tail OFFSET|resumed | --parse-slice reference|operator | --same-source-word | --word-slice bounds|node"
 #endif
 #ifdef BLE_SCOPE_ARRAYS
-  " | --copy-cells SRC DST [SIZE [MAX_OLD_SIZE | BEGIN END COUNT]] | --parameter-face NAME MODE | --quoted-literal | --word-value WORD | --word-ifs [NAME ...] | --tree-links | --word-colors FIRST LAST BEGIN END | --word-match path|simple WORD|noglob WORD|expanded WORD | --quoted-word-match path|simple WORD|noglob WORD"
+  " | --copy-cells SRC DST [SIZE [MAX_OLD_SIZE | BEGIN END COUNT]] | --parameter-face NAME MODE | --quoted-literal | --word-value WORD | --word-ifs [NAME ...] | --tree-links | --paint-group ENDS COLOR | --word-colors FIRST LAST BEGIN END | --word-match path|simple WORD|noglob WORD|expanded WORD | --quoted-word-match path|simple WORD|noglob WORD"
   " | --literal-readers NAME ... | --plan-handlers NAME ... | --confirm-prefix PREFIX | --pack-files | --layout-frame ARGS | --prepare-layout-tail | --shift-layout-rows | --skip-empty-parse-cells | --save-parse-tail"
   " | --dense-color-buffers | --write-color-range [full]"
 #ifndef BLE_FORWARD_ONLY_ARRAY

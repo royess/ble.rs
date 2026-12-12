@@ -9938,8 +9938,8 @@ function ble/highlight/layer:syntax/.stock-compose {
       "${_ble_highlight_layer_syntax_buff[@]:iN+1:1}")
   fi
   ((${#excess[@]}==0)) && [[ ${_ble_highlight_layer_syntax3_table[umin]:-${_ble_highlight_layer_syntax2_table[umin]:-${_ble_highlight_layer_syntax1_table[umin]}}} ]] &&
-    ble/util/assign defs 'builtin declare -pf -- ble/color/g2sgr ble/highlight/layer:syntax/getg' &&
-    builtin test "$defs" = "$_ble_color_stock_g2sgr"$'\n'"$_ble_highlight_stock_getg"
+    ble/util/assign defs 'builtin declare -pf -- ble/color/g2sgr ble/highlight/layer:syntax/getg ble/color/g2sgr/.impl' &&
+    builtin test "$defs" = "$_ble_color_stock_g2sgr"$'\n'"$_ble_highlight_stock_getg"$'\n'"$_ble_highlight_stock_sgr_impl"
 }
 function ble/highlight/layer:syntax/.cached-styles {
   local count=${#changes[@]} line offset style prev=-1
@@ -9959,7 +9959,8 @@ function ble/highlight/layer:syntax/.cached-styles {
 function ble/highlight/layer:syntax/.native-compose {
   local end=$((umax<iN?umax+1:iN))
   local len=$((end-umin))
-  ((umin>=0&&len>=1024&&end<=iN&&${#_ble_highlight_layer_plain_buff[@]}==iN)) || return 1
+  ((len>=1024)) || [[ ${1-} == short ]] || return 1
+  ((umin>=0&&end<=iN&&${#_ble_highlight_layer_plain_buff[@]}==iN)) || return 1
   local IFS=' ' line idx g=0 ret
   local -a changes
   if [[ ${1-} == cached ]]; then
@@ -9967,7 +9968,7 @@ function ble/highlight/layer:syntax/.native-compose {
   elif ((umin>0)); then
     ble/highlight/layer:syntax/getg "$((umin-1))"
   fi
-  if [[ $ble_highlight_native_full ]] && ((umin==0&&end==iN)); then
+  if [[ $ble_highlight_native_full || ${1-} == short ]] && ((umin==0&&end==iN)); then
     local -a mode=(packed)
     local _ble_local_live_colors=
     if ((_ble_bash>=50200)) && [[ ${_ble_syntax_scope_status-} == ready && $- != *[aTux]* ]] &&
@@ -10109,7 +10110,19 @@ function ble/highlight/layer:syntax/update {
     gprev=$g
   fi
 
-  if [[ $ble_highlight_native_batch ]] && ble/highlight/layer:syntax/.native-compose; then
+  # For a complete short paste, send just the three prepared color tables
+  # to Rust. Keep the normal parser and word painters, and avoid loading
+  # the optional scope adapter just to compose a few hundred glyphs.
+  if ((_ble_bash>=50200&&iN>=256&&iN<1024&&DMIN==0&&DMAX0==0&&DMAX==iN&&umin==0&&umax==iN)) &&
+      [[ $player == plain && $_ble_syntax_lang == bash && $bleopt_native_backend == auto &&
+         -x $_ble_base/bin/ble-native && ! $bleopt_syntax_debug && $- != *[aTux]* ]] &&
+      ! shopt -q extdebug && ! shopt -q localvar_inherit 2>/dev/null &&
+      ! shopt -q nocasematch &&
+      builtin trap -p DEBUG RETURN ERR CHLD >| "$_ble_base_run/$$.$BASHPID.compose-traps" &&
+      [[ ! -s $_ble_base_run/$$.$BASHPID.compose-traps ]] &&
+      ble/highlight/layer:syntax/.stock-compose && ble/highlight/layer:syntax/.native-compose short; then
+    :
+  elif [[ $ble_highlight_native_batch ]] && ble/highlight/layer:syntax/.native-compose; then
     :
   elif ((umin>=0&&umax<=iN&&umax-umin>=16384&&_ble_bash>=40400)) &&
       [[ ! $ble_highlight_native_batch && $bleopt_native_backend == auto && ${_ble_syntax_scope_status-} == ready &&
@@ -10186,6 +10199,7 @@ function ble/highlight/layer:syntax/getg {
 }
 if ((_ble_bash>=40400)); then
   ble/util/assign _ble_highlight_stock_getg 'builtin declare -pf -- ble/highlight/layer:syntax/getg'
+  ble/util/assign _ble_highlight_stock_sgr_impl 'builtin declare -pf -- ble/color/g2sgr/.impl'
   ble/util/assign _ble_highlight_stock_cached_paint 'builtin declare -pf -- ble/highlight/layer:syntax/.cached-styles'
 fi
 

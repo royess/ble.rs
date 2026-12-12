@@ -1047,7 +1047,7 @@ if ((_ble_bash>=40400)); then
   ble/test/end-section
 fi
 
-ble/test/start-section 'ble/syntax/highlight' 59
+ble/test/start-section 'ble/syntax/highlight' 62
 
 # Exercise the in-process tables directly as well as through the normal
 # composer. A late malformed cell must not install a partially painted frame.
@@ -1251,6 +1251,29 @@ ble/test/start-section 'ble/syntax/highlight' 59
     declare -p _ble_syntax_tree _ble_highlight_layer_syntax_buff \
       _ble_highlight_layer_syntax{1,2,3}_table _ble_highlight_layer_syntax3_list
   }
+  (
+    # A short full redraw can use the standalone transition helper even
+    # before the scope adapter has been loaded. Preserve custom readers.
+    ble/string#repeat $'print("前😀")\n' 32
+    input="python3 -c '$ret'"
+    expected=$(snapshot bash "$input")
+    ble/test '[[ $(snapshot auto "$input") == "$expected" ]]'
+    (
+      ble/function#copy ble/highlight/layer:syntax/getg bletest/getg
+      function ble/highlight/layer:syntax/getg {
+        [[ $1 != 123 ]] || printf 'custom-getg\n'
+        bletest/getg "$@"
+      }
+      expected=$(snapshot bash "$input")
+      ble/test '[[ $expected == *custom-getg* && $(snapshot auto "$input") == "$expected" ]]'
+    )
+    (
+      ble/string#repeat $'echo ok; ' 70
+      input=$ret
+      expected=$(snapshot bash "$input")
+      ble/test '[[ $(snapshot auto "$input") == "$expected" ]]'
+    )
+  )
   ble/string#repeat $'echo word GNUmakefile\necho out word\n' 42
   input=$ret'echo final '
   expected=$(snapshot bash "$input")

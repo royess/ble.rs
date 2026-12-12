@@ -3,7 +3,10 @@ use std::io;
 use std::process::ExitCode;
 
 mod completion;
+#[cfg(not(test))]
 mod highlight;
+#[cfg(test)]
+use bash_text::highlight;
 #[cfg(not(test))]
 mod layout;
 #[cfg(test)]

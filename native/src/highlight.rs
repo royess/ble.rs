@@ -1,14 +1,14 @@
 #[path = "word_colors.rs"]
-mod word_colors;
+pub(super) mod word_colors;
 #[path = "quoted_literal.rs"]
-mod quoted_literal;
+pub(super) mod quoted_literal;
 use quoted_literal::double_quoted_literal;
 #[path = "tree_links.rs"]
-mod tree_links;
+pub(super) mod tree_links;
 #[path = "word_plan.rs"]
-mod word_plan;
+pub(super) mod word_plan;
 #[path = "transition_rows.rs"]
-mod transition_rows;
+pub(super) mod transition_rows;
 use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::ffi::OsString;
@@ -374,9 +374,39 @@ fn declaration_span(cmd: &str, tail: &str) -> usize {
     args.len()
 }
 
+// These are the static operands skipped by highlight-filename.wattr.
+// Bracket expressions and expansions can populate the shell evaluation cache.
+fn static_operand(word: &str) -> bool {
+    matches!(word, "''" | "' '")
+        || (!word.is_empty()
+            && word.bytes().all(|b| b.is_ascii_alphanumeric() || b"_./+@:*?-".contains(&b)))
+}
+
 fn literal_groups(
     input: &str,
+    kinds: [&str; 7],
+    file_mode: &str,
+    nested: bool,
+    declarations: bool,
+    out: &mut impl Write,
+) -> io::Result<()> {
+    let mut fields = input.split_terminator('\0');
+    let text = fields.next().ok_or_else(unsupported)?;
+    let tree = fields.next().ok_or_else(unsupported)?;
+    let attrs: Vec<_> = fields.next().ok_or_else(unsupported)?.split('\n').collect();
+    if fields.next().is_some() {
+        return Err(unsupported());
+    }
+    group_cells(text, tree.split('\n'), &attrs, kinds, &[], file_mode, nested, declarations, out)
+}
+
+// The loadable builtin supplies live cells. The CLI supplies delimited rows.
+pub(super) fn group_cells<'a>(
+    text: &str,
+    tree: impl Iterator<Item = &'a str>,
+    attrs: &[&str],
     [command, argument, condition, function_name, value, assignment, declaration]: [&str; 7],
+    syntax_only: &[&str],
     file_mode: &str,
     nested: bool,
     declarations: bool,
@@ -384,12 +414,8 @@ fn literal_groups(
 ) -> io::Result<()> {
     let paths = matches!(file_mode, "files-paths" | "check-missing-paths");
     let file_mode = file_mode.strip_suffix("-paths").unwrap_or(file_mode);
-    let mut fields = input.split_terminator('\0');
-    let text = fields.next().ok_or_else(unsupported)?;
-    let tree = fields.next().ok_or_else(unsupported)?;
-    let attrs: Vec<_> = fields.next().ok_or_else(unsupported)?.split('\n').collect();
     let mut offsets: Vec<_> = text.char_indices().map(|(index, _)| index).collect();
-    if fields.next().is_some() || attrs.len() != offsets.len() {
+    if attrs.len() != offsets.len() {
         return Err(unsupported());
     }
     offsets.push(text.len());
@@ -404,7 +430,7 @@ fn literal_groups(
     let mut remaining = false;
     let mut words = 0;
     let mut end = 0usize;
-    for entry in tree.split('\n') {
+    for entry in tree {
         end += 1;
         if entry.is_empty() {
             continue;
@@ -532,6 +558,9 @@ fn literal_groups(
                     .or_else(|| assignment_list(word, row[2]))
             } else if kind == assignment {
                 assignment_list(word, row[2])
+            } else if leaf && syntax_only.contains(&kind) && static_operand(word) {
+                // Reuse the default-color group and its pending-input guard.
+                Some((0, Cow::Borrowed("*")))
             } else if kind == condition {
                 condition_group(word).map(|value| (0, Cow::Borrowed(value)))
             } else {
@@ -1064,6 +1093,16 @@ mod tests {
         )
         .unwrap();
         assert_eq!(output, b"partial\n= 0 () 6 13 20 27 34 41 48 55 62 69 76 83 90 97 104 111\n");
+    }
+
+    #[test]
+    fn static_operands_exclude_expansions_and_bracket_patterns() {
+        for word in ["var", "in", "''", "x:*", "a?b"] {
+            assert!(static_operand(word));
+        }
+        for word in ["", "$value", "a[bc]", "a[bc]*", "a{b,c}", "~root", "a\\*"] {
+            assert!(!static_operand(word));
+        }
     }
 
     #[test]

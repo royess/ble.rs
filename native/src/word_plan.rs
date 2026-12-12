@@ -52,7 +52,7 @@ fn indexed_basename<'a>(
     Some((word.len() - rhs.len(), word))
 }
 
-pub(super) fn indexed_words(
+pub(crate) fn indexed_words(
     text: &str,
     cells: &[&str],
     size: usize,
@@ -95,7 +95,7 @@ pub(super) fn indexed_words(
 
 // The command arrays are snapshots of source boundaries. Word attributes stay
 // in Bash and can change between visits.
-pub(super) fn command_data<'a>(
+pub(crate) fn command_data<'a>(
     text: &str,
     cells: impl Iterator<Item = &'a str>,
     size: usize,

@@ -1,6 +1,6 @@
 // Decode one complete double-quoted literal. The shell retains ownership of
 // expansions, history syntax, concatenated words and the filename lookup.
-pub(super) fn double_quoted_literal(word: &str) -> Option<String> {
+pub(crate) fn double_quoted_literal(word: &str) -> Option<String> {
     let inner = word.strip_prefix('"')?.strip_suffix('"')?;
     let mut chars = inner.chars();
     let mut value = String::with_capacity(inner.len());

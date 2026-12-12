@@ -52,7 +52,7 @@ pub(super) fn scan_links<'a>(
     Ok((ends, links))
 }
 
-pub(super) fn node_links<'a>(
+pub(crate) fn node_links<'a>(
     cells: impl Iterator<Item = &'a str>,
     size: usize,
     out: &mut impl Write,

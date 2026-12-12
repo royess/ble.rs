@@ -1054,6 +1054,33 @@ static int plan_tree(ARRAY **tables, long *length) {
   return 0;
 }
 
+extern bool ble_literal_groups(void *, int64_t, const char *, const char **,
+                               const char *(*)(void *, size_t, int64_t),
+                               bool (*)(void *, int64_t, const char *));
+
+static int literal_groups(WORD_LIST *args) {
+  const char *argv[12];
+  for (size_t i = 0; i < 12; i++, args = args->next) {
+    if (!args || !args->word) return 1;
+    argv[i] = args->word->word;
+  }
+  ARRAY *tables[6] = {0};
+  long n;
+  SHELL_VAR *dst = var_lookup("groups", shell_variables);
+  SHELL_VAR *text = var_lookup("text", shell_variables);
+  tables[1] = copyable_array(var_lookup("_ble_syntax_attr", shell_variables));
+  if (args || plan_tree(tables, &n) || !local_scalar(text) || !empty_local_array(dst) ||
+      !tables[1] || array_num_elements(tables[1]) != n) return 1;
+  tables[5] = array_create();
+  if (!tables[5]) return 1;
+  if (!ble_literal_groups(tables, n, text->value, argv, read_paint_cell, write_paint_cell)) {
+    array_dispose(tables[5]);
+    return 1;
+  }
+  install_cells(dst, tables[5]);
+  return 0;
+}
+
 extern bool ble_word_plan(void *, int64_t, const char *, size_t, const char **,
                           const char *(*)(void *, size_t, int64_t),
                           bool (*)(void *, int64_t, const char *));
@@ -1867,6 +1894,7 @@ static int visible_global(WORD_LIST *args) {
   if (!strcmp(args->word->word, "--word-colors")) return word_colors(args->next);
   if (!strcmp(args->word->word, "--label")) return trace_label(args->next);
   if (!strcmp(args->word->word, "--read-paste")) return read_paste(args->next);
+  if (!strcmp(args->word->word, "--literal-groups")) return literal_groups(args->next);
   if (!strcmp(args->word->word, "--word-plan")) return word_plan(args->next);
   if (!strcmp(args->word->word, "--tree-links")) return tree_links(args->next);
   if (!strcmp(args->word->word, "--plan-handlers")) return handlers_match(args->next, "_ble_syntax_plan_handler_defs");
@@ -1942,6 +1970,7 @@ static char *doc[] = {"Succeed when NAME is a directly visible, ordinary global 
                       "--word-colors FIRST LAST BEGIN END paints syntax words in the second color layer.",
                       "--label stages plain text and palette lookups for a short ASCII label.",
                       "--read-paste [codes] reads a terminal packet with a replayable byte backup.",
+                      "--literal-groups MODE CMD ARG COND FUNC VAL VAR ARGV PAT FOR1 FOR2 CASE2 groups literal words.",
                       "--word-plan KIND [ARG ARGV ARGE VAR] stages indexed words or command records.",
                       "--tree-links indexes syntax nodes and forward sibling links in a local array.",
                       "--dense-color-buffers checks all five dense arrays used for cached painting.",
@@ -1971,7 +2000,7 @@ struct builtin BLE_SCOPE_STRUCT = {
   " | --parse-slice delimiter|word|operand|completed | --parse-tail OFFSET|resumed | --parse-slice reference|operator | --same-source-word | --word-slice bounds|node"
 #endif
 #ifdef BLE_SCOPE_ARRAYS
-  " | --copy-cells SRC DST [SIZE [MAX_OLD_SIZE | BEGIN END COUNT]] | --template-queries saved|check|paint | --parameter-face NAME MODE | --quoted-literal | --word-value WORD [grouped|list] | --word-defs [NAME ...] | --word-ifs [NAME ...] | --label | --read-paste [codes] | --word-plan KIND [ARG ARGV ARGE VAR] | --tree-links | --paint-group ENDS COLOR [quoted] | --word-colors FIRST LAST BEGIN END | --word-match path|simple WORD|noglob WORD|expanded WORD | --quoted-word-match path|simple WORD|noglob WORD"
+  " | --copy-cells SRC DST [SIZE [MAX_OLD_SIZE | BEGIN END COUNT]] | --template-queries saved|check|paint | --parameter-face NAME MODE | --quoted-literal | --word-value WORD [grouped|list] | --word-defs [NAME ...] | --word-ifs [NAME ...] | --label | --read-paste [codes] | --literal-groups MODE CMD ARG COND FUNC VAL VAR ARGV PAT FOR1 FOR2 CASE2 | --word-plan KIND [ARG ARGV ARGE VAR] | --tree-links | --paint-group ENDS COLOR [quoted] | --word-colors FIRST LAST BEGIN END | --word-match path|simple WORD|noglob WORD|expanded WORD | --quoted-word-match path|simple WORD|noglob WORD"
   " | --literal-readers NAME ... | --plan-handlers NAME ... | --confirm-prefix PREFIX | --pack-files | --layout-frame ARGS | --prepare-layout-tail | --shift-layout-rows | --skip-empty-parse-cells | --save-parse-tail"
   " | --dense-color-buffers | --write-color-range [full]"
 #ifndef BLE_FORWARD_ONLY_ARRAY

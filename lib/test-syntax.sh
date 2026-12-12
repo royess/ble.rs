@@ -259,7 +259,7 @@ fi
 (
   if (( _ble_bash >= 40400 )) &&
       { [[ $_ble_syntax_scope_status == ready ]] || ble/syntax/.enable-native-scope; }; then
-    ble/test/start-section 'ble/syntax/visible-global' 48
+    ble/test/start-section 'ble/syntax/visible-global' 49
     declare -g bletest_scope_value=global
     function scope-shadow {
       local bletest_scope_value
@@ -292,7 +292,7 @@ fi
       if builtin ble/builtin/visible-global --import-rows 2>/dev/null; then
         [[ $usage == *--import-rows* && $bletest_scope_help == *--import-rows* ]]
       else
-        for operation in --template-queries --parameter-face --word-ifs --word-defs --word-value --label --read-paste --word-plan --tree-links --paint-group --word-colors --import-rows --confirm-prefix --pack-files --copy-cells --dense-color-buffers --write-color-range --paint-changed-glyphs; do
+        for operation in --template-queries --parameter-face --word-ifs --word-defs --word-value --label --read-paste --literal-groups --word-plan --tree-links --paint-group --word-colors --import-rows --confirm-prefix --pack-files --copy-cells --dense-color-buffers --write-color-range --paint-changed-glyphs; do
           [[ $usage != *"$operation"* && $bletest_scope_help != *"$operation"* ]] || return 1
         done
       fi
@@ -450,6 +450,25 @@ fi
       ble/test '(function ble/variable#load-user-state/variable:IFS { return 1; }; ! scope-word simple simple)'
     fi
     if [[ $bletest_scope_help == *--tree-links* ]] && builtin ble/builtin/visible-global --import-rows 2>/dev/null; then
+      function scope-literal-groups {
+        local bleopt_native_backend=auto iN=16 text=abcdefghijklmnop j
+        local -a _ble_syntax_tree=() _ble_syntax_attr=() groups=()
+        local -a args=(--literal-groups default 2 4 33 12 24 7 29 77 35 37 42)
+        for ((j=0;j<iN;j++)); do
+          _ble_syntax_tree[j]='77 1 -1 -1 -'
+          _ble_syntax_attr[j]=
+        done
+        builtin ble/builtin/visible-global "${args[@]}" &&
+          [[ ${#groups[@]} == 2 && ${groups[0]} == partial &&
+             ${groups[1]} == '= 0 * 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16' ]] || return 1
+        ! builtin ble/builtin/visible-global "${args[@]}" && [[ ${#groups[@]} == 2 ]] || return 1
+        groups=()
+        _ble_syntax_tree[15]='77 17 -1 -1 -'
+        ! builtin ble/builtin/visible-global "${args[@]}" && [[ ${#groups[@]} == 0 ]] || return 1
+        unset '_ble_syntax_attr[10]'
+        ! builtin ble/builtin/visible-global "${args[@]}" && [[ ${#groups[@]} == 0 ]]
+      }
+      ble/test 'scope-literal-groups'
       function scope-word-plan {
         local bleopt_native_backend=auto iN=6 text= _ble_syntax_text=$'a \'b\n\''
         local -a _ble_syntax_tree=('2 1 -1 -1 d' '' '' '' '' '4 4 -1 5 -')

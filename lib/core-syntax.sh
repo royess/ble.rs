@@ -9689,7 +9689,7 @@ function ble/highlight/layer:syntax/word/.declaration-color {
 ## Resolve literal words and syntax-only nodes in groups. The shell supplies
 ## active faces and checks aliases, command-specific hooks and pending input.
 function ble/highlight/layer:syntax/word/.literal-groups {
-  local -a groups
+  local -a groups=()
   local file_check=default
   if [[ ! $bleopt_slow_path && ! ${_ble_syntax_highlight_lscolors[0]} &&
         $OSTYPE != msys* && $OSTYPE != cygwin* ]]; then
@@ -9697,9 +9697,13 @@ function ble/highlight/layer:syntax/word/.literal-groups {
     [[ $bleopt_filename_ls_colors ]] || file_check=files
     [[ $_ble_syntax_bash_histc12 == '!^' && $text == *[:,]* ]] && file_check=$file_check-paths
   fi
-  IFS=$'\n' ble/util/assign-array groups 'builtin printf "%s\0" "$text" "${_ble_syntax_tree[*]}" "${_ble_syntax_attr[*]}" |
-    "$_ble_base/bin/ble-native" highlight literal "$CTX_CMDI" "$CTX_ARGI" "$CTX_CONDI" "$CTX_FNAMEI" "$CTX_VALI" "$file_check" "$ATTR_VAR" "$CTX_ARGVI" nested-decls 2>/dev/null' &&
-    ((${#groups[@]})) || return 1
+  if [[ ${_ble_syntax_scope_status-} != ready ]] ||
+      ! builtin ble/builtin/visible-global --literal-groups "$file_check" "$CTX_CMDI" "$CTX_ARGI" "$CTX_CONDI" "$CTX_FNAMEI" "$CTX_VALI" "$ATTR_VAR" "$CTX_ARGVI" \
+          "$CTX_CPATI" "$CTX_FARGI1" "$CTX_FARGI2" "$CTX_CARGI2" 2>/dev/null; then
+    IFS=$'\n' ble/util/assign-array groups 'builtin printf "%s\0" "$text" "${_ble_syntax_tree[*]}" "${_ble_syntax_attr[*]}" |
+      "$_ble_base/bin/ble-native" highlight literal "$CTX_CMDI" "$CTX_ARGI" "$CTX_CONDI" "$CTX_FNAMEI" "$CTX_VALI" "$file_check" "$ATTR_VAR" "$CTX_ARGVI" nested-decls 2>/dev/null' &&
+      ((${#groups[@]})) || return 1
+  fi
 
   local header=${groups[0]} group_start=1 k record
   if [[ $header == *' '* ]]; then

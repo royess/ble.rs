@@ -4,18 +4,12 @@ use std::ptr;
 
 #[path = "src/label.rs"]
 mod label;
-#[path = "src/quoted_literal.rs"]
-mod quoted_literal;
+#[path = "src/highlight.rs"]
+#[allow(dead_code)] // The CLI also supports serialized tables.
+pub(crate) mod highlight;
+use highlight::{quoted_literal, transition_rows, tree_links, word_colors, word_plan};
 #[path = "src/record.rs"]
 mod record;
-#[path = "src/transition_rows.rs"]
-mod transition_rows;
-#[path = "src/word_colors.rs"]
-mod word_colors;
-#[path = "src/tree_links.rs"]
-mod tree_links;
-#[path = "src/word_plan.rs"]
-mod word_plan;
 
 #[path = "src/layout.rs"]
 #[allow(dead_code)] // The standalone width planner also uses this module.
@@ -722,6 +716,70 @@ pub unsafe extern "C" fn ble_paint_group(
         }
     }
     true
+}
+
+/// Group literal words using the same planner as the external helper.
+///
+/// # Safety
+/// The adapter keeps text, twelve arguments and the two dense input arrays
+/// alive until return. Each output row is copied to a separate staging array.
+#[no_mangle]
+pub unsafe extern "C" fn ble_literal_groups(
+    ctx: *mut std::ffi::c_void,
+    len: i64,
+    text: *const c_char,
+    argv: *const *const c_char,
+    read: ReadCell,
+    write: WriteCell,
+) -> bool {
+    if !(1..=4_194_304).contains(&len) || text.is_null() || argv.is_null() {
+        return false;
+    }
+    let Ok(text) = unsafe { CStr::from_ptr(text) }.to_str() else { return false };
+    let mut args = [""; 12];
+    for (slot, &arg) in args.iter_mut().zip(unsafe { std::slice::from_raw_parts(argv, 12) }) {
+        if arg.is_null() {
+            return false;
+        }
+        let Ok(value) = unsafe { CStr::from_ptr(arg) }.to_str() else { return false };
+        *slot = value;
+    }
+    let [mode, kinds @ ..] = args;
+    if !matches!(mode, "default" | "files" | "files-paths" | "check-missing" | "check-missing-paths")
+        || kinds.iter().any(|s| s.is_empty() || !s.bytes().all(|b| b.is_ascii_digit()))
+    {
+        return false;
+    }
+    let tables = PaintTables { ctx, read, write };
+    let mut attrs = Vec::with_capacity(len as usize);
+    for i in 0..len {
+        let Some(cell) = tables.cell(1, i) else { return false };
+        let Ok(attr) = std::str::from_utf8(cell) else { return false };
+        if attr.contains('\n') {
+            return false;
+        }
+        attrs.push(attr);
+    }
+    let mut rows = Vec::new();
+    let [cmd, arg, cond, func, val, var, argv, syntax @ ..] = kinds;
+    if highlight::group_cells(
+        text, tables.tree_cells(len), &attrs, [cmd, arg, cond, func, val, var, argv],
+        &syntax, mode, true, true, &mut rows,
+    ).is_err() {
+        return false;
+    }
+    for (i, row) in rows.split_inclusive_mut(|b| *b == b'\n').enumerate() {
+        let Some(last) = row.last_mut() else { return false };
+        if *last != b'\n' {
+            return false;
+        }
+        *last = 0;
+        // SAFETY: The row now ends in NUL and the writer copies it.
+        if !unsafe { write(ctx, i as i64, row.as_ptr().cast()) } {
+            return false;
+        }
+    }
+    !rows.is_empty()
 }
 
 /// Read live tree cells and stage the same records as the CLI. A valid

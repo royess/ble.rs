@@ -1515,12 +1515,10 @@ function ble/syntax:bash/simple-word/eval/.impl {
   local -a ret=()
   [[ $__ble_word != *'$'* ]] ||
     ble/syntax:bash/simple-word/extract-parameter-names "$__ble_word"
-  # Keep the evaluator and its positional parameters. Only omit printing
-  # and recapturing declarations when the live bindings need just stock IFS.
-  if [[ ${ble_highlight_native_full-} && ${_ble_syntax_scope_status-} == ready ]] &&
-      builtin ble/builtin/visible-global --word-ifs "${ret[@]}" 2>/dev/null; then
-    __ble_user_vdefs=$'declare IFS=\' \t\n\''
-  else
+  # Preserve Bash expansion and its positional parameters. The adapter
+  # can prepare default IFS and declarations for shadowed unset names.
+  if ! { [[ ${ble_highlight_native_full-} && ${_ble_syntax_scope_status-} == ready ]] &&
+      builtin ble/builtin/visible-global --word-defs "${ret[@]}" 2>/dev/null; }; then
     ble/util/assign __ble_user_vdefs 'ble/variable#print-user-definitions --hidden-only IFS "${ret[@]}"'
   fi
 

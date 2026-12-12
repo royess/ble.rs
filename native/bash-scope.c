@@ -206,7 +206,7 @@ static int ordinary_global(const char *name) {
 /* The shell implementation clears at most nineteen local bindings before it
    must find the global. A readonly binding, nameref or unusual scope keeps
    that path: following or unsetting it can have different observable effects. */
-static int absent_global(const char *name, int require_shadow) {
+static int absent_global_impl(const char *name, int require_shadow, int extra_attrs) {
   if (var_lookup(name, global_variables)) return 0;
   unsigned shadows = 0;
   VAR_CONTEXT *scope = shell_variables;
@@ -216,10 +216,14 @@ static int absent_global(const char *name, int require_shadow) {
     SHELL_VAR *var = entry->data;
     if (!vc_isfuncenv(scope) || !var || !local_p(var) || var->context != scope->scope ||
         var->dynamic_value || var->assign_func ||
-        (var->attributes & ~(att_local | att_invisible)) || ++shadows >= 20)
+        (var->attributes & ~(att_local | att_invisible | extra_attrs)) || ++shadows >= 20)
       return 0;
   }
   return scope == global_variables && (!require_shadow || shadows > 0);
+}
+
+static int absent_global(const char *name, int require_shadow) {
+  return absent_global_impl(name, require_shadow, 0);
 }
 
 /* Classification may inspect both the visible value and a hidden global.
@@ -1182,6 +1186,47 @@ static int word_ifs(WORD_LIST *args) {
            changed_readers_match("_ble_syntax_stock_word_defs", printers));
 }
 
+static const char *const hidden_readers[] = {
+  "ble/variable#print-global-definitions/.print-decl", "ble/variable#is-global/.test", "ble/util/print", NULL
+};
+
+extern bool ble_word_declarations(const char *const *, size_t, unsigned char *, size_t);
+
+/* Only emit unset declarations for hidden, absent globals. Direct scalar
+   bindings are read by the original evaluator, including uppercase names. */
+static int word_defs(WORD_LIST *args) {
+  static const char *const walk[] = {"ble/util/joblist/__suppress__", "ble/set#add", "ble/array#push", NULL};
+  SHELL_VAR *dst = var_lookup("__ble_user_vdefs", shell_variables);
+  if (!local_scalar(dst) || dst->context != variable_context || *dst->value || word_ifs(NULL)) return 1;
+  if (args && !changed_readers_match("_ble_syntax_stock_scope_walk", walk)) return 1;
+  const char *hidden[32];
+  size_t count = 0;
+  for (; args; args = args->next) {
+    const char *name = args->word ? args->word->word : NULL;
+    char loader[256] = "ble/variable#load-user-state/variable:";
+    /* The shell printer introduces these names in its own frame. */
+    if (!name || !strcmp(name, "Q") || !strcmp(name, "q") || !strcmp(name, "args") || !strcmp(name, "var"))
+      return 1;
+    if (*name >= 'A' && *name <= 'Z') {
+      if (strlen(name) >= sizeof(loader) - strlen(loader) ||
+          strspn(name, "_abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789") != strlen(name) ||
+          find_function(strcat(loader, name))) return 1;
+    } else if (!word_parameter(name)) return 1;
+    SHELL_VAR *global = var_lookup(name, global_variables);
+    if (global) {
+      if (!ordinary_global(name)) return 1;
+    } else if (var_lookup(name, shell_variables)) {
+      if (count == sizeof(hidden)/sizeof(*hidden) || !ordinary_name(name) ||
+          !absent_global_impl(name, 1, att_array)) return 1;
+      hidden[count++] = name;
+    }
+  }
+  if (count && !changed_readers_match("_ble_syntax_stock_hidden_readers", hidden_readers)) return 1;
+  unsigned char buf[4096];
+  return !(ble_word_declarations(hidden, count, buf, sizeof(buf)) &&
+           bind_variable_value(dst, (char *)buf, 0));
+}
+
 extern bool ble_quoted_literal(const char *, unsigned char *, size_t);
 
 static int stock_word_eval(void) {
@@ -1221,14 +1266,11 @@ static int word_value(WORD_LIST *args) {
   if (!kind) return 1;
   char *value = (char *)buf;
   if (kind != 1) {
-    static const char *const hidden[] = {
-      "ble/variable#print-global-definitions/.print-decl", "ble/variable#is-global/.test", "ble/util/print", NULL
-    };
     /* .eval-set itself declares ext. Its binding differs from this frame. */
     if (!word_parameter(value) || !strcmp(value, "ext")) return 1;
     if (absent_global(value, 0)) {
       if (var_lookup(value, shell_variables) &&
-          !changed_readers_match("_ble_syntax_stock_hidden_readers", hidden)) return 1;
+          !changed_readers_match("_ble_syntax_stock_hidden_readers", hidden_readers)) return 1;
       value = "";
     } else {
       if (!ordinary_global(value)) return 1;
@@ -1566,6 +1608,7 @@ static int visible_global(WORD_LIST *args) {
   if (!strcmp(args->word->word, "--parameter-face")) return parameter_face(args->next);
   if (!strcmp(args->word->word, "--quoted-literal")) return quoted_literal(args->next);
   if (!strcmp(args->word->word, "--word-value")) return word_value(args->next);
+  if (!strcmp(args->word->word, "--word-defs")) return word_defs(args->next);
   if (!strcmp(args->word->word, "--word-ifs")) return word_ifs(args->next);
   if (!strcmp(args->word->word, "--paint-group")) return paint_group(args->next);
   if (!strcmp(args->word->word, "--word-colors")) return word_colors(args->next);
@@ -1636,6 +1679,7 @@ static char *doc[] = {"Succeed when NAME is a directly visible, ordinary global 
                       "--parameter-face NAME MODE selects a live scalar color for a template.",
                       "--quoted-literal decodes a complete literal double-quoted word.",
                       "--word-value WORD resolves a literal or ordinary parameter for the highlighter.",
+                      "--word-defs [NAME ...] prepares default IFS and hidden unset declarations.",
                       "--word-ifs accepts words needing only the default IFS declaration.",
                       "--paint-group ENDS COLOR fills pending word attributes in a literal group.",
                       "--word-colors FIRST LAST BEGIN END paints syntax words in the second color layer.",
@@ -1667,7 +1711,7 @@ struct builtin BLE_SCOPE_STRUCT = {
   " | --parse-slice delimiter|word|operand|completed | --parse-tail OFFSET|resumed | --parse-slice reference|operator | --same-source-word | --word-slice bounds|node"
 #endif
 #ifdef BLE_SCOPE_ARRAYS
-  " | --copy-cells SRC DST [SIZE [MAX_OLD_SIZE | BEGIN END COUNT]] | --parameter-face NAME MODE | --quoted-literal | --word-value WORD | --word-ifs [NAME ...] | --tree-links | --paint-group ENDS COLOR | --word-colors FIRST LAST BEGIN END | --word-match path|simple WORD|noglob WORD|expanded WORD | --quoted-word-match path|simple WORD|noglob WORD"
+  " | --copy-cells SRC DST [SIZE [MAX_OLD_SIZE | BEGIN END COUNT]] | --parameter-face NAME MODE | --quoted-literal | --word-value WORD | --word-defs [NAME ...] | --word-ifs [NAME ...] | --tree-links | --paint-group ENDS COLOR | --word-colors FIRST LAST BEGIN END | --word-match path|simple WORD|noglob WORD|expanded WORD | --quoted-word-match path|simple WORD|noglob WORD"
   " | --literal-readers NAME ... | --plan-handlers NAME ... | --confirm-prefix PREFIX | --pack-files | --layout-frame ARGS | --prepare-layout-tail | --shift-layout-rows | --skip-empty-parse-cells | --save-parse-tail"
   " | --dense-color-buffers | --write-color-range [full]"
 #ifndef BLE_FORWARD_ONLY_ARRAY

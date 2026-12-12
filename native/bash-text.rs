@@ -398,6 +398,55 @@ fn operand(word: &[u8]) -> Option<Operand<'_>> {
     Some(if quoted { Operand::Quoted(name) } else { Operand::Bare(name) })
 }
 
+// Only validated identifiers can be inserted into the evaluator's script.
+// Never interpolate a parameter value. Preserve first-occurrence order.
+fn declarations(names: &[&[u8]]) -> Option<Vec<u8>> {
+    let mut result = b"declare IFS=' \t\n'".to_vec();
+    for (i, &name) in names.iter().enumerate() {
+        if !matches!(name.first(), Some(b'a'..=b'z' | b'_'))
+            || !name.iter().all(|b| b.is_ascii_alphanumeric() || *b == b'_')
+            || name == b"_"
+            || name.starts_with(b"__ble_")
+            || name.starts_with(b"_ble_local_")
+        {
+            return None;
+        }
+        if !names[..i].contains(&name) {
+            result.extend_from_slice(b"\ndeclare ");
+            result.extend_from_slice(name);
+            result.extend_from_slice(b"; builtin unset -v ");
+            result.extend_from_slice(name);
+        }
+    }
+    result.push(0);
+    Some(result)
+}
+
+/// # Safety
+/// The adapter supplies count live C strings and a disjoint writable
+/// output buffer of cap bytes. Copy only a complete, terminated script.
+#[no_mangle]
+pub unsafe extern "C" fn ble_word_declarations(
+    names: *const *const c_char,
+    count: usize,
+    out: *mut u8,
+    cap: usize,
+) -> bool {
+    if count > 32 {
+        return false;
+    }
+    let names: Vec<_> = unsafe { std::slice::from_raw_parts(names, count) }
+        .iter()
+        .map(|&p| unsafe { CStr::from_ptr(p) }.to_bytes())
+        .collect();
+    let Some(script) = declarations(&names) else { return false };
+    if script.len() > cap {
+        return false;
+    }
+    unsafe { ptr::copy_nonoverlapping(script.as_ptr(), out, script.len()) };
+    true
+}
+
 /// Decode a complete quoted literal with the same rules as the CLI.
 ///
 /// # Safety
@@ -906,6 +955,17 @@ pub unsafe extern "C" fn ble_paint_changed_glyphs(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn declarations_preserve_order_and_reject_non_identifiers() {
+        assert_eq!(
+            declarations(&[b"x2", b"_name", b"x2"]).unwrap(),
+            b"declare IFS=' \t\n'\ndeclare x2; builtin unset -v x2\ndeclare _name; builtin unset -v _name\0"
+        );
+        for bad in ["", "2", "x[1]", "a;b", "x\ny", "x y", "A", "_", "__ble_word", "_ble_local_x"] {
+            assert!(declarations(&[b"x", bad.as_bytes()]).is_none());
+        }
+    }
 
     #[test]
     fn scalar_faces_preserve_precedence_and_request_bash_lookahead() {

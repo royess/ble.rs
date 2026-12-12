@@ -259,7 +259,7 @@ fi
 (
   if (( _ble_bash >= 40400 )) &&
       { [[ $_ble_syntax_scope_status == ready ]] || ble/syntax/.enable-native-scope; }; then
-    ble/test/start-section 'ble/syntax/visible-global' 43
+    ble/test/start-section 'ble/syntax/visible-global' 44
     declare -g bletest_scope_value=global
     function scope-shadow {
       local bletest_scope_value
@@ -292,7 +292,7 @@ fi
       if builtin ble/builtin/visible-global --import-rows 2>/dev/null; then
         [[ $usage == *--import-rows* && $bletest_scope_help == *--import-rows* ]]
       else
-        for operation in --parameter-face --word-ifs --word-value --tree-links --paint-group --word-colors --import-rows --confirm-prefix --pack-files --copy-cells --dense-color-buffers --write-color-range --paint-changed-glyphs; do
+        for operation in --parameter-face --word-ifs --word-defs --word-value --tree-links --paint-group --word-colors --import-rows --confirm-prefix --pack-files --copy-cells --dense-color-buffers --write-color-range --paint-changed-glyphs; do
           [[ $usage != *"$operation"* && $bletest_scope_help != *"$operation"* ]] || return 1
         done
       fi
@@ -367,6 +367,26 @@ fi
         _ble_bash_IFS=:
         ! builtin ble/builtin/visible-global --word-ifs
       }
+      function scope-word-defs {
+        local bleopt_native_backend=auto _ble_bash_IFS=$' \t\n' IFS=$' \t\n'
+        local __ble_user_vdefs= expected= bletest_hidden=local
+        local -a bletest_list=(one two)
+        declare -g BLETEST_UPPER='a b'
+        local -a names=(BLETEST_UPPER BLETEST_MISSING bletest_hidden bletest_list bletest_hidden)
+        ble/util/assign expected 'ble/variable#print-user-definitions --hidden-only IFS "${names[@]}"' || :
+        builtin ble/builtin/visible-global --word-defs "${names[@]}" &&
+          builtin test "$__ble_user_vdefs" = "$expected" || return 1
+        __ble_user_vdefs=
+        local BLETEST_UPPER=shadow
+        ! builtin ble/builtin/visible-global --word-defs BLETEST_UPPER &&
+          ! builtin ble/builtin/visible-global --word-defs bletest_hidden 'x;echo' &&
+          ! builtin ble/builtin/visible-global --word-defs RANDOM &&
+          [[ ! $__ble_user_vdefs ]] || return 1
+        function ble/variable#load-user-state/variable:BLETEST_MISSING { return 1; }
+        ! builtin ble/builtin/visible-global --word-defs BLETEST_MISSING &&
+          [[ ! $__ble_user_vdefs ]]
+      }
+      ble/test '(scope-word-defs)'
       ble/test '(scope-word-loader)'
       ble/test '(function ble/variable#load-user-state/variable:IFS { return 1; }; ! scope-word simple simple)'
     fi

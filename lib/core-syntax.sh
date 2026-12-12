@@ -9518,7 +9518,9 @@ _ble_syntax_declaration_readers=(
   ble/progcolor/@wattr ble/progcolor/wattr#initialize ble/progcolor/wattr#finalize
   ble/progcolor/wattr#setg ble/progcolor/wattr#setattr
   ble/progcolor/highlight-filename/.passive-condition
-  ble/syntax:bash/find-rhs ble/progcolor/highlight-filename.wattr
+  ble/syntax:bash/find-rhs ble/syntax:bash/find-end-of-array-index ble/progcolor/highlight-filename.wattr
+  ble/syntax:bash/simple-word/locate-filename ble/syntax:bash/simple-word/locate-filename/.exists
+  ble/syntax:bash/simple-word/is-simple-noglob
   ble/progcolor/highlight-filename/.detect-separated-path
   ble/syntax:bash/simple-word/detect-separated-path ble/syntax:bash/simple-word/get-rex_element
   ble/progcolor/highlight-filename/.single.wattr ble/syntax/highlight/filetype
@@ -9559,7 +9561,13 @@ function ble/highlight/layer:syntax/word/.missing-assignment {
     ('$'*)
       _ble_local_word_value=
       builtin ble/builtin/visible-global --word-value "\"$__ble_piece\"" 2>/dev/null || return 1
-      [[ $_ble_local_word_value != *[!a-zA-Z0-9_.-]* ]] || return 1
+      # A scalar consisting solely of default IFS separators yields no
+      # filename. Never concatenate it with another piece.
+      if [[ $_ble_local_word_value == *[!a-zA-Z0-9_.-]* ]]; then
+        [[ $1 == "$__ble_piece:" && ! ${_ble_local_word_value//["$_ble_term_IFS"]} &&
+           ! -e $_ble_local_word_value && ! -h $_ble_local_word_value ]]
+        return "$?"
+      fi
       __ble_path+=$_ble_local_word_value ;;
     (+*) __ble_path+=${__ble_piece:1} ;;
     (n) __ble_path+=$'\n' ;;
@@ -9567,6 +9575,32 @@ function ble/highlight/layer:syntax/word/.missing-assignment {
     esac
   done
   [[ ! $__ble_tail && ! -e $__ble_path && ! -h $__ble_path ]]
+}
+
+# The whole assignment value is probed with caching. Its components
+# are evaluated with noglob and never populate the expansion cache.
+function ble/highlight/layer:syntax/word/.missing-list-assignment {
+  local __ble_rhs=${word#*;} __ble_joined= __ble_part __ble_tail __ble_sep
+  local _ble_local_word_value= 2>/dev/null || return 1
+  __ble_tail=$__ble_rhs
+  while [[ $__ble_tail ]]; do
+    __ble_part=${__ble_tail%%[:,]*}
+    [[ $__ble_part == '$'* ]] || return 1
+    _ble_local_word_value=
+    builtin ble/builtin/visible-global --word-value "\"$__ble_part\"" list 2>/dev/null || return 1
+    [[ $_ble_local_word_value != *[!a-zA-Z0-9_.-]* &&
+       ! -e $_ble_local_word_value && ! -h $_ble_local_word_value ]] || return 1
+    __ble_tail=${__ble_tail#"$__ble_part"}
+    __ble_sep=${__ble_tail::1}
+    __ble_joined+=$_ble_local_word_value$__ble_sep
+    __ble_tail=${__ble_tail:1}
+  done
+  [[ ! -e $__ble_joined && ! -h $__ble_joined ]] || return 1
+  ble/syntax:bash/simple-word/eval/.cache-update
+  [[ ! ${_ble_syntax_bash_simple_eval[x$__ble_rhs]+set} &&
+     ! ${_ble_syntax_bash_simple_eval_full[x$__ble_rhs]+set} ]] || return 1
+  local ext=0
+  ble/syntax:bash/simple-word/eval/.cache-save "$__ble_rhs" 0 "$__ble_joined"
 }
 
 # Only reuse a successful empty expansion for the current shell state.
@@ -9743,6 +9777,10 @@ function ble/highlight/layer:syntax/word/.literal-groups {
       if [[ $prefix == 0 && $word != '$'[1-9] ]]; then
         [[ $bleopt_highlight_filename ]] && ! ble/decode/has-input || continue
         [[ $word == '*' || $word == '()' ]] || ble/progcolor/highlight-filename/.passive-condition "$word" || continue
+      elif [[ $word == '$:'* ]]; then
+        [[ $__ble_pending_only && $_ble_syntax_bash_histc12 == '!^' &&
+           ${_ble_syntax_bash_simple_eval_full@a} == A && :$highlight_eval_opts: != *:limit=[0-]* ]] &&
+          ! ble/decode/has-input && ble/highlight/layer:syntax/word/.missing-list-assignment || continue
       elif [[ $word == '$@'* ]]; then
         [[ $__ble_pending_only && $_ble_syntax_bash_histc12 == '!^' ]] &&
           ble/highlight/layer:syntax/word/.missing-assignment "${word:2}" || continue
@@ -9835,7 +9873,12 @@ function ble/highlight/layer:syntax/word/.literal-groups {
       # one default run. A missing filename still records the RHS boundary.
       wattr=d direct=1
       if [[ $prefix != 0 && $word != '!' && $bleopt_highlight_filename ]]; then
-        wattr="m$prefix:d,\$:d"
+        if [[ $word == '$:'* ]]; then
+          wattr="m$prefix:d,${word:2}"
+          wattr=${wattr%%;*}'$:d'
+        else
+          wattr="m$prefix:d,\$:d"
+        fi
       fi
     elif [[ $declaration_word ]]; then
       ble/highlight/layer:syntax/word/.declaration-color || continue

@@ -236,6 +236,37 @@ fn assignment_group(word: &str) -> Option<(usize, &str)> {
     }
 }
 
+// A list of bare scalar references has fixed source boundaries even
+// when the expansion is empty. Bash verifies the values and paths at use.
+fn assignment_list<'a>(word: &'a str, child: &str) -> Option<(usize, Cow<'a, str>)> {
+    let (lhs, rhs) = word.split_once('=')?;
+    if rhs.len() > 512 || !rhs.contains([':', ',']) || rhs.ends_with([':', ',']) {
+        return None;
+    }
+    // A numeric subscript must be the last child, ending just before '='.
+    if let Some((name, index)) = lhs.split_once('[') {
+        let index = index.strip_suffix(']')?;
+        if !identifier(name) || index.is_empty() || !index.bytes().all(|b| b.is_ascii_digit())
+            || child.parse::<usize>().ok()? != rhs.len() + 1
+        {
+            return None;
+        }
+    } else if child != "-1" || !identifier(lhs) {
+        return None;
+    }
+    let mut runs = String::new();
+    for part in rhs.split_inclusive([':', ',']) {
+        let name = part.strip_prefix('$')?.trim_end_matches([':', ',']);
+        if !identifier(name) || name == "_" {
+            return None;
+        }
+        if part.ends_with([':', ',']) {
+            runs.push_str(&format!("{}:d,", part.len()));
+        }
+    }
+    Some((lhs.len() + 1, Cow::Owned(format!("$:{runs};{rhs}"))))
+}
+
 // Encode one unsplit RHS as colon-delimited pieces. No shell source is
 // evaluated. The caller checks every scalar and the final path at use.
 fn assignment_parts(word: &str) -> Option<(usize, Cow<'_, str>)> {
@@ -498,6 +529,9 @@ fn literal_groups(
                 assignment_group(word)
                     .map(|(width, value)| (width, Cow::Borrowed(value)))
                     .or_else(|| assignment_parts(word))
+                    .or_else(|| assignment_list(word, row[2]))
+            } else if kind == assignment {
+                assignment_list(word, row[2])
             } else if kind == condition {
                 condition_group(word).map(|value| (0, Cow::Borrowed(value)))
             } else {
@@ -1044,6 +1078,20 @@ mod tests {
             "[[:alpha:]]", "vi_[a", "a]b*",
         ] {
             assert_eq!(condition_group(word), None, "{word}");
+        }
+    }
+
+    #[test]
+    fn assignment_lists_retain_source_widths_and_check_the_child_boundary() {
+        let (prefix, plan) = assignment_list("a=$x:$LONG,$last", "-1").unwrap();
+        assert_eq!(prefix, 2);
+        assert_eq!(plan, "$:3:d,6:d,;$x:$LONG,$last");
+        assert_eq!(assignment_list("a[12]=$x:$y", "6").unwrap().0, 6);
+        assert!(assignment_list("a[12]=$x:$y", "5").is_none());
+        assert!(assignment_list("a[idx]=$x:$y", "6").is_none());
+        for word in ["a=$x", "a=$x:$1", "a=$x:", "a=$x::$y", "a=$x:$_", "a=$x,/p",
+                     "a=$x:${y}", "a=$x:$y*z", "a+=$x:$y", "a=$x:$(x)", "a=$x:$y$z"] {
+            assert!(assignment_list(word, "-1").is_none(), "{word}");
         }
     }
 

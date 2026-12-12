@@ -1394,7 +1394,7 @@ if ((_ble_bash>=40400)); then
   ble/test/end-section
 fi
 
-ble/test/start-section 'ble/syntax/highlight' 81
+ble/test/start-section 'ble/syntax/highlight' 84
 
 # Exercise the in-process tables directly as well as through the normal
 # composer. A late malformed cell must not install a partially painted frame.
@@ -1726,6 +1726,31 @@ ble/test/start-section 'ble/syntax/highlight' 81
     input=$ret
     expected=$(declaration-cache bash "$input")
     ble/test '[[ $(declaration-cache auto "$input") == "$expected" ]]'
+  )
+
+  (
+    # Assignments cache the unsplit path but not the individual fields.
+    # Preserve the source widths when one or more fields expand to nothing.
+    function ble/decode/has-input { return 1; }
+    function assignment-cache {
+      snapshot "$1" "$2"
+      local key ret
+      for key in '$BLETEST_FIRST,$bletest_empty:$bletest_end' '$BLETEST_FIRST' '$bletest_end'; do
+        ble/gdict#get _ble_syntax_bash_simple_eval "$key" && builtin printf '%s\n' "$ret"
+        ble/gdict#get _ble_syntax_bash_simple_eval_full "$key" && builtin printf '%s\n' "$ret"
+      done
+    }
+    BLETEST_FIRST=missing1 bletest_empty= bletest_end=missing2
+    ble/string#repeat $'local parts=$BLETEST_FIRST,$bletest_empty:$bletest_end\nitems[12]=$bletest_end:$BLETEST_FIRST\nIFS=$_ble_term_IFS\n' 12
+    input=$ret
+    expected=$(assignment-cache bash "$input")
+    ble/test '[[ $(assignment-cache auto "$input") == "$expected" ]]'
+    BLETEST_FIRST=GNUmakefile
+    expected=$(assignment-cache bash "$input")
+    ble/test '[[ $(assignment-cache auto "$input") == "$expected" ]]'
+    BLETEST_FIRST='two words'
+    expected=$(assignment-cache bash "$input")
+    ble/test '[[ $(assignment-cache auto "$input") == "$expected" ]]'
   )
 
   (

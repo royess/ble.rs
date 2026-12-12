@@ -50,6 +50,19 @@ static int plain_setting(const char *name, const char *expected) {
          v->value && !v->dynamic_value && !v->assign_func && !strcmp(v->value, expected);
 }
 
+static int copy_word_slice(SHELL_VAR *src, SHELL_VAR *dst, long start, long span) {
+  size_t len;
+  const char *word = ble_utf8_word(src->value, (size_t)start, (size_t)span, &len);
+  if (!word) return 1;
+  char *copy = malloc(len + 1);
+  if (!copy) return 1;
+  memcpy(copy, word, len);
+  copy[len] = 0;
+  int ok = bind_variable_value(dst, copy, 0) != NULL;
+  free(copy);
+  return !ok;
+}
+
 /* Inspect the live source and range without running Bash's arithmetic evaluator
    or a dynamic getter. Unsupported bindings keep the original local assignment. */
 static int word_slice(WORD_LIST *args) {
@@ -72,16 +85,41 @@ static int word_slice(WORD_LIST *args) {
     if (span < start) return 1;
     span -= start;
   }
-  size_t len;
-  const char *word = ble_utf8_word(src->value, (size_t)start, (size_t)span, &len);
-  if (!word) return 1;
-  char *copy = malloc(len + 1);
-  if (!copy) return 1;
-  memcpy(copy, word, len);
-  copy[len] = 0;
-  int ok = bind_variable_value(dst, copy, 0) != NULL;
-  free(copy);
-  return !ok;
+  return copy_word_slice(src, dst, start, span);
+}
+
+/* The lexer and delimiter checks use character offsets into the current
+   parser text. A hook may have changed the buffer since the last lookup. */
+static int parse_slice(WORD_LIST *args) {
+  if (!args || !args->word || args->next || locale_mb_cur_max <= 1 ||
+      strcmp(nl_langinfo(CODESET), "UTF-8") || !plain_setting("bleopt_native_backend", "auto") ||
+      !plain_setting("_ble_syntax_scope_status", "ready") || !plain_setting("native", "1")) return 1;
+  SHELL_VAR *src = var_lookup("text", shell_variables);
+  SHELL_VAR *dst = var_lookup("_ble_local_parser_token", shell_variables);
+  if (!local_scalar(src) || !local_scalar(dst) || src->context != dst->context) return 1;
+
+  const char *mode = args->word->word;
+  int completed = !strcmp(mode, "completed");
+  SHELL_VAR *index = var_lookup(completed ? "wbegin" : "i", shell_variables);
+  long start, span = 2;
+  if (!local_scalar(index) || !decimal_offset(index->value, &start)) return 1;
+  if (strcmp(mode, "delimiter")) {
+    SHELL_VAR *length = var_lookup(completed ? "wlen" : "len", shell_variables);
+    if (!local_scalar(length) || !decimal_offset(length->value, &span)) return 1;
+    if (!strcmp(mode, "operand")) {
+      SHELL_VAR *kind = var_lookup("kind", shell_variables);
+      if (!local_scalar(kind)) return 1;
+      int skip;
+      if (!strcmp(kind->value, "a")) skip = 0;
+      else if (!strcmp(kind->value, "v")) skip = 1;
+      else if (!strcmp(kind->value, "r")) skip = 2;
+      else return 1;
+      if (span < skip || start > LONG_MAX - skip) return 1;
+      start += skip;
+      span -= skip;
+    } else if (!completed && strcmp(mode, "word")) return 1;
+  }
+  return copy_word_slice(src, dst, start, span);
 }
 
 /* find-rhs receives the word bounds from the painter, which may have
@@ -1010,6 +1048,7 @@ static int visible_global(WORD_LIST *args) {
 #endif
   if (!strcmp(args->word->word, "--same-source-word")) return same_source_word(args->next);
   if (!strcmp(args->word->word, "--word-slice")) return word_slice(args->next);
+  if (!strcmp(args->word->word, "--parse-slice")) return parse_slice(args->next);
   if (!strcmp(args->word->word, "--parse-tail")) return parse_tail(args->next);
 #endif
   if (!strcmp(args->word->word, "--function-prefix"))
@@ -1027,6 +1066,7 @@ static char *doc[] = {"Succeed when NAME is a directly visible, ordinary global 
                       "--passive-reads accepts parameter names with no dynamic or indirect bindings.",
                       "--function-prefix prints matching visible functions as sorted NUL records.",
 #ifdef BLE_SCOPE_TEXT
+                      "--parse-slice delimiter|word|operand|completed reads live parser characters into a local.",
                       "--parse-tail OFFSET copies the UTF-8 parser suffix into its local tail when supported.",
                       "--same-source-word checks the live source, bounds and word before local inheritance.",
                       "--word-slice bounds|node copies a UTF-8 word for the active syntax highlighter.",
@@ -1053,7 +1093,7 @@ struct builtin BLE_SCOPE_STRUCT = {
   "ble/builtin/visible-global", visible_global, BUILTIN_ENABLED, doc,
   "ble/builtin/visible-global [--hidden-unset] NAME | --passive-reads [NAME ...] | --function-prefix PREFIX"
 #ifdef BLE_SCOPE_TEXT
-  " | --parse-tail OFFSET|resumed | --same-source-word | --word-slice bounds|node"
+  " | --parse-slice delimiter|word|operand|completed | --parse-tail OFFSET|resumed | --same-source-word | --word-slice bounds|node"
 #endif
 #ifdef BLE_SCOPE_ARRAYS
   " | --copy-cells SRC DST [SIZE [MAX_OLD_SIZE | BEGIN END COUNT]] | --quoted-word-match path|simple WORD|noglob WORD"

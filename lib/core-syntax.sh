@@ -3722,8 +3722,16 @@ function ble/syntax:bash/starts-with-delimiter-or-redirect {
 function ble/syntax:bash/starts-with-delimiter {
   [[ $tail == ["$_ble_term_IFS;|&<>()"]* && $tail != ['<>']'('* ]]
 }
+function ble/syntax/parse/.slice {
+  ble/syntax/parse/.supports-operation '--parse-slice delimiter|word|operand|completed' &&
+    builtin ble/builtin/visible-global --parse-slice "$1" 2>/dev/null
+}
 function ble/syntax:bash/check-word-end/is-delimiter {
-  local tail=${text:i:2}
+  if [[ ${_ble_local_parse_slice-} ]] && ble/syntax/parse/.slice delimiter; then
+    local tail=$_ble_local_parser_token
+  else
+    local tail=${text:i:2}
+  fi
   if [[ $tail == [!"$_ble_term_IFS;|&<>()"]* ]]; then
     return 1
   elif [[ $tail == ['<>']* ]]; then
@@ -3797,7 +3805,11 @@ function ble/syntax:bash/ctx-coproc/check-word-end {
   ble/syntax:bash/check-word-end/is-delimiter || return 1
 
   local wbeg=$wbegin wlen=$((i-wbegin)) wend=$i
-  local word=${text:wbegin:wlen}
+  if [[ ${_ble_local_parse_slice-} ]] && ble/syntax/parse/.slice completed; then
+    local word=$_ble_local_parser_token
+  else
+    local word=${text:wbegin:wlen}
+  fi
   local wt=$wtype
 
   if local rex='^[_a-zA-Z][_a-zA-Z0-9]*$'; [[ $word =~ $rex ]]; then
@@ -3930,7 +3942,11 @@ function ble/syntax:bash/ctx-command/check-word-end {
   ble/syntax:bash/check-word-end/is-delimiter || return 1
 
   local wbeg=$wbegin wlen=$((i-wbegin)) wend=$i
-  local word=${text:wbegin:wlen}
+  if [[ ${_ble_local_parse_slice-} ]] && ble/syntax/parse/.slice completed; then
+    local word=$_ble_local_parser_token
+  else
+    local word=${text:wbegin:wlen}
+  fi
   local stat_wt=$wtype # 単語解析中の wtype
 
   [[ ${_ble_syntax_bash_command_EndWtype[stat_wt]} ]] &&
@@ -4696,7 +4712,11 @@ function ble/syntax:bash/ctx-values/check-word-end {
   [[ ${text:i:1} == [!"$_ble_term_IFS;|&<>()"] ]] && return 1
 
   local wbeg=$wbegin wlen=$((i-wbegin)) wend=$i
-  local word=${text:wbegin:wlen}
+  if [[ ${_ble_local_parse_slice-} ]] && ble/syntax/parse/.slice completed; then
+    local word=$_ble_local_parser_token
+  else
+    local word=${text:wbegin:wlen}
+  fi
 
   ble/syntax/parse/word-pop
 
@@ -4791,7 +4811,11 @@ function ble/syntax:bash/ctx-conditions/check-word-end {
   [[ ${text:i:1} == [!"$_ble_term_IFS;|&<>()"] ]] && return 1
 
   local wbeg=$wbegin wlen=$((i-wbegin)) wend=$i
-  local word=${text:wbegin:wlen}
+  if [[ ${_ble_local_parse_slice-} ]] && ble/syntax/parse/.slice completed; then
+    local word=$_ble_local_parser_token
+  else
+    local word=${text:wbegin:wlen}
+  fi
 
   ble/syntax/parse/word-pop
 
@@ -6053,11 +6077,15 @@ function ble/syntax/parse/.lex-step {
     # A variable loader can inspect or change the live parser frame.
     # Enter the ordinary handler before changing the word or nest state.
     local _ble_local_operand=
-    case $kind in
-    (a) _ble_local_operand=${text:i:len} ;;
-    (v) _ble_local_operand=${text:i+1:len-1} ;;
-    (r) _ble_local_operand=${text:i+2:len-2} ;;
-    esac
+    if [[ ${_ble_local_parse_slice-} && $kind == [avr] ]] && ble/syntax/parse/.slice operand; then
+      _ble_local_operand=$_ble_local_parser_token
+    else
+      case $kind in
+      (a) _ble_local_operand=${text:i:len} ;;
+      (v) _ble_local_operand=${text:i+1:len-1} ;;
+      (r) _ble_local_operand=${text:i+2:len-2} ;;
+      esac
+    fi
     if [[ $_ble_local_operand ]] &&
          builtin declare -F -- "ble/variable#load-user-state/variable:${_ble_local_operand%%[+=]*}" &>/dev/null; then
       return 1
@@ -6125,7 +6153,11 @@ function ble/syntax/parse/.lex-step {
       ($CTX_CMDX|$CTX_CMDX1|$CTX_CMDXT|$CTX_CMDXC|$CTX_CMDXE) ;;
       (*) return 1 ;;
       esac
-      local word=${text:i:len}
+      if [[ ${_ble_local_parse_slice-} ]] && ble/syntax/parse/.slice word; then
+        local word=$_ble_local_parser_token
+      else
+        local word=${text:i:len}
+      fi
       [[ ! ${BASH_ALIASES[$word]+set} ]] || return 1
       if [[ $kind == b ]]; then
         ((ctx!=CTX_CMDXE)) || return 1
@@ -6167,7 +6199,11 @@ function ble/syntax/parse/.lex-step {
     local attr next word color
     case $ctx in
     ($CTX_CMDX|$CTX_CMDX1|$CTX_CMDXT|$CTX_CMDXV|$CTX_CMDXE)
-      word=${text:i:len}
+      if [[ ${_ble_local_parse_slice-} ]] && ble/syntax/parse/.slice word; then
+        word=$_ble_local_parser_token
+      else
+        word=${text:i:len}
+      fi
       attr=$CTX_CMDI
       if [[ ! ${BASH_ALIASES[$word]+set} ]]; then
         case $word in
@@ -6363,7 +6399,7 @@ function ble/syntax/parse {
 
   # 解析
   _ble_syntax_text=$text
-  local i sstat tail _ble_local_edit_slice=
+  local i sstat tail _ble_local_edit_slice= _ble_local_parse_slice=
   if ((iN>=16384 && iN-i2>=1024 && i2-i1<1024)) &&
       ble/syntax/parse/.can-use-operation '--parse-tail OFFSET|resumed'; then
     _ble_local_edit_slice=1
@@ -6488,6 +6524,11 @@ function ble/syntax/parse {
          { ((_ble_local_lex_wait>12)) || ! ble/syntax/parse/.near-heredoc; }; then
       _ble_local_lex_tried=1
       ble/syntax/parse/.mixed-ready || :
+      if ((iN>=32768 && _ble_bash>=50300)) && [[ $_ble_local_mixed_mode == mixed ]] &&
+          ble/syntax/parse/.can-use-operation '--parse-slice delimiter|word|operand|completed' &&
+          local _ble_local_parser_token= 2>/dev/null; then
+        _ble_local_parse_slice=1
+      fi
       if ! ble/syntax/parse/.template-grammar plan; then
         native=
         continue
@@ -9049,7 +9090,22 @@ function ble/highlight/layer:syntax/word/.restore-command {
   [[ $refs =~ $ref_pattern ]] || return 1
   ble/string#split-words tree_words "$refs"
   ((${#tree_words[@]}==count)) && [[ ${tree_words[comp_cword]} == "$TE_i:0" ]] || return 1
-  comp_words=("${__ble_command_data[@]:start+1:count}")
+  # Slicing a large command table expands the whole array in Bash. Read
+  # short commands directly from the consecutive cells emitted by Rust.
+  if ((${#__ble_command_data[@]}>=512 && count<=32)) &&
+      local _ble_local_ci=0 2>/dev/null && [[ ! ${_ble_local_ci@a} ]]; then
+    comp_words=()
+    for ((_ble_local_ci=start+1;_ble_local_ci<=start+count;_ble_local_ci++)); do
+      if [[ ! ${__ble_command_data[_ble_local_ci]+set} ]]; then
+        # A callback may have made the array sparse. Bash slices skip holes.
+        comp_words=("${__ble_command_data[@]:start+1:count}")
+        break
+      fi
+      comp_words[_ble_local_ci-start-1]=${__ble_command_data[_ble_local_ci]}
+    done
+  else
+    comp_words=("${__ble_command_data[@]:start+1:count}")
+  fi
   # Validate the whole group before a painter can change any word. Table
   # attributes can change between visits, but node boundaries remain fixed.
   if [[ ! ${__ble_command_checked[start]-} ]]; then

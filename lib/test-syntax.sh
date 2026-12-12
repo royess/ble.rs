@@ -259,7 +259,7 @@ fi
 (
   if (( _ble_bash >= 40400 )) &&
       { [[ $_ble_syntax_scope_status == ready ]] || ble/syntax/.enable-native-scope; }; then
-    ble/test/start-section 'ble/syntax/visible-global' 27
+    ble/test/start-section 'ble/syntax/visible-global' 28
     declare -g bletest_scope_value=global
     function scope-shadow {
       local bletest_scope_value
@@ -544,6 +544,23 @@ fi
         ! scope-painter-offset 1 2
       }
       ble/test 'scope-painter-word'
+    fi
+    if [[ $bletest_scope_help == *' | --parse-slice delimiter|word|operand|completed | '* ]]; then
+      function scope-parser-token {
+        local bleopt_native_backend=auto native=1 text='前😀abc' i=1 len=3 kind=v
+        local _ble_local_parser_token= wbegin=2 wlen=2
+        local tail
+        builtin ble/builtin/visible-global --parse-tail 1 || return 0
+        builtin ble/builtin/visible-global --parse-slice delimiter && [[ $_ble_local_parser_token == 😀a ]] &&
+          builtin ble/builtin/visible-global --parse-slice word && [[ $_ble_local_parser_token == 😀ab ]] &&
+          builtin ble/builtin/visible-global --parse-slice operand && [[ $_ble_local_parser_token == ab ]] &&
+          builtin ble/builtin/visible-global --parse-slice completed && [[ $_ble_local_parser_token == ab ]] || return 1
+        text='前😀XYZ' kind=r
+        builtin ble/builtin/visible-global --parse-slice operand && [[ $_ble_local_parser_token == Y ]] || return 1
+        i='2+1'
+        ! builtin ble/builtin/visible-global --parse-slice word && [[ $_ble_local_parser_token == Y ]]
+      }
+      ble/test 'scope-parser-token'
     fi
     function scope-nounset {
       local bleopt_native_backend=$1 _ble_local_native_scope=1 bletest_missing=value
@@ -1002,7 +1019,7 @@ if ((_ble_bash>=40400)); then
   ble/test/end-section
 fi
 
-ble/test/start-section 'ble/syntax/highlight' 42
+ble/test/start-section 'ble/syntax/highlight' 43
 
 (
   bleopt native_backend=auto
@@ -1412,6 +1429,20 @@ ble/test/start-section 'ble/syntax/highlight' 42
     }
     ble/test 'restore-command && ! restore-command cursor && ! restore-command offset &&
               ! restore-command range && ! restore-command word'
+    function restore-large-command {
+      local TE_i=1 TE_nofs=0 iN=4 comp_point comp_cword comp_line
+      local -a comp_words tree_words __ble_command_checked=()
+      local -a _ble_syntax_tree=('2 1 -1 -1 -' '' '' '4 2 -1 3 -')
+      local -a __ble_command_refs=('' '512 2 0')
+      local -a __ble_command_data=({1..512} '1:0 4:0 ' x $'a\n' 'end 515')
+      ble/highlight/layer:syntax/word/.restore-command &&
+        [[ ${comp_words[1]} == $'a\n' ]] || return 1
+      unset '__ble_command_data[514]'
+      __ble_command_data[515]='* ' __ble_command_data[516]='end 516'
+      ble/highlight/layer:syntax/word/.restore-command &&
+        [[ ${comp_words[0]} == x && ${comp_words[1]} == '* ' ]]
+    }
+    ble/test 'restore-large-command'
   )
 
   (

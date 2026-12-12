@@ -2,6 +2,25 @@
 use std::ffi::{c_char, CStr};
 use std::ptr;
 
+// Count complete code points in chunks. A prefix of n bytes contains
+// at most n characters, so each iteration can only advance toward the
+// requested offset. Leave the small tail to the scalar iterator.
+fn byte_offset(mut s: &str, mut offset: usize) -> usize {
+    let len = s.len();
+    while offset >= 128 && offset < s.len() {
+        let mut end = offset;
+        while !s.is_char_boundary(end) {
+            end -= 1;
+        }
+        offset -= s[..end].chars().count();
+        s = &s[end..];
+    }
+    if offset >= s.len() {
+        return len;
+    }
+    len - s.len() + s.char_indices().nth(offset).map_or(s.len(), |(i, _)| i)
+}
+
 /// Return a pointer into the original NUL-terminated string, or null when
 /// the bytes need the shell's locale-specific handling.
 ///
@@ -16,7 +35,7 @@ pub unsafe extern "C" fn ble_utf8_tail(text: *const c_char, offset: usize) -> *c
     let Ok(s) = source.to_str() else {
         return ptr::null();
     };
-    let at = s.char_indices().nth(offset).map_or(s.len(), |(i, _)| i);
+    let at = byte_offset(s, offset);
     text.wrapping_add(at)
 }
 
@@ -37,13 +56,8 @@ pub unsafe extern "C" fn ble_utf8_word(
     let Ok(s) = source.to_str() else {
         return ptr::null();
     };
-    let mut chars = s.char_indices();
-    let start = chars.nth(offset).map_or(s.len(), |(i, _)| i);
-    let end = if length == 0 {
-        start
-    } else {
-        chars.nth(length - 1).map_or(s.len(), |(i, _)| i)
-    };
+    let start = byte_offset(s, offset);
+    let end = start + byte_offset(&s[start..], length);
     // SAFETY: The caller supplies a writable size separate from the string.
     unsafe { *size = end - start };
     text.wrapping_add(start)
@@ -406,6 +420,17 @@ mod tests {
         let invalid = CStr::from_bytes_with_nul(b"a\xff\0").unwrap();
         // SAFETY: The C string is terminated, though its contents are not UTF-8.
         assert!(unsafe { ble_utf8_tail(invalid.as_ptr(), 0) }.is_null());
+    }
+
+    #[test]
+    fn byte_offsets_clip_and_preserve_multibyte_boundaries() {
+        let text = "a界😀e\u{301}".repeat(512);
+        for (offset, (expected, _)) in text.char_indices().enumerate() {
+            assert_eq!(byte_offset(&text, offset), expected);
+        }
+        for offset in [text.chars().count(), text.len(), usize::MAX] {
+            assert_eq!(byte_offset(&text, offset), text.len());
+        }
     }
 
     #[test]

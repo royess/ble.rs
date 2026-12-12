@@ -5831,6 +5831,10 @@ if ((_ble_bash>=40400)); then
   ble/syntax/parse/.save-handlers
 fi
 function ble/syntax/parse/.stock-handlers {
+  if [[ ${_ble_local_mixed_mode-} == mixed ]] &&
+       builtin ble/builtin/visible-global --plan-handlers "${_ble_syntax_plan_handler_names[@]}" 2>/dev/null; then
+    return 0
+  fi
   local _ble_local_defs
   ble/util/assign _ble_local_defs 'builtin declare -f -- "${_ble_syntax_plan_handler_names[@]}"' &&
     [[ $_ble_local_defs == "$_ble_syntax_plan_handler_defs" ]]
@@ -5978,7 +5982,12 @@ function ble/syntax/parse/.template {
       off=${q%% *} name=${q##* }
       ((off>=i&&off<i+n)) || return 1
       if [[ $q == *' 3 '* ]]; then
-        ((off+${#name}<=i+n)) && [[ ${text:off:${#name}} == "$name" ]] || return 1
+        ((off+${#name}<=i+n)) || return 1
+        if [[ ${_ble_local_parse_slice-} ]] && ble/syntax/parse/.slice reference; then
+          [[ $_ble_local_parser_token == "$name" ]] || return 1
+        else
+          [[ ${text:off:${#name}} == "$name" ]] || return 1
+        fi
       fi
       if builtin declare -F -- ble/variable#load-user-state/variable:"$name" &>/dev/null; then return 1; fi
     done
@@ -6003,11 +6012,25 @@ function ble/syntax/parse/.template {
   for q in "${queries[@]}"; do
     lookahead=
     off=${q%% *} q=${q#* } mode=${q%% *} __ble_ref=${q#* }
+    # The plan checked the stock readers and excluded named loaders. Probe
+    # each live binding separately. Braced operators still need lookahead.
+    if [[ ${_ble_local_mixed_mode-} == mixed && $mode != 3 && $- != *u* && $bleopt_highlight_variable ]] &&
+         builtin ble/builtin/visible-global --absent-global "$__ble_ref" 2>/dev/null; then
+      if [[ $mode == 1 ]]; then ret=$ATTR_VAR_NEW
+      elif [[ $_ble_bash_set == *u* ]]; then ret=$ATTR_ERR
+      else ret=$ATTR_VAR_UNSET; fi
+      _ble_syntax_attr[off]=$ret
+      continue
+    fi
     case $mode in
     (1) ble/syntax/highlight/vartype "$__ble_ref" newvar:global ;;
     (2) ble/syntax/highlight/vartype "$__ble_ref" readvar:expr:global ;;
     (3) ((__ble_after=off+${#__ble_ref}))
-        ble/syntax/highlight/vartype "$__ble_ref" readvar:global "${text:__ble_after:2}" ;;
+        if [[ ${_ble_local_parse_slice-} ]] && ble/syntax/parse/.slice operator; then
+          ble/syntax/highlight/vartype "$__ble_ref" readvar:global "$_ble_local_parser_token"
+        else
+          ble/syntax/highlight/vartype "$__ble_ref" readvar:global "${text:__ble_after:2}"
+        fi ;;
     (*) ble/syntax/highlight/vartype "$__ble_ref" readvar:global ;;
     esac
     _ble_syntax_attr[off]=$ret

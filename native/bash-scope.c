@@ -88,6 +88,8 @@ static int word_slice(WORD_LIST *args) {
   return copy_word_slice(src, dst, start, span);
 }
 
+static int ordinary_name(const char *name);
+
 /* The lexer and delimiter checks use character offsets into the current
    parser text. A hook may have changed the buffer since the last lookup. */
 static int parse_slice(WORD_LIST *args) {
@@ -99,6 +101,18 @@ static int parse_slice(WORD_LIST *args) {
   if (!local_scalar(src) || !local_scalar(dst) || src->context != dst->context) return 1;
 
   const char *mode = args->word->word;
+  if (!strcmp(mode, "reference") || !strcmp(mode, "operator")) {
+    int reference = !strcmp(mode, "reference");
+    SHELL_VAR *offset = var_lookup(reference ? "off" : "__ble_after", shell_variables);
+    long start, span = 2;
+    if (!local_scalar(offset) || !decimal_offset(offset->value, &start)) return 1;
+    if (reference) {
+      SHELL_VAR *name = var_lookup("name", shell_variables);
+      if (!local_scalar(name) || !ordinary_name(name->value)) return 1;
+      span = strlen(name->value);
+    }
+    return copy_word_slice(src, dst, start, span);
+  }
   int completed = !strcmp(mode, "completed");
   SHELL_VAR *index = var_lookup(completed ? "wbegin" : "i", shell_variables);
   long start, span = 2;
@@ -192,7 +206,7 @@ static int ordinary_global(const char *name) {
 /* The shell implementation clears at most nineteen local bindings before it
    must find the global. A readonly binding, nameref or unusual scope keeps
    that path: following or unsetting it can have different observable effects. */
-static int hidden_unset(const char *name) {
+static int absent_global(const char *name, int require_shadow) {
   if (var_lookup(name, global_variables)) return 0;
   unsigned shadows = 0;
   VAR_CONTEXT *scope = shell_variables;
@@ -205,7 +219,7 @@ static int hidden_unset(const char *name) {
         (var->attributes & ~(att_local | att_invisible)) || ++shadows >= 20)
       return 0;
   }
-  return scope == global_variables && shadows > 0;
+  return scope == global_variables && (!require_shadow || shadows > 0);
 }
 
 /* Classification may inspect both the visible value and a hidden global.
@@ -899,6 +913,20 @@ static int changed_readers_match(const char *snapshot, const char *const *names)
   return !*rest;
 }
 
+/* Recheck every registered entry at each template boundary. A loader can
+   redefine a function without changing its name between two frames. */
+static int plan_handlers_match(WORD_LIST *args) {
+  const char *names[256];
+  size_t count = 0;
+  if (!args || function_trace_mode || debugging_mode || echo_command_at_execute) return 1;
+  for (; args; args = args->next) {
+    if (!args->word || count >= sizeof(names) / sizeof(*names) - 1) return 1;
+    names[count++] = args->word->word;
+  }
+  names[count] = NULL;
+  return !changed_readers_match("_ble_syntax_plan_handler_defs", names);
+}
+
 #ifndef BLE_FORWARD_ONLY_ARRAY
 extern bool ble_paint_attributes(void *, int64_t, const char *const *, size_t,
                                  const char *(*)(void *, size_t, int64_t),
@@ -1206,6 +1234,7 @@ static int visible_global(WORD_LIST *args) {
 
 #ifdef BLE_SCOPE_TEXT
 #ifdef BLE_SCOPE_ARRAYS
+  if (!strcmp(args->word->word, "--plan-handlers")) return plan_handlers_match(args->next);
   if (!strcmp(args->word->word, "--confirm-prefix")) return confirm_prefix(args->next);
   if (!strcmp(args->word->word, "--pack-files")) return pack_files(args->next);
   if (!strcmp(args->word->word, "--prepare-layout-tail")) return prepare_layout_tail(args->next);
@@ -1238,13 +1267,15 @@ static int visible_global(WORD_LIST *args) {
       ? list_functions(args->next->word->word) : 1;
   if (!strcmp(args->word->word, "--passive-reads")) return !passive_reads(args->next);
   int missing = !strcmp(args->word->word, "--hidden-unset");
-  if (missing) args = args->next;
+  int absent = !strcmp(args->word->word, "--absent-global");
+  if (missing || absent) args = args->next;
   if (!args || !args->word || args->next || !ordinary_name(args->word->word)) return 1;
-  return !(missing ? hidden_unset(args->word->word) : ordinary_global(args->word->word));
+  return !((missing || absent) ? absent_global(args->word->word, missing) : ordinary_global(args->word->word));
 }
 
 static char *doc[] = {"Succeed when NAME is a directly visible, ordinary global binding.",
                       "--hidden-unset succeeds for an absent global hidden by ordinary locals.",
+                      "--absent-global also accepts missing names with no local shadows.",
                       "--passive-reads accepts parameter names with no dynamic or indirect bindings.",
                       "--function-prefix prints matching visible functions as sorted NUL records.",
 #ifdef BLE_SCOPE_TEXT
@@ -1254,6 +1285,7 @@ static char *doc[] = {"Succeed when NAME is a directly visible, ordinary global 
                       "--word-slice bounds|node copies a UTF-8 word for the active syntax highlighter.",
 #endif
 #ifdef BLE_SCOPE_ARRAYS
+                      "--plan-handlers verifies the live parser functions against their saved definitions.",
                       "--confirm-prefix PREFIX checks every live completion insertion.",
                       "--pack-files packs live UTF-8 file completion rows into empty local arrays.",
                       "--prepare-layout-tail saves positions and shifts the cached positions and glyphs after an edit.",
@@ -1280,13 +1312,13 @@ static char *doc[] = {"Succeed when NAME is a directly visible, ordinary global 
 /* The loader requests a symbol tagged with the digest of its own executable. */
 struct builtin BLE_SCOPE_STRUCT = {
   "ble/builtin/visible-global", visible_global, BUILTIN_ENABLED, doc,
-  "ble/builtin/visible-global [--hidden-unset] NAME | --passive-reads [NAME ...] | --function-prefix PREFIX"
+  "ble/builtin/visible-global [--hidden-unset|--absent-global] NAME | --passive-reads [NAME ...] | --function-prefix PREFIX"
 #ifdef BLE_SCOPE_TEXT
-  " | --parse-slice delimiter|word|operand|completed | --parse-tail OFFSET|resumed | --same-source-word | --word-slice bounds|node"
+  " | --parse-slice delimiter|word|operand|completed | --parse-tail OFFSET|resumed | --parse-slice reference|operator | --same-source-word | --word-slice bounds|node"
 #endif
 #ifdef BLE_SCOPE_ARRAYS
   " | --copy-cells SRC DST [SIZE [MAX_OLD_SIZE | BEGIN END COUNT]] | --quoted-word-match path|simple WORD|noglob WORD"
-  " | --confirm-prefix PREFIX | --pack-files | --prepare-layout-tail | --shift-layout-rows | --skip-empty-parse-cells | --save-parse-tail"
+  " | --plan-handlers NAME ... | --confirm-prefix PREFIX | --pack-files | --prepare-layout-tail | --shift-layout-rows | --skip-empty-parse-cells | --save-parse-tail"
   " | --dense-color-buffers | --write-color-range [full]"
 #ifndef BLE_FORWARD_ONLY_ARRAY
   " | --paint-attributes | --color-transitions | --paint-styles"

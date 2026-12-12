@@ -259,7 +259,7 @@ fi
 (
   if (( _ble_bash >= 40400 )) &&
       { [[ $_ble_syntax_scope_status == ready ]] || ble/syntax/.enable-native-scope; }; then
-    ble/test/start-section 'ble/syntax/visible-global' 28
+    ble/test/start-section 'ble/syntax/visible-global' 32
     declare -g bletest_scope_value=global
     function scope-shadow {
       local bletest_scope_value
@@ -487,6 +487,20 @@ fi
       ble/test 'scope-missing && scope-readonly && ! builtin ble/builtin/visible-global --hidden-unset bletest_scope_value'
       ble/test 'scope-depth 19 && ! scope-depth 20'
     fi
+    if [[ $bletest_scope_help == *--absent-global* ]]; then
+      ble/test 'builtin ble/builtin/visible-global --absent-global bletest_missing &&
+                ! builtin ble/builtin/visible-global --hidden-unset bletest_missing &&
+                ! builtin ble/builtin/visible-global --absent-global bletest_scope_value'
+      ble/test '(local bletest_missing=local
+                 builtin ble/builtin/visible-global --absent-global bletest_missing &&
+                 readonly bletest_missing && ! builtin ble/builtin/visible-global --absent-global bletest_missing)'
+      ble/test '(builtin trap : CHLD; ! builtin ble/builtin/visible-global --absent-global bletest_missing)'
+    fi
+    if [[ $bletest_scope_help == *--plan-handlers* ]]; then
+      ble/test '(builtin ble/builtin/visible-global --plan-handlers "${_ble_syntax_plan_handler_names[@]}" || exit 1
+                 function ble/syntax/highlight/vartype { ret=1; }
+                 ! builtin ble/builtin/visible-global --plan-handlers "${_ble_syntax_plan_handler_names[@]}")'
+    fi
     if [[ $bletest_scope_help == *--passive-reads* ]]; then
       ble/test 'builtin ble/builtin/visible-global --passive-reads bletest_scope_value bletest_absent 1 "?"'
       ble/test '(local -n bletest_indirect=bletest_scope_value
@@ -555,6 +569,12 @@ fi
           builtin ble/builtin/visible-global --parse-slice word && [[ $_ble_local_parser_token == 😀ab ]] &&
           builtin ble/builtin/visible-global --parse-slice operand && [[ $_ble_local_parser_token == ab ]] &&
           builtin ble/builtin/visible-global --parse-slice completed && [[ $_ble_local_parser_token == ab ]] || return 1
+        if [[ $bletest_scope_help == *'--parse-slice reference|operator'* ]]; then
+          local off=2 name=abc __ble_after=5
+          text='前😀abc:?'
+          builtin ble/builtin/visible-global --parse-slice reference && [[ $_ble_local_parser_token == abc ]] &&
+            builtin ble/builtin/visible-global --parse-slice operator && [[ $_ble_local_parser_token == ':?' ]] || return 1
+        fi
         text='前😀XYZ' kind=r
         builtin ble/builtin/visible-global --parse-slice operand && [[ $_ble_local_parser_token == Y ]] || return 1
         i='2+1'
@@ -725,7 +745,7 @@ fi
 # Compare a reusable function-body template, including a dirty insertion
 # in front of an existing command and a callback that changes later syntax.
 if ((_ble_bash>=40400)); then
-  ble/test/start-section 'ble/syntax/templates' 39
+  ble/test/start-section 'ble/syntax/templates' 41
   (
     function template-edit {
       local bleopt_native_backend=$1 prefix=$'echo before\n' suffix='() { echo after; }'
@@ -737,6 +757,14 @@ if ((_ble_bash>=40400)); then
     ble/string#repeat $'function f:one { if [[ "$x" == ok ]]; then echo "$x"; fi; }\nfunction ns/f { return 0; }\n' 23
     input=$ret'func '
     ble/test 'expected=$(template-edit bash) && actual=$(template-edit auto) && [[ $actual == "$expected" ]]'
+
+    (
+      local bletest_missing=shadow
+      ble/string#repeat $'function demo { local bletest_new=$bletest_missing; ((bletest_new++)); echo ${bletest_missing:-x}; }\n' 14
+      input=$ret'func '
+      ble/test '(_ble_bash_set+=u; expected=$(template-edit bash) && actual=$(template-edit auto) && [[ $actual == "$expected" ]])'
+      ble/test '(bleopt_highlight_variable=; expected=$(template-edit bash) && actual=$(template-edit auto) && [[ $actual == "$expected" ]])'
+    )
 
     # The planner resumes inside a loop or after a multiline control
     # operator. Both the new interior frame and the old suffix need exact links.

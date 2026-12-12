@@ -330,6 +330,13 @@ fi
           [[ ${#tail_syntax_stat[@]} == 2 && ${tail_syntax_stat[1]} == end &&
              ${tail_syntax_tree[0]} == $'a\nb' && ${tail_syntax_attr[0]+set} ]] || return 1
         tail_syntax_stat=() tail_syntax_tree=() tail_syntax_nest=() tail_syntax_attr=()
+        if [[ $bletest_scope_help == *--prepare-layout-tail* ]]; then
+          j2=2 i2=5 iN=4100
+          builtin ble/builtin/visible-global --save-parse-tail &&
+            [[ ${#tail_syntax_stat[@]} == 4096 && ${tail_syntax_stat[4095]} == end &&
+               ${tail_syntax_tree[4094]} == $'a\nb' && ${tail_syntax_attr[4094]+set} ]] || return 1
+          tail_syntax_stat=() tail_syntax_tree=() tail_syntax_nest=() tail_syntax_attr=()
+        fi
         builtin unset -v '_ble_syntax_attr[10]'
         ! builtin ble/builtin/visible-global --save-parse-tail && ((${#tail_syntax_stat[@]}==0))
       }

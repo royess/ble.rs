@@ -6271,7 +6271,12 @@ function ble/syntax/parse {
   local -a tail_syntax_stat tail_syntax_tree tail_syntax_nest tail_syntax_attr
   # Check the supplied edit offset before probing the actual range and live
   # backend in the adapter, without expanding any dynamic scope variable.
-  if [[ ${3-} != ????* || $- == *[Tx]* || ! ${_ble_syntax_scope_loaded-} ]] || builtin shopt -q extdebug ||
+  if ! { [[ ${3-} == ????* && $- != *[Tx]* && ${_ble_syntax_scope_loaded-} ]] ||
+         { [[ ${3-} && ${3-} != ????* && $- != *[aeuTx]* && ${#1} -ge 4096 ]] && ((_ble_bash>=40400)) &&
+           builtin compgen -A arrayvar -X '!_ble_syntax_scope_loaded' -- _ble_syntax_scope_loaded &>/dev/null &&
+           builtin help -s ble/builtin/visible-global >| "$_ble_base_run/$$.$BASHPID.parse-tail" 2>/dev/null &&
+           [[ $(< "$_ble_base_run/$$.$BASHPID.parse-tail") == *' | --save-parse-tail | '* ]]; }; } ||
+      builtin shopt -q extdebug ||
       ! builtin ble/builtin/visible-global --save-parse-tail 2>/dev/null; then
     tail_syntax_stat=("${_ble_syntax_stat[@]:j2:iN-i2+1}")
     tail_syntax_tree=("${_ble_syntax_tree[@]:j2:iN-i2}")

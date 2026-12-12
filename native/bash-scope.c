@@ -317,8 +317,47 @@ static int quoted_word_match(WORD_LIST *args) {
   return 0;
 }
 
-/* Bash's indexed array slice walks from the first element even for one
-   cell near the end. Save a short suffix into the fresh parse locals. */
+/* Copy checked spans of ordinary, dense Bash arrays directly into a new
+   array. A shell slice expands each cell into a separate shell word. */
+static int append_cells(ARRAY *out, ARRAY *in, long begin, long count) {
+  if (!count) return 1;
+  long at = array_num_elements(out);
+#ifndef ALT_ARRAY_IMPLEMENTATION
+  ARRAY_ELEMENT *cell = array_head(in);
+  if (begin < array_num_elements(in) - begin) {
+    cell = element_forw(cell);
+    for (long j = 0; j < begin; ++j) cell = element_forw(cell);
+  } else {
+    for (long j = array_num_elements(in); j > begin; --j) cell = element_back(cell);
+  }
+#endif
+  for (long j = 0; j < count; ++j) {
+#ifdef ALT_ARRAY_IMPLEMENTATION
+    char *value = array_reference(in, begin + j);
+#else
+    char *value = element_value(cell);
+    cell = element_forw(cell);
+#endif
+    if (!value || array_insert(out, at + j, value) < 0) return 0;
+  }
+  return 1;
+}
+
+static void install_cells(SHELL_VAR *var, ARRAY *next) {
+  ARRAY *old = array_cell(var);
+  var_setarray(var, next);
+  VUNSETATTR(var, att_invisible);
+  INVALIDATE_EXPORTSTR(var);
+  array_dispose(old);
+}
+
+static int empty_local_array(SHELL_VAR *v) {
+  return v && v->context == variable_context &&
+         (v->attributes & ~att_invisible) == (att_local | att_array) &&
+         !v->dynamic_value && !v->assign_func && array_cell(v) &&
+         array_num_elements(array_cell(v)) == 0;
+}
+
 static int save_parse_tail(WORD_LIST *args) {
   static const char *const source[] = {"_ble_syntax_stat", "_ble_syntax_tree", "_ble_syntax_nest", "_ble_syntax_attr"};
   static const char *const target[] = {"tail_syntax_stat", "tail_syntax_tree", "tail_syntax_nest", "tail_syntax_attr"};
@@ -329,39 +368,67 @@ static int save_parse_tail(WORD_LIST *args) {
       !plain_setting("_ble_syntax_scope_status", "ready") ||
       !local_scalar(j) || !local_scalar(i) || !local_scalar(n) ||
       !decimal_offset(j->value, &begin) || !decimal_offset(i->value, &end) ||
-      !decimal_offset(n->value, &length) || begin < 4096 || end > length ||
-      length - end > 64) return 1;
-  char *cells[4][65];
+      !decimal_offset(n->value, &length) || end > length || length >= INT_MAX ||
+      (!(begin >= 4096 && length-end <= 64) && length-end < 1024)) return 1;
   SHELL_VAR *to[4];
+  ARRAY *next[4] = {NULL};
+  int ok = 1;
   for (int k = 0; k < 4; ++k) {
     ARRAY *from = copyable_array(var_lookup(source[k], shell_variables));
     to[k] = var_lookup(target[k], shell_variables);
-    if (!from || array_num_elements(from) - begin != length - end + (k == 0) ||
-        !to[k] || !local_p(to[k]) || !array_p(to[k]) || to[k]->context != variable_context ||
-        (to[k]->attributes & ~(att_array | att_local | att_invisible)) || to[k]->dynamic_value ||
-        to[k]->assign_func || !array_cell(to[k]) || array_num_elements(array_cell(to[k]))) return 1;
     long count = length - end + (k == 0);
-#ifndef ALT_ARRAY_IMPLEMENTATION
-    ARRAY_ELEMENT *last = element_back(array_head(from));
-#endif
-    for (long at = count; at-- > 0;) {
-#ifdef ALT_ARRAY_IMPLEMENTATION
-      cells[k][at] = array_reference(from, begin + at);
-#else
-      cells[k][at] = element_value(last);
-      last = element_back(last);
-#endif
-      if (!cells[k][at]) return 1;
+    if (!from || array_num_elements(from) - begin != count || !empty_local_array(to[k]) ||
+        !(next[k] = array_create()) || !append_cells(next[k], from, begin, count)) {
+      ok = 0;
+      break;
     }
   }
   for (int k = 0; k < 4; ++k) {
-    long count = length - end + (k == 0);
-    for (long at = 0; at < count; ++at)
-      array_insert(array_cell(to[k]), at, cells[k][at]);
-    VUNSETATTR(to[k], att_invisible);
-    INVALIDATE_EXPORTSTR(to[k]);
+    if (ok) install_cells(to[k], next[k]);
+    else if (next[k]) array_dispose(next[k]);
   }
-  return 0;
+  return !ok;
+}
+
+static int prepare_layout_tail(WORD_LIST *args) {
+  if (args || !plain_setting("bleopt_native_backend", "auto") ||
+      !plain_setting("_ble_syntax_scope_status", "ready") || find_function("local") || find_function("shopt") ||
+      var_lookup("_ble_local_splice", shell_variables)) return 1;
+  const char *const bounds[] = {"dbeg", "dend0", "dend", "iN"};
+  long n[4];
+  for (int k = 0; k < 4; ++k) {
+    SHELL_VAR *v = var_lookup(bounds[k], shell_variables);
+    if (!local_scalar(v) || v->context != variable_context || !decimal_offset(v->value, &n[k])) return 1;
+  }
+  long begin = n[0], old_end = n[1], end = n[2], length = n[3];
+  if (begin > old_end || begin > end || end > length || length >= INT_MAX ||
+      old_end >= INT_MAX - (length-end) || length-end < 1024) return 1;
+  long count = length-end, blanks = end-begin;
+  SHELL_VAR *saved = var_lookup("old_pos", shell_variables);
+  SHELL_VAR *dest[] = {var_lookup("_ble_textmap_pos", shell_variables), var_lookup("_ble_textmap_glyph", shell_variables)};
+  SHELL_VAR *prototype = var_lookup("_ble_array_prototype", shell_variables);
+  ARRAY *src[2], *pad = copyable_array(prototype);
+  if (!empty_local_array(saved) || !pad || prototype->attributes != att_array || array_num_elements(pad) < blanks)
+    return 1;
+  for (int k = 0; k < 2; ++k) {
+    if (!(src[k] = copyable_array(dest[k])) || dest[k]->attributes != att_array ||
+        array_num_elements(src[k]) != old_end+count+(k==0)) return 1;
+  }
+  ARRAY *old_pos = array_create(), *next[2] = {NULL};
+  int ok = old_pos && append_cells(old_pos, src[0], old_end, count+1);
+  for (int k = 0; ok && k < 2; ++k) {
+    long offset = k==0;
+    next[k] = array_create();
+    ok = next[k] && append_cells(next[k], src[k], 0, begin+offset) &&
+         append_cells(next[k], pad, 0, blanks) && append_cells(next[k], src[k], old_end+offset, count);
+  }
+  if (ok) install_cells(saved, old_pos);
+  else if (old_pos) array_dispose(old_pos);
+  for (int k = 0; k < 2; ++k) {
+    if (ok) install_cells(dest[k], next[k]);
+    else if (next[k]) array_dispose(next[k]);
+  }
+  return !ok;
 }
 
 static int copy_cells(WORD_LIST *args) {
@@ -617,6 +684,7 @@ static int visible_global(WORD_LIST *args) {
 
 #if defined(BLE_RUST_TEXT) && defined(HANDLE_MULTIBYTE)
 #if OPTIMIZE_SEQUENTIAL_ARRAY_ASSIGNMENT || defined(ALT_ARRAY_IMPLEMENTATION)
+  if (!strcmp(args->word->word, "--prepare-layout-tail")) return prepare_layout_tail(args->next);
   if (!strcmp(args->word->word, "--shift-layout-rows")) return shift_layout_rows(args->next);
   if (!strcmp(args->word->word, "--quoted-word-match")) return quoted_word_match(args->next);
   if (!strcmp(args->word->word, "--save-parse-tail")) return save_parse_tail(args->next);
@@ -642,6 +710,7 @@ static int visible_global(WORD_LIST *args) {
 
 static char *doc[] = {"Succeed when NAME is a directly visible, ordinary global binding.",
                       "--hidden-unset succeeds for an absent global hidden by ordinary locals.",
+                      "--prepare-layout-tail saves positions and shifts the cached positions and glyphs after an edit.",
                       "--shift-layout-rows translates a dense suffix of canonical screen positions.",
                       "--passive-reads accepts parameter names with no dynamic or indirect bindings.",
                       "--function-prefix prints matching visible functions as sorted NUL records.",
@@ -659,5 +728,5 @@ static char *doc[] = {"Succeed when NAME is a directly visible, ordinary global 
 /* The loader requests a symbol tagged with the digest of its own executable. */
 struct builtin BLE_SCOPE_STRUCT = {
   "ble/builtin/visible-global", visible_global, BUILTIN_ENABLED, doc,
-  "ble/builtin/visible-global [--hidden-unset] NAME | --passive-reads [NAME ...] | --function-prefix PREFIX | --parse-tail OFFSET | --word-slice bounds|node | --copy-cells SRC DST [SIZE [MAX_OLD_SIZE | BEGIN END COUNT]] | --quoted-word-match path|simple WORD|noglob WORD | --shift-layout-rows | --save-parse-tail | --dense-color-buffers | --write-color-range [full] | --clear-word-colors ARRAY BEGIN END | --splice-cells BEGIN OLD_END NEW_END ARRAY [LENGTH] | --import-rows [OFFSET COUNT REGEX REGEX REGEX]", 0
+  "ble/builtin/visible-global [--hidden-unset] NAME | --passive-reads [NAME ...] | --function-prefix PREFIX | --parse-tail OFFSET | --word-slice bounds|node | --copy-cells SRC DST [SIZE [MAX_OLD_SIZE | BEGIN END COUNT]] | --quoted-word-match path|simple WORD|noglob WORD | --prepare-layout-tail | --shift-layout-rows | --save-parse-tail | --dense-color-buffers | --write-color-range [full] | --clear-word-colors ARRAY BEGIN END | --splice-cells BEGIN OLD_END NEW_END ARRAY [LENGTH] | --import-rows [OFFSET COUNT REGEX REGEX REGEX]", 0
 };

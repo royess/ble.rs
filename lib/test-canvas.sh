@@ -643,7 +643,7 @@ ble/test/end-section
 
 #------------------------------------------------------------------------------
 
-ble/test/start-section 'ble/canvas/textmap' 61
+ble/test/start-section 'ble/canvas/textmap' 62
 
 function ble/test:canvas/textmap {
   local text=$1
@@ -693,6 +693,26 @@ if ((_ble_bash>=40400)) && { [[ ${_ble_syntax_scope_status-} == ready ]] || ble/
       [[ ! ${_ble_textmap_pos[iN-1]+set} && ${_ble_textmap_pos[2]} == '12 9 1' ]]
   )
   ble/test 'scope-shift-layout-rows'
+  if [[ $(builtin help -s ble/builtin/visible-global) == *' | --prepare-layout-tail | '* ]]; then
+    scope-prepare-layout-tail() (
+      local dbeg=1 dend0=2 dend=4 iN=1028 bleopt_native_backend=auto
+      local -a old_pos
+      ble/array#reserve-prototype "$((iN+1))"
+      _ble_textmap_glyph=("${_ble_array_prototype[@]::1026}")
+      _ble_textmap_pos=("${_ble_array_prototype[@]::1027}")
+      _ble_textmap_pos[2]=convergence _ble_textmap_pos[1026]=last
+      _ble_textmap_glyph[2]=$'first\nsuffix' _ble_textmap_glyph[1025]=tail
+      unset '_ble_textmap_glyph[16]'
+      ! builtin ble/builtin/visible-global --prepare-layout-tail &&
+        [[ ! ${old_pos[0]+set} && ${_ble_textmap_pos[2]} == convergence ]] || return 1
+      _ble_textmap_glyph[16]=
+      builtin ble/builtin/visible-global --prepare-layout-tail &&
+        [[ ${old_pos[0]} == convergence && ${old_pos[1024]} == last &&
+           ${_ble_textmap_glyph[4]} == $'first\nsuffix' && ${_ble_textmap_glyph[1027]} == tail &&
+           ${_ble_textmap_pos[1028]} == last && ${#_ble_textmap_pos[@]} == 1029 ]]
+    )
+    ble/test 'scope-prepare-layout-tail'
+  fi
 ); fi
 
 # A complete native layout of one literal can leave the Bash adapter cold.

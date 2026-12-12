@@ -3119,24 +3119,35 @@ function ble/textmap#update {
   else
     # Only the incremental Bash loop needs placeholders and the reusable tail.
     ble/array#reserve-prototype "$iN"
-    old_pos=("${_ble_textmap_pos[@]:dend0:iN-dend+1}")
-    local _ble_local_splice=
-    if ((dbeg>=4096)) && [[ $bleopt_native_backend == auto && ${_ble_syntax_scope_status-} == ready &&
-         $- != *[Tx]* ]] && ! shopt -q extdebug; then
-      _ble_local_splice=1
+    # Keep the old positions for convergence and move the unchanged glyphs.
+    if ((_ble_bash>=40400 && iN-dend>=1024)) && [[ $- != *[aeuTx]* ]] &&
+        ! builtin shopt -q extdebug && ! builtin shopt -q localvar_inherit 2>/dev/null &&
+        builtin compgen -A arrayvar -X '!_ble_syntax_scope_loaded' -- _ble_syntax_scope_loaded &>/dev/null &&
+        builtin help -s ble/builtin/visible-global >| "$_ble_base_run/$$.$BASHPID.layout-rows" 2>/dev/null &&
+        [[ $(< "$_ble_base_run/$$.$BASHPID.layout-rows") == *' | --prepare-layout-tail | '* ]] &&
+        builtin ble/builtin/visible-global --prepare-layout-tail 2>/dev/null; then
+      local _ble_local_splice=
+      ((dbeg<4096)) || _ble_local_splice=1
+    else
+      old_pos=("${_ble_textmap_pos[@]:dend0:iN-dend+1}")
+      local _ble_local_splice=
+      if ((dbeg>=4096)) && [[ $bleopt_native_backend == auto && ${_ble_syntax_scope_status-} == ready &&
+           $- != *[Tx]* ]] && ! shopt -q extdebug; then
+        _ble_local_splice=1
+      fi
+      [[ $_ble_local_splice ]] && builtin ble/builtin/visible-global --splice-cells \
+        "$((dbeg+1))" "$((dend0+1))" "$((dend+1))" _ble_textmap_pos "$((iN-dend+dend0+1))" 2>/dev/null ||
+      _ble_textmap_pos=(
+        "${_ble_textmap_pos[@]::dbeg+1}"
+        "${_ble_array_prototype[@]::dend-dbeg}"
+        "${_ble_textmap_pos[@]:dend0+1:iN-dend}")
+      [[ $_ble_local_splice ]] && builtin ble/builtin/visible-global --splice-cells \
+        "$dbeg" "$dend0" "$dend" _ble_textmap_glyph "$((iN-dend+dend0))" 2>/dev/null ||
+      _ble_textmap_glyph=(
+        "${_ble_textmap_glyph[@]::dbeg}"
+        "${_ble_array_prototype[@]::dend-dbeg}"
+        "${_ble_textmap_glyph[@]:dend0:iN-dend}")
     fi
-    [[ $_ble_local_splice ]] && builtin ble/builtin/visible-global --splice-cells \
-      "$((dbeg+1))" "$((dend0+1))" "$((dend+1))" _ble_textmap_pos "$((iN-dend+dend0+1))" 2>/dev/null ||
-    _ble_textmap_pos=(
-      "${_ble_textmap_pos[@]::dbeg+1}"
-      "${_ble_array_prototype[@]::dend-dbeg}"
-      "${_ble_textmap_pos[@]:dend0+1:iN-dend}")
-    [[ $_ble_local_splice ]] && builtin ble/builtin/visible-global --splice-cells \
-      "$dbeg" "$dend0" "$dend" _ble_textmap_glyph "$((iN-dend+dend0))" 2>/dev/null ||
-    _ble_textmap_glyph=(
-      "${_ble_textmap_glyph[@]::dbeg}"
-      "${_ble_array_prototype[@]::dend-dbeg}"
-      "${_ble_textmap_glyph[@]:dend0:iN-dend}")
     _ble_textmap_ichg=()
   fi
   for ((;i<iN;)); do

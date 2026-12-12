@@ -9455,6 +9455,8 @@ _ble_syntax_declaration_readers=(
   ble/syntax:bash/simple-word/eval/.cache-clear ble/string#quote-words ble/gdict#set ble/dict#set
   ble/syntax:bash/simple-word/is-simple ble/syntax:bash/simple-word/eval/.impl
   ble/progcolor/highlight-filename/.pathspec-by-name.wattr
+  ble/progcolor/highlight-filename/.pathspec-with-attr.wattr
+  ble/syntax/util/is-directory ble/util/is-slow-path
   ble/progcolor/highlight-filename/.pathspec.wattr
   ble/syntax:bash/simple-word/evaluate-path-spec ble/syntax:bash/simple-word/eval
   ble/variable#print-user-definitions ble/variable#load-user-state)
@@ -9527,6 +9529,19 @@ function ble/highlight/layer:syntax/word/.empty-argument {
     [[ ${node[4]} == d && ${_ble_syntax_bash_simple_eval[x$word]-} == "$expected" ]] || return 1
   fi
   return 0
+}
+
+function ble/highlight/layer:syntax/word/.missing-command-path {
+  # The first component is absent, so every directory prefix has the
+  # error face. Keep the slash boundaries and suppress prefix underlines
+  # just as .pathspec.wattr does. Bash already resolved the command.
+  local tail=$word part code=$((g&~_ble_color_gflags_Underline))
+  wattr=m
+  while [[ $tail == */* ]]; do
+    part=${tail%%/*} tail=${tail#*/}
+    wattr+=$((${#part}+1)):$code,
+  done
+  wattr+=${#tail}:$g
 }
 
 ## Resolve literal words and syntax-only nodes in groups. The shell supplies
@@ -9710,6 +9725,12 @@ function ble/highlight/layer:syntax/word/.literal-groups {
             wattr=$g direct=1
           elif [[ $word != */* ]]; then
             wattr=m$wlen:$g direct=1
+          elif [[ $declaration_names && $type == "$ATTR_ERR" && $_ble_syntax_bash_histc12 == '!^' &&
+                  $word != /* && $word != */ && $word != *[![:alnum:]_./+@:#-]* &&
+                  ! -e ${word%%/*} && ! -h ${word%%/*} ]] &&
+              ble/progcolor/highlight-filename/.default-ifs; then
+            ble/highlight/layer:syntax/word/.missing-command-path
+            direct=1
           fi
         fi
       fi

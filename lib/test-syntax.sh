@@ -1178,7 +1178,7 @@ if ((_ble_bash>=40400)); then
   ble/test/end-section
 fi
 
-ble/test/start-section 'ble/syntax/highlight' 69
+ble/test/start-section 'ble/syntax/highlight' 71
 
 # Exercise the in-process tables directly as well as through the normal
 # composer. A late malformed cell must not install a partially painted frame.
@@ -1553,6 +1553,19 @@ ble/test/start-section 'ble/syntax/highlight' 69
     input=${input//echo /bletest-nested }
     expected=$(snapshot bash "$input")
     ble/test '[[ $expected == *nested-hook* && $(snapshot auto "$input") == "$expected" ]]'
+    ble/test/rmdir
+  )
+
+  (
+    ble/test/chdir || exit
+    function ble/decode/has-input { return 1; }
+    ble/string#repeat $'local var=1\nbletest-root/keymap:vi/run arg\nbletest-root//other\nbletest-root/sub/\n' 12
+    input=$ret
+    expected=$(snapshot bash "$input")
+    ble/test '[[ $(snapshot auto "$input") == "$expected" ]]'
+    ble/bin/mkdir bletest-root
+    expected=$(snapshot bash "$input")
+    ble/test '[[ $(snapshot auto "$input") == "$expected" ]]'
     ble/test/rmdir
   )
 

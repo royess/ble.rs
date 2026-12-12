@@ -2,6 +2,7 @@
 #include "config.h"
 #include "builtins.h"
 #include "variables.h"
+#include "shell.h"
 #include <string.h>
 #include <stdio.h>
 #include <limits.h>
@@ -35,6 +36,13 @@ static int decimal_offset(const char *number, long *offset) {
 
 static int local_scalar(SHELL_VAR *var) {
   return var && var->attributes == att_local && var->value && !var->dynamic_value && !var->assign_func;
+}
+
+/* Expanding either setting here would introduce a new observable getter. */
+static int plain_setting(const char *name, const char *expected) {
+  SHELL_VAR *v = var_lookup(name, shell_variables);
+  return v && !(v->attributes & ~(att_local | att_exported | att_readonly)) &&
+         v->value && !v->dynamic_value && !v->assign_func && !strcmp(v->value, expected);
 }
 
 /* Inspect the live source and range without running Bash's arithmetic evaluator
@@ -77,7 +85,17 @@ static int parse_tail(WORD_LIST *args) {
   if (!args || !args->word || args->next || locale_mb_cur_max <= 1 ||
       strcmp(nl_langinfo(CODESET), "UTF-8")) return 1;
   long offset;
-  if (!decimal_offset(args->word->word, &offset)) return 1;
+  const char *number = args->word->word;
+  if (!strcmp(number, "resumed")) {
+    SHELL_VAR *index = var_lookup("i", shell_variables), *end = var_lookup("i2", shell_variables);
+    long dirty, at;
+    if (!plain_setting("bleopt_native_backend", "auto") || !plain_setting("_ble_syntax_scope_status", "ready") ||
+        !local_scalar(index) ||
+        index->context != variable_context || !local_scalar(end) || end->context != variable_context ||
+        !decimal_offset(index->value, &at) || !decimal_offset(end->value, &dirty) || at < dirty) return 1;
+    number = index->value;
+  }
+  if (!decimal_offset(number, &offset)) return 1;
   SHELL_VAR *src = var_lookup("text", shell_variables), *dst = var_lookup("tail", shell_variables);
   if (!local_scalar(src) ||
       !dst || !local_p(dst) || dst->context != variable_context ||
@@ -187,12 +205,6 @@ static ARRAY *copyable_array(SHELL_VAR *v) {
   return a && array_max_index(a) == array_num_elements(a) - 1 ? a : NULL;
 }
 
-/* Expanding either setting here would introduce a new observable getter. */
-static int plain_setting(const char *name, const char *expected) {
-  SHELL_VAR *v = var_lookup(name, shell_variables);
-  return v && !(v->attributes & ~(att_local | att_exported | att_readonly)) &&
-         v->value && !v->dynamic_value && !v->assign_func && !strcmp(v->value, expected);
-}
 
 extern const char *ble_quoted_match_subject(const char *, const char *, char [9]);
 extern int mark_modified_vars, echo_command_at_execute, function_trace_mode, debugging_mode, unbound_vars_is_error;
@@ -315,6 +327,127 @@ static int quoted_word_match(WORD_LIST *args) {
   INVALIDATE_EXPORTSTR(dest);
   array_dispose(old);
   return 0;
+}
+
+/* Linked Bash arrays can seek only forward in 4.4. Position each cursor
+   once and scan backwards; the alternate array implementation has direct lookup. */
+#if DEFAULT_COMPAT_LEVEL < 52 && !defined(ALT_ARRAY_IMPLEMENTATION)
+#define BLE_FORWARD_ONLY_ARRAY 1
+#endif
+
+struct parse_cursor {
+  ARRAY *array;
+#ifdef BLE_FORWARD_ONLY_ARRAY
+  ARRAY_ELEMENT *cell;
+#endif
+};
+
+static struct parse_cursor parse_cursor_at(ARRAY *array, long at) {
+  struct parse_cursor cursor = { .array = array };
+#ifdef BLE_FORWARD_ONLY_ARRAY
+  ARRAY_ELEMENT *head = array_head(array);
+  if (at >= array_num_elements(array)) cursor.cell = head;
+  else if (at <= array_max_index(array) / 2) {
+    cursor.cell = element_forw(head);
+    while (element_index(cursor.cell) < at) cursor.cell = element_forw(cursor.cell);
+  } else {
+    cursor.cell = element_back(head);
+    while (element_index(cursor.cell) > at) cursor.cell = element_back(cursor.cell);
+  }
+#endif
+  return cursor;
+}
+
+static int parse_cell_empty(struct parse_cursor *cursor, long at) {
+#ifndef BLE_FORWARD_ONLY_ARRAY
+  const char *value = array_reference(cursor->array, at);
+#else
+  const char *value = cursor->cell == array_head(cursor->array) ? NULL : element_value(cursor->cell);
+  cursor->cell = element_back(cursor->cell);
+#endif
+  return !value || !*value;
+}
+
+/* A replacement can keep the name, and a nonempty row may install a
+   replacement between scans. Check the current definitions before eliding
+   the two calls on empty cells. */
+static int stock_shift_function(const char *fn_name, const char *def_name) {
+  SHELL_VAR *fn = find_function(fn_name), *def = var_lookup(def_name, shell_variables);
+  if (!fn || fn->attributes != att_function || !function_cell(fn) ||
+      !def || def->attributes != 0 || def->dynamic_value || def->assign_func || !def->value ||
+      def != var_lookup(def_name, global_variables)) return 0;
+  return !strcmp(def->value, named_function_string(fn->name, function_cell(fn), FUNC_MULTILINE | FUNC_EXTERNAL));
+}
+
+static int skip_empty_states(int check) {
+  if (!plain_setting("bleopt_syntax_debug", "") || var_lookup("FUNCNEST", shell_variables)) return 1;
+  SHELL_VAR *j = var_lookup("shift2_j", shell_variables), *limit = var_lookup("limit", shell_variables);
+  long start, stop;
+  if (!local_scalar(j) || !local_scalar(limit) || limit->context != variable_context ||
+      !decimal_offset(j->value, &start) || !decimal_offset(limit->value, &stop) ||
+      start > INT_MAX || stop > start || start - stop < 4) return 1;
+  ARRAY *stat = copyable_array(var_lookup("_ble_syntax_stat", shell_variables));
+  ARRAY *nest = copyable_array(var_lookup("_ble_syntax_nest", shell_variables));
+  if (!stat || !nest || array_num_elements(stat) != array_num_elements(nest) + 1 ||
+      start > array_max_index(stat)) return 1;
+  if (check) return !(stock_shift_function("ble/syntax/parse/shift.stat", "_ble_syntax_shift_stat_def") &&
+                      stock_shift_function("ble/syntax/parse/shift.nest", "_ble_syntax_shift_nest_def"));
+  struct parse_cursor states = parse_cursor_at(stat, start), parents = parse_cursor_at(nest, start);
+  long k = start;
+  while (k > stop && parse_cell_empty(&states, k) && parse_cell_empty(&parents, k)) --k;
+  if (start - k < 4 ||
+      !stock_shift_function("ble/syntax/parse/shift.stat", "_ble_syntax_shift_stat_def") ||
+      !stock_shift_function("ble/syntax/parse/shift.nest", "_ble_syntax_shift_nest_def")) return 1;
+  char value[32];
+  snprintf(value, sizeof(value), "%ld", k);
+  return bind_variable_value(j, value, 0) ? 0 : 1;
+}
+
+/* The empty cell at i has already been evaluated. Skip only consecutive
+   empty cells: the caller still expands every nonempty tree node and invokes
+   its range callback, which can change the array before the next scan. */
+static int skip_empty_tree(void) {
+  SHELL_VAR *name = var_lookup("tree_array", shell_variables);
+  SHELL_VAR *off = var_lookup("tofs", shell_variables);
+  SHELL_VAR *beg = var_lookup("beg", shell_variables), *i = var_lookup("i", shell_variables);
+  if (!local_scalar(name) || name->context != variable_context ||
+      (strcmp(name->value, "tail_syntax_tree") && strcmp(name->value, "_ble_syntax_tree")) ||
+      !local_scalar(i) || i->context != variable_context || !local_scalar(beg) ||
+      beg->context != variable_context || !local_scalar(off) || off->context != variable_context)
+    return 1;
+  ARRAY *tree = copyable_array(var_lookup(name->value, shell_variables));
+  long start, limit, offset;
+  if (!tree || !decimal_offset(i->value, &start) || !decimal_offset(beg->value, &limit) ||
+      !decimal_offset(off->value + (off->value[0] == '-'), &offset) ||
+      (off->value[0] != '-' && offset != 0) || start > INT_MAX ||
+      offset >= limit || limit > start || start - limit < 32 || start - offset - 1 > array_max_index(tree))
+    return 1;
+  SHELL_VAR *node = var_lookup("node", shell_variables);
+  if (!node || node->context != variable_context || node->attributes != (att_local | att_array) ||
+      !copyable_array(node) || array_num_elements(array_cell(node)) != 0) return 1;
+  long next = start - 1;
+  struct parse_cursor cells = parse_cursor_at(tree, next - offset - 1);
+  while (next >= limit && parse_cell_empty(&cells, next - offset - 1)) --next;
+  if (next == start - 1) return 1;
+  char value[32];
+  snprintf(value, sizeof(value), "%ld", next + 1);
+  return bind_variable_value(i, value, 0) ? 0 : 1;
+}
+
+static int skip_empty_parse_cells(WORD_LIST *args) {
+  if (!args || !args->word || args->next || mark_modified_vars || echo_command_at_execute ||
+      function_trace_mode || debugging_mode || unbound_vars_is_error ||
+#if DEFAULT_COMPAT_LEVEL >= 50
+      localvar_inherit ||
+#endif
+      !plain_setting("bleopt_native_backend", "auto") || !plain_setting("_ble_syntax_scope_status", "ready"))
+    return 1;
+  const char *mode = args->word->word;
+  if (!strcmp(mode, "check")) return 0;
+  if (!strcmp(mode, "check-states")) return skip_empty_states(1);
+  if (!strcmp(mode, "states")) return skip_empty_states(0);
+  if (!strcmp(mode, "tree")) return skip_empty_tree();
+  return 1;
 }
 
 /* Copy checked spans of ordinary, dense Bash arrays directly into a new
@@ -542,9 +675,62 @@ static int dense_color_buffers(WORD_LIST *args) {
   return 0;
 }
 
+extern bool ble_paint_cached_range(void *, int64_t, int64_t, const char *,
+                                    const char *(*)(void *, size_t, int64_t),
+                                    bool (*)(void *, int64_t, const char *));
+static const char *read_paint_cell(void *ctx, size_t table, int64_t i) {
+  return (arrayind_t)i == i ? array_reference(((ARRAY **)ctx)[table], i) : NULL;
+}
+static bool write_paint_cell(void *ctx, int64_t i, const char *value) {
+  return array_insert(((ARRAY **)ctx)[5], i, (char *)value) >= 0;
+}
+
+/* Compose a dense cached range while all five arrays still have their
+   checked shape. A failed palette lookup leaves the old buffer intact. */
+static int cached_glyphs(ARRAY **layers, long begin, long end) {
+  SHELL_VAR *initial = var_lookup("g", shell_variables), *size = var_lookup("iN", shell_variables);
+  SHELL_VAR *upper = var_lookup("umax", shell_variables), *previous = var_lookup("gprev", shell_variables);
+  SHELL_VAR *dst = var_lookup("_ble_highlight_layer_syntax_buff", shell_variables);
+  SHELL_VAR *palette = var_lookup("_ble_color_g2sgr", shell_variables);
+  ARRAY *plain = copyable_array(var_lookup("_ble_highlight_layer_plain_buff", shell_variables));
+  ARRAY *old = copyable_array(dst);
+  long n, last;
+  if (!local_scalar(initial) || !local_scalar(size) || !local_scalar(upper) || !local_scalar(previous) ||
+      strcmp(initial->value, previous->value) || !decimal_offset(size->value, &n) ||
+      !decimal_offset(upper->value, &last) || n >= INT_MAX || last > n || last < begin ||
+      end != (last == n ? n : last + 1) || begin > 64 || n-end > 64-begin || !plain || !old ||
+      local_p(dst) || array_num_elements(plain) != n || array_num_elements(old) != n+1 ||
+      !palette || palette->attributes != att_array || !palette->value || palette->dynamic_value || palette->assign_func) return 1;
+  SHELL_VAR *level = var_lookup("_ble_util_assign_level", shell_variables);
+  long depth;
+  if (!level || level->attributes || !decimal_offset(level->value, &depth) ||
+      level->dynamic_value || level->assign_func) return 1;
+  /* Unusual caller bindings can make the shell's skipped scratch assignments observable. */
+  static const char *const names[] = {"changes", "idx", "line", "ret", "count", "offset", "style", "prev",
+                                      "_ble_local_tmpfile", "_ble_local_ret"};
+  for (size_t k = 0; k < sizeof(names)/sizeof(*names); ++k) {
+    SHELL_VAR *v = var_lookup(names[k], shell_variables);
+    if (v && (readonly_p(v) || nameref_p(v) || v->dynamic_value || v->assign_func)) return 1;
+  }
+  ARRAY *next = array_copy(plain);
+  if (!next) return 1;
+  for (long j = 0; j <= begin+(n-end); ++j) {
+    long i = j < begin ? j : end+(j-begin);
+    char *cell = (i == n && last == n) ? "" : array_reference(old, i);
+    if (!cell || array_insert(next, i, cell) < 0) goto fail;
+  }
+  ARRAY *tables[] = {layers[0], layers[1], layers[2], array_cell(palette), plain, next};
+  if (!ble_paint_cached_range(tables, begin, end, initial->value, read_paint_cell, write_paint_cell)) goto fail;
+  install_cells(dst, next);
+  return 0;
+fail:
+  array_dispose(next);
+  return 1;
+}
+
 /* Stream the three dense slices without expanding each cell to a shell word.
    Rust still validates the rows and computes their color transitions. */
-static int write_color_range(WORD_LIST *args) {
+static int write_color_range(WORD_LIST *args, int paint) {
   /* Read the same dynamic slice and separator as the fallback, without
      invoking a getter or following an arithmetic reference. */
   SHELL_VAR *start = var_lookup("umin", shell_variables), *length = var_lookup("len", shell_variables);
@@ -562,6 +748,7 @@ static int write_color_range(WORD_LIST *args) {
     if (!var || local_p(var) || !(layers[k] = copyable_array(var)) ||
         array_num_elements(layers[k]) < end || (full && array_num_elements(layers[k]) != end)) return 1;
   }
+  if (paint) return cached_glyphs(layers, begin, end);
   for (int k = 0; k < 3; ++k) {
     for (long i = begin; i < end; ++i) {
       const char *value = array_reference(layers[k], i);
@@ -687,10 +874,12 @@ static int visible_global(WORD_LIST *args) {
   if (!strcmp(args->word->word, "--prepare-layout-tail")) return prepare_layout_tail(args->next);
   if (!strcmp(args->word->word, "--shift-layout-rows")) return shift_layout_rows(args->next);
   if (!strcmp(args->word->word, "--quoted-word-match")) return quoted_word_match(args->next);
+  if (!strcmp(args->word->word, "--skip-empty-parse-cells")) return skip_empty_parse_cells(args->next);
   if (!strcmp(args->word->word, "--save-parse-tail")) return save_parse_tail(args->next);
   if (!strcmp(args->word->word, "--copy-cells")) return copy_cells(args->next);
   if (!strcmp(args->word->word, "--dense-color-buffers")) return dense_color_buffers(args->next);
-  if (!strcmp(args->word->word, "--write-color-range")) return write_color_range(args->next);
+  if (!strcmp(args->word->word, "--paint-cached")) return args->next ? 1 : write_color_range(NULL, 1);
+  if (!strcmp(args->word->word, "--write-color-range")) return write_color_range(args->next, 0);
   if (!strcmp(args->word->word, "--clear-word-colors")) return clear_word_colors(args->next);
   if (!strcmp(args->word->word, "--splice-cells")) return splice_cells(args->next);
   if (!strcmp(args->word->word, "--import-rows")) return import_rows(args->next);
@@ -718,8 +907,10 @@ static char *doc[] = {"Succeed when NAME is a directly visible, ordinary global 
                       "--copy-cells SRC DST [SIZE [MAX_OLD_SIZE | BEGIN END COUNT]] copies dense indexed cells.",
                       "--dense-color-buffers checks all five dense arrays used for cached painting.",
                       "--quoted-word-match path|simple WORD|noglob WORD matches standard EREs on long literals.",
-                      "--save-parse-tail saves the short unchanged suffix of the parser tables.",
+                      "--skip-empty-parse-cells skips empty parser rows before the next live callback.",
+                      "--save-parse-tail saves the unchanged suffix of the parser tables.",
                       "--write-color-range [full] streams a range or three complete color tables to Rust.",
+                      "--paint-cached composes a dense range of glyphs using cached SGR sequences.",
                       "--clear-word-colors ARRAY BEGIN END fills a dense range with the default word color.",
                       "--splice-cells BEGIN OLD_END NEW_END ARRAY [LENGTH] shifts a dense editor array near its end.",
                       "Use suffix for OLD_END to refill from the corresponding prototype positions.",
@@ -728,5 +919,5 @@ static char *doc[] = {"Succeed when NAME is a directly visible, ordinary global 
 /* The loader requests a symbol tagged with the digest of its own executable. */
 struct builtin BLE_SCOPE_STRUCT = {
   "ble/builtin/visible-global", visible_global, BUILTIN_ENABLED, doc,
-  "ble/builtin/visible-global [--hidden-unset] NAME | --passive-reads [NAME ...] | --function-prefix PREFIX | --parse-tail OFFSET | --word-slice bounds|node | --copy-cells SRC DST [SIZE [MAX_OLD_SIZE | BEGIN END COUNT]] | --quoted-word-match path|simple WORD|noglob WORD | --prepare-layout-tail | --shift-layout-rows | --save-parse-tail | --dense-color-buffers | --write-color-range [full] | --clear-word-colors ARRAY BEGIN END | --splice-cells BEGIN OLD_END NEW_END ARRAY [LENGTH] | --import-rows [OFFSET COUNT REGEX REGEX REGEX]", 0
+  "ble/builtin/visible-global [--hidden-unset] NAME | --passive-reads [NAME ...] | --function-prefix PREFIX | --parse-tail OFFSET | --word-slice bounds|node | --copy-cells SRC DST [SIZE [MAX_OLD_SIZE | BEGIN END COUNT]] | --quoted-word-match path|simple WORD|noglob WORD | --prepare-layout-tail | --shift-layout-rows | --skip-empty-parse-cells | --save-parse-tail | --dense-color-buffers | --write-color-range [full] | --paint-cached | --clear-word-colors ARRAY BEGIN END | --splice-cells BEGIN OLD_END NEW_END ARRAY [LENGTH] | --import-rows [OFFSET COUNT REGEX REGEX REGEX]", 0
 };

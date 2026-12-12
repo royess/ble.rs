@@ -259,7 +259,7 @@ fi
 (
   if (( _ble_bash >= 40400 )) &&
       { [[ $_ble_syntax_scope_status == ready ]] || ble/syntax/.enable-native-scope; }; then
-    ble/test/start-section 'ble/syntax/visible-global' 24
+    ble/test/start-section 'ble/syntax/visible-global' 25
     declare -g bletest_scope_value=global
     function scope-shadow {
       local bletest_scope_value
@@ -317,6 +317,31 @@ fi
           builtin test "${BASH_REMATCH[1]}" = "$word"
       )
       ble/test 'scope-quoted-word-match'
+    fi
+    if [[ $bletest_scope_help == *--skip-empty-parse-cells* ]] &&
+        builtin ble/builtin/visible-global --skip-empty-parse-cells check 2>/dev/null; then
+      function scope-empty-states {
+        local shift2_j=256 limit=0
+        local -a _ble_syntax_stat=("${_ble_array_prototype[@]::257}") _ble_syntax_nest=("${_ble_array_prototype[@]::256}")
+        _ble_syntax_stat[40]=state _ble_syntax_nest[100]=parent
+        builtin ble/builtin/visible-global --skip-empty-parse-cells states && [[ $shift2_j == 100 ]] || return 1
+        shift2_j=99
+        builtin ble/builtin/visible-global --skip-empty-parse-cells states && [[ $shift2_j == 40 ]] || return 1
+        # The original callback must still see every empty cell after replacement.
+        (function ble/syntax/parse/shift.stat { :; }
+         shift2_j=39
+         ! builtin ble/builtin/visible-global --skip-empty-parse-cells states && [[ $shift2_j == 39 ]])
+      }
+      function scope-empty-tree {
+        local i=255 beg=2 tree_array=tail_syntax_tree tofs=-1
+        local -a tail_syntax_tree=("${_ble_array_prototype[@]::256}") node=()
+        tail_syntax_tree[40]=first
+        builtin ble/builtin/visible-global --skip-empty-parse-cells tree && [[ $i == 43 ]] || return 1
+        i=255 tail_syntax_tree[80]=next
+        builtin ble/builtin/visible-global --skip-empty-parse-cells tree && [[ $i == 83 ]]
+      }
+      ble/array#reserve-prototype 257
+      ble/test 'scope-empty-states && scope-empty-tree'
     fi
     if [[ $bletest_scope_help == *--save-parse-tail* ]] && builtin ble/builtin/visible-global --import-rows 2>/dev/null; then
       function scope-save-parse-tail {
@@ -1001,6 +1026,15 @@ ble/test/start-section 'ble/syntax/highlight' 42
       _ble_highlight_layer_syntax1_table[15]=4 _ble_highlight_layer_syntax2_table[16]=0
       _ble_highlight_layer_plain_buff[15]=$'Χ\n' _ble_highlight_layer_plain_buff[16]=X
       _ble_color_g2sgr[4]=style _ble_color_g2sgr[0]=reset
+      if [[ ${1-} == late-miss ]]; then
+        local IFS=' ' g=0 end=$((umax+1)) len=$((umax+1-umin))
+        _ble_highlight_layer_syntax3_table[umax]=17
+        builtin unset -v '_ble_color_g2sgr[17]'
+        ! builtin ble/builtin/visible-global --paint-cached 2>/dev/null &&
+          [[ ! ${_ble_highlight_layer_syntax_buff[15]} && ${_ble_highlight_layer_syntax_buff[16408]} == suffix &&
+             ${_ble_highlight_layer_syntax_buff[iN]} == sentinel ]]
+        return "$?"
+      fi
       ble/highlight/layer:syntax/.native-compose cached &&
         [[ ${_ble_highlight_layer_syntax_buff[10]} == prefix &&
            ${_ble_highlight_layer_syntax_buff[15]} == $'styleΧ\n' &&
@@ -1008,7 +1042,7 @@ ble/test/start-section 'ble/syntax/highlight' 42
            ${_ble_highlight_layer_syntax_buff[16408]} == suffix &&
            ${_ble_highlight_layer_syntax_buff[iN]} == sentinel ]]
     }
-    ble/test 'compose-partial'
+    ble/test 'compose-partial && compose-partial late-miss'
   fi
 )
 

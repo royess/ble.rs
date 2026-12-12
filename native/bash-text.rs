@@ -217,6 +217,78 @@ pub unsafe extern "C" fn ble_quoted_match_subject(
     }
 }
 
+type ReadCell = unsafe extern "C" fn(*mut std::ffi::c_void, usize, i64) -> *const c_char;
+type WriteCell = unsafe extern "C" fn(*mut std::ffi::c_void, i64, *const c_char) -> bool;
+
+/// Apply cached styles to the plain glyphs in the private staging array.
+///
+/// # Safety
+/// The context must keep the initial style and every string returned by read
+/// valid and immutable for this call. Write must copy its argument before
+/// returning and keep all inputs intact.
+#[no_mangle]
+pub unsafe extern "C" fn ble_paint_cached_range(
+    ctx: *mut std::ffi::c_void,
+    begin: i64,
+    end: i64,
+    initial: *const c_char,
+    read: ReadCell,
+    write: WriteCell,
+) -> bool {
+    let cell = |table, i| {
+        let raw = unsafe { read(ctx, table, i) };
+        (!raw.is_null()).then(|| unsafe { CStr::from_ptr(raw) }.to_bytes())
+    };
+    let mut previous = unsafe { CStr::from_ptr(initial) }.to_bytes();
+    let mut painted = Vec::new();
+    for i in begin..end {
+        let mut color = previous;
+        for layer in 0..3 {
+            let Some(value) = cell(layer, i) else {
+                return false;
+            };
+            if !value.is_empty() {
+                // Spaces and newlines delimit cells in the CLI protocol.
+                if value.len() > 18 || !value.iter().all(u8::is_ascii_digit) {
+                    return false;
+                }
+                color = value;
+            }
+        }
+        if color == previous {
+            continue;
+        }
+        if color.len() > 1 && color[0] == b'0' {
+            return false;
+        }
+        let style = color
+            .iter()
+            .fold(0i64, |v, &c| v * 10 + i64::from(c - b'0'));
+        let (Some(sgr), Some(glyph)) = (cell(3, style), cell(4, i)) else {
+            return false;
+        };
+        let Some(size) = sgr
+            .len()
+            .checked_add(glyph.len())
+            .and_then(|n| n.checked_add(1))
+        else {
+            return false;
+        };
+        painted.clear();
+        if sgr.is_empty() || painted.try_reserve(size).is_err() {
+            return false;
+        }
+        painted.extend_from_slice(sgr);
+        painted.extend_from_slice(glyph);
+        painted.push(0);
+        if !unsafe { write(ctx, i, painted.as_ptr().cast()) } {
+            return false;
+        }
+        previous = color;
+    }
+    true
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

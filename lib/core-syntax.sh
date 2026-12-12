@@ -5288,15 +5288,50 @@ function ble/syntax:bash/find-rhs {
 
 _ble_syntax_vanishing_word_umin=-1
 _ble_syntax_vanishing_word_umax=-1
+# Old or third-party loadables may also use the scope builtin's name.
+# Check the verified loader marker and this version's interface once per range.
+# A callback at a real node may reload or replace the builtin. Check its
+# advertised operation again before reaching it on the next empty run.
+if ((_ble_bash>=50300)); then
+  builtin eval 'function ble/syntax/parse/.has-cell-interface {
+    [[ $- != *[aeuTx]* && ${ builtin help -s ble/builtin/visible-global 2>/dev/null; } == *" | --skip-empty-parse-cells | "* ]]
+  }'
+else
+  function ble/syntax/parse/.has-cell-interface {
+    local IFS= _ble_local_help _ble_local_help_file=$_ble_base_run/$$.$BASHPID.parse-cells
+    [[ $- != *[aeuTx]* ]] &&
+      builtin help -s ble/builtin/visible-global 2>/dev/null >| "$_ble_local_help_file" &&
+      builtin read -r _ble_local_help < "$_ble_local_help_file" &&
+      [[ $_ble_local_help == *' | --skip-empty-parse-cells | '* ]]
+  }
+fi
+function ble/syntax/parse/.has-empty-cell-scan {
+  ((_ble_bash>=40400)) && [[ $- != *[aeuTx]* ]] && ! builtin shopt -q extdebug && ! builtin shopt -q nocasematch &&
+    builtin compgen -A arrayvar -X '!_ble_syntax_scope_loaded' -- _ble_syntax_scope_loaded &>/dev/null &&
+    ble/syntax/parse/.has-cell-interface
+}
 function ble/syntax/vanishing-word/register {
   local tree_array=$1 tofs=$2
   local beg=$3 end=$4 lbeg=$5 lend=$6
   (((beg<=0)&&(beg=1)))
 
   local node i nofs
+  if [[ $4 == ????* ]] && ((end-beg>=1024)) && ble/syntax/parse/.has-empty-cell-scan &&
+      builtin ble/builtin/visible-global --skip-empty-parse-cells check 2>/dev/null; then
+    set -- "$1" "$2" "$3" "$4" "$5" "$6" scan
+  fi
   for ((i=end;i>=beg;i--)); do
     builtin eval "node=(\${$tree_array[tofs+i-1]})"
-    ((${#node[@]})) || continue
+    if ((!${#node[@]})); then
+      if [[ ${7-} == scan ]]; then
+        if ble/syntax/parse/.has-cell-interface; then
+          builtin ble/builtin/visible-global --skip-empty-parse-cells tree 2>/dev/null || :
+        else
+          set -- "$1" "$2" "$3" "$4" "$5" "$6"
+        fi
+      fi
+      continue
+    fi
     for ((nofs=0;nofs<${#node[@]};nofs+=_ble_syntax_TREE_WIDTH)); do
       local wtype=${node[nofs]} wlen=${node[nofs+1]}
       local wbeg=$((wlen<0?wlen:i-wlen)) wend=$i
@@ -5403,9 +5438,24 @@ function ble/syntax/parse/shift.nest {
   fi
 }
 
+if ((_ble_bash>=40400)); then
+  ble/util/assign _ble_syntax_shift_stat_def 'builtin declare -f -- ble/syntax/parse/shift.stat'
+  ble/util/assign _ble_syntax_shift_nest_def 'builtin declare -f -- ble/syntax/parse/shift.nest'
+fi
 function ble/syntax/parse/shift.impl2/.shift-until {
   local limit=$1
+  if ((shift2_j-limit>=1024)) && ble/syntax/parse/.has-empty-cell-scan &&
+      builtin ble/builtin/visible-global --skip-empty-parse-cells check-states 2>/dev/null; then
+    set -- "$1" scan
+  fi
   while ((shift2_j>=limit)); do
+    if [[ ${2-} == scan ]]; then
+      if ble/syntax/parse/.has-cell-interface; then
+        builtin ble/builtin/visible-global --skip-empty-parse-cells states 2>/dev/null || :
+      else
+        set -- "$1"
+      fi
+    fi
 #%if !release
     [[ $bleopt_syntax_debug ]] && _ble_syntax_stat_shift[shift2_j+shift]=1
 #%end
@@ -6275,7 +6325,7 @@ function ble/syntax/parse {
          { [[ ${3-} && ${3-} != ????* && $- != *[aeuTx]* && ${#1} -ge 4096 ]] && ((_ble_bash>=40400)) &&
            builtin compgen -A arrayvar -X '!_ble_syntax_scope_loaded' -- _ble_syntax_scope_loaded &>/dev/null &&
            builtin help -s ble/builtin/visible-global >| "$_ble_base_run/$$.$BASHPID.parse-tail" 2>/dev/null &&
-           [[ $(< "$_ble_base_run/$$.$BASHPID.parse-tail") == *' | --save-parse-tail | '* ]]; }; } ||
+           [[ $(< /dev/stdin) == *' | --save-parse-tail | '* ]] < "$_ble_base_run/$$.$BASHPID.parse-tail"; }; } ||
       builtin shopt -q extdebug ||
       ! builtin ble/builtin/visible-global --save-parse-tail 2>/dev/null; then
     tail_syntax_stat=("${_ble_syntax_stat[@]:j2:iN-i2+1}")
@@ -6303,7 +6353,10 @@ function ble/syntax/parse {
 
   # 解析
   _ble_syntax_text=$text
-  local i sstat tail
+  local i sstat tail _ble_local_edit_slice=
+  if ((iN>=16384 && iN-i2>=1024 && i2-i1<1024)) && ble/syntax/parse/.has-empty-cell-scan; then
+    _ble_local_edit_slice=1
+  fi
   local -a _ble_local_lex=()
   local -a _ble_local_templates=() _ble_local_plan_loaders=()
   local _ble_local_native_ctype=${LC_ALL:-${LC_CTYPE:-${LANG:-C}}} _ble_local_native_collate=${LC_ALL:-${LC_COLLATE:-${LANG:-C}}}
@@ -6555,8 +6608,10 @@ function ble/syntax/parse {
     [[ ${_ble_local_lex[i]-} ]] && ble/syntax/parse/.lex-step && continue
     # Multibyte Bash scans the source again for every fallback token.
     # Keep the whole live suffix available to the context handler.
-    ((iN>=32768)) && [[ $native && $bleopt_native_backend == auto && $_ble_syntax_scope_status == ready ]] &&
-      builtin ble/builtin/visible-global --parse-tail "$i" 2>/dev/null || tail=${text:i}
+    { ((iN>=32768)) && [[ $native && $bleopt_native_backend == auto && $_ble_syntax_scope_status == ready ]] &&
+        builtin ble/builtin/visible-global --parse-tail "$i" 2>/dev/null; } ||
+      { [[ $_ble_local_edit_slice ]] && ble/syntax/parse/.has-cell-interface &&
+        builtin ble/builtin/visible-global --parse-tail resumed 2>/dev/null; } || tail=${text:i}
     # 処理
     "${_ble_syntax_context_proc[ctx]}" || ((_ble_syntax_attr[i]=ATTR_ERR,i++))
 
@@ -9693,6 +9748,17 @@ function ble/highlight/layer:syntax/.native-compose {
   else
     local -a check=()
     [[ ${1-} == cached ]] && check=(checked)
+    if [[ ${1-} == cached && $- != *[aTux]* ]] &&
+        ! builtin shopt -q extdebug && ! builtin shopt -q localvar_inherit 2>/dev/null &&
+        builtin ble/builtin/visible-global --passive-reads _ble_textmap_width_functions _ble_highlight_stock_cached_paint _ble_util_assign_level _ble_util_assign_base bleopt_native_backend 2>/dev/null &&
+        ! builtin shopt -q nocasematch &&
+        [[ $(ble/textmap#update/.width-functions
+          builtin declare -pf -- ble/highlight/layer:syntax/.cached-styles
+          builtin type -t mapfile
+          builtin help -s ble/builtin/visible-global 2>/dev/null) == "$_ble_textmap_width_functions"$'\n'"$_ble_highlight_stock_cached_paint"$'\nbuiltin\nble/builtin/visible-global: '*" --paint-cached | "* ]] &&
+        builtin ble/builtin/visible-global --paint-cached 2>/dev/null; then
+      return 0
+    fi
     ble/util/assign-array changes '{
       if ((${#check[@]}==0)) || ! builtin ble/builtin/visible-global --write-color-range 2>/dev/null; then
         builtin printf "%s\n" "${_ble_highlight_layer_syntax1_table[*]:umin:len}" \
@@ -9865,6 +9931,7 @@ function ble/highlight/layer:syntax/getg {
 }
 if ((_ble_bash>=40400)); then
   ble/util/assign _ble_highlight_stock_getg 'builtin declare -pf -- ble/highlight/layer:syntax/getg'
+  ble/util/assign _ble_highlight_stock_cached_paint 'builtin declare -pf -- ble/highlight/layer:syntax/.cached-styles'
 fi
 
 function ble/highlight/layer:syntax/textarea_render_defer.hook {

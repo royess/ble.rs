@@ -3120,11 +3120,12 @@ function ble/textmap#update {
     # Only the incremental Bash loop needs placeholders and the reusable tail.
     ble/array#reserve-prototype "$iN"
     # Keep the old positions for convergence and move the unchanged glyphs.
+    # Open the help file in the parent: Bash 4.4 changes BASHPID inside $(<...).
     if ((_ble_bash>=40400 && iN-dend>=1024)) && [[ $- != *[aeuTx]* ]] &&
         ! builtin shopt -q extdebug && ! builtin shopt -q localvar_inherit 2>/dev/null &&
         builtin compgen -A arrayvar -X '!_ble_syntax_scope_loaded' -- _ble_syntax_scope_loaded &>/dev/null &&
         builtin help -s ble/builtin/visible-global >| "$_ble_base_run/$$.$BASHPID.layout-rows" 2>/dev/null &&
-        [[ $(< "$_ble_base_run/$$.$BASHPID.layout-rows") == *' | --prepare-layout-tail | '* ]] &&
+        [[ $(< /dev/stdin) == *' | --prepare-layout-tail | '* ]] < "$_ble_base_run/$$.$BASHPID.layout-rows" &&
         builtin ble/builtin/visible-global --prepare-layout-tail 2>/dev/null; then
       local _ble_local_splice=
       ((dbeg<4096)) || _ble_local_splice=1
@@ -3286,7 +3287,7 @@ function ble/textmap#update {
             ! builtin shopt -q extdebug && ! builtin shopt -q localvar_inherit 2>/dev/null &&
             builtin compgen -A arrayvar -X '!_ble_syntax_scope_loaded' -- _ble_syntax_scope_loaded &>/dev/null &&
             builtin help -s ble/builtin/visible-global >| "$_ble_base_run/$$.$BASHPID.layout-rows" 2>/dev/null &&
-            [[ $(< "$_ble_base_run/$$.$BASHPID.layout-rows") == *' | --shift-layout-rows | '* ]] &&
+            [[ $(< /dev/stdin) == *' | --shift-layout-rows | '* ]] < "$_ble_base_run/$$.$BASHPID.layout-rows" &&
             builtin ble/builtin/visible-global --shift-layout-rows 2>/dev/null; then
           i=$iN
         fi

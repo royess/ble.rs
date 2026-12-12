@@ -229,24 +229,28 @@ static int absent_global(const char *name, int require_shadow) {
 /* Classification may inspect both the visible value and a hidden global.
    A lookup with a user-supplied getter or a nameref must run in its actual
    parser frame. Inspect binding descriptors without evaluating their values. */
+static int passive_name(const char *name) {
+  if (name[0] && !name[1] && strchr("0123456789@*#?$!-", name[0])) return 1;
+  if (!name[0] || strspn(name, "_abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789") != strlen(name))
+    return 0;
+  int global_seen = 0;
+  for (VAR_CONTEXT *scope = shell_variables; scope; scope = scope->down) {
+    if (scope == global_variables) global_seen = 1;
+    BUCKET_CONTENTS *entry = scope->table ? hash_search(name, scope->table, 0) : 0;
+    if (!entry) continue;
+    SHELL_VAR *binding = entry->data;
+    if (!binding || nameref_p(binding) || binding->dynamic_value || binding->assign_func)
+      return 0;
+  }
+  return global_seen;
+}
+
 static int passive_reads(WORD_LIST *names) {
   if (!shell_variables || !global_variables) return 0;
   for (; names; names = names->next) {
     if (!names->word) return 0;
     const char *name = names->word->word;
-    if (name[0] && !name[1] && strchr("0123456789@*#?$!-", name[0])) continue;
-    if (!name[0] || strspn(name, "_abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789") != strlen(name))
-      return 0;
-    int global_seen = 0;
-    for (VAR_CONTEXT *scope = shell_variables; scope; scope = scope->down) {
-      if (scope == global_variables) global_seen = 1;
-      BUCKET_CONTENTS *entry = scope->table ? hash_search(name, scope->table, 0) : 0;
-      if (!entry) continue;
-      SHELL_VAR *binding = entry->data;
-      if (!binding || nameref_p(binding) || binding->dynamic_value || binding->assign_func)
-        return 0;
-    }
-    if (!global_seen) return 0;
+    if (!passive_name(name)) return 0;
   }
   return 1;
 }
@@ -1106,6 +1110,37 @@ static int changed_readers_match(const char *snapshot, const char *const *names)
 
 extern const char *ble_scalar_face(uint8_t, bool, bool, bool, bool, bool, bool);
 
+static const char *scalar_color(const char *name, uint8_t mode, const char *flags, int batch) {
+  const char *value;
+  int attrs = 0;
+  if (batch && mode != 3 && ordinary_name(name) && absent_global(name, 0)) {
+    value = NULL;
+  } else if (!strcmp(name, "@") || !strcmp(name, "$")) {
+    /* load-user-state receives the variable name and options as arguments,
+       so its indirect expansion of @ is always nonempty, as is the PID. */
+    value = "1";
+  } else if (name[0] >= '1' && name[0] <= '9' && !name[1]) {
+    SHELL_VAR *params = var_lookup("_ble_edit_exec_lastparams", shell_variables);
+    if (params && !copyable_array(params)) return NULL;
+    value = params ? array_reference(array_cell(params), name[0] - '1') : NULL;
+  } else {
+    if (!strcmp(name, "_") || !strncmp(name, "__ble_", 6) || !strncmp(name, "_ble_local_", 11) ||
+        !ordinary_global(name)) return NULL;
+    SHELL_VAR *global = var_lookup(name, global_variables);
+    attrs = global->attributes;
+    if (attrs & ~(att_exported | att_readonly | att_integer)) return NULL;
+    value = global->value;
+  }
+  const char *face = ble_scalar_face(mode, value != NULL, value && *value,
+                                     attrs & att_exported, attrs & att_readonly, attrs & att_integer,
+                                     strchr(flags, 'u') != NULL);
+  SHELL_VAR *attr = face ? var_lookup(face, shell_variables) : NULL;
+  long id;
+  if (!attr || (attr->attributes & ~(att_local | att_readonly)) || attr->dynamic_value ||
+      attr->assign_func || !decimal_offset(attr->value, &id)) return NULL;
+  return attr->value;
+}
+
 /* A template has checked the stock readers and excluded named loaders.
    Read the live binding at the query, without copying the variable value. */
 static int parameter_face(WORD_LIST *args) {
@@ -1123,32 +1158,68 @@ static int parameter_face(WORD_LIST *args) {
   char loader[256] = "ble/variable#load-user-state/variable:";
   if (!*name || *mode < '0' || *mode > '3' || mode[1] ||
       strlen(name) >= sizeof(loader) - strlen(loader) || find_function(strcat(loader, name))) return 1;
-  const char *value;
-  int attrs = 0;
-  if (!strcmp(name, "@") || !strcmp(name, "$")) {
-    /* load-user-state receives the variable name and options as arguments,
-       so its indirect expansion of @ is always nonempty, as is the PID. */
-    value = "1";
-  } else if (name[0] >= '1' && name[0] <= '9' && !name[1]) {
-    SHELL_VAR *params = var_lookup("_ble_edit_exec_lastparams", shell_variables);
-    if (params && !copyable_array(params)) return 1;
-    value = params ? array_reference(array_cell(params), name[0] - '1') : NULL;
-  } else {
-    if (!strcmp(name, "_") || !strncmp(name, "__ble_", 6) || !strncmp(name, "_ble_local_", 11) ||
-        !ordinary_global(name)) return 1;
-    SHELL_VAR *global = var_lookup(name, global_variables);
-    attrs = global->attributes;
-    if (attrs & ~(att_exported | att_readonly | att_integer)) return 1;
-    value = global->value;
+  const char *color = scalar_color(name, *mode - '0', flags->value, 0);
+  return color && bind_variable_value(dst, (char *)color, 0) ? 0 : 1;
+}
+
+extern const char *ble_template_query(const char *, size_t, size_t, size_t *, uint8_t *);
+
+/* Validate the entire query list before importing a template. After import,
+   paint one contiguous run, stopping before the first Bash-only lookup. */
+static int template_queries(WORD_LIST *args) {
+  if (!args || !args->word || args->next || echo_command_at_execute || function_trace_mode ||
+      debugging_mode || mark_modified_vars || unbound_vars_is_error || match_ignore_case ||
+      !plain_setting("bleopt_native_backend", "auto") || !plain_setting("_ble_syntax_scope_status", "ready") ||
+      !plain_setting("_ble_local_mixed_mode", "mixed")) return 1;
+  int paint = !strcmp(args->word->word, "paint");
+  if (!paint && strcmp(args->word->word, "check")) return 1;
+  SHELL_VAR *start = var_lookup("i", shell_variables), *size = var_lookup("n", shell_variables);
+  SHELL_VAR *list = var_lookup("queries", shell_variables);
+  ARRAY *rows = copyable_array(list);
+  long i, n;
+  if (!local_scalar(start) || !local_scalar(size) || !decimal_offset(start->value, &i) ||
+      !decimal_offset(size->value, &n) || !n || n > 262144 || i > INT_MAX - n ||
+      !rows || !local_p(list) || list->context != variable_context ||
+      array_num_elements(rows) > 2 * n) return 1;
+
+  SHELL_VAR *text = var_lookup("text", shell_variables);
+  SHELL_VAR *cursor = var_lookup("_ble_local_query_index", shell_variables);
+  SHELL_VAR *attrs = var_lookup("_ble_syntax_attr", shell_variables);
+  SHELL_VAR *flags = var_lookup("_ble_bash_set", shell_variables);
+  long first = 0;
+  if (paint && (!local_scalar(cursor) || cursor->context != variable_context ||
+      !decimal_offset(cursor->value, &first) || first >= array_num_elements(rows) ||
+      !attrs || attrs->attributes != att_array ||
+      !attrs->value || attrs->dynamic_value || attrs->assign_func ||
+      !flags || (flags->attributes & ~(att_local | att_readonly)) || !flags->value ||
+      flags->dynamic_value || flags->assign_func)) return 1;
+
+  long k;
+  for (k = first; k < array_num_elements(rows); ++k) {
+    size_t off;
+    uint8_t mode;
+    const char *row = array_reference(rows, k);
+    const char *name = row ? ble_template_query(row, i, i + n, &off, &mode) : NULL;
+    char loader[256] = "ble/variable#load-user-state/variable:";
+    if (!name || strlen(name) >= sizeof(loader) - strlen(loader) || find_function(strcat(loader, name))) break;
+    if (!paint) {
+      if (!passive_name(name)) break;
+      if (mode == 3) {
+        if (!local_scalar(text) || locale_mb_cur_max <= 1 || strcmp(nl_langinfo(CODESET), "UTF-8")) break;
+        size_t len;
+        const char *token = ble_utf8_word(text->value, off, strlen(name), &len);
+        if (!token || len != strlen(name) || memcmp(token, name, len)) break;
+      }
+    } else {
+      const char *color = scalar_color(name, mode, flags->value, 1);
+      if (!color || array_insert(array_cell(attrs), off, (char *)color) < 0) break;
+    }
   }
-  const char *face = ble_scalar_face(*mode - '0', value != NULL, value && *value,
-                                     attrs & att_exported, attrs & att_readonly, attrs & att_integer,
-                                     strchr(flags->value, 'u') != NULL);
-  SHELL_VAR *attr = face ? var_lookup(face, shell_variables) : NULL;
-  long id;
-  return attr && !(attr->attributes & ~(att_local | att_readonly)) &&
-         !attr->dynamic_value && !attr->assign_func && attr->value && decimal_offset(attr->value, &id) &&
-         bind_variable_value(dst, attr->value, 0) ? 0 : 1;
+  if (!paint) return k != array_num_elements(rows);
+  if (k == first) return 1;
+  char next[32];
+  snprintf(next, sizeof(next), "%ld", k);
+  return bind_variable_value(cursor, next, 0) ? 0 : 1;
 }
 
 static int word_parameter(const char *name) {
@@ -1605,6 +1676,7 @@ static int visible_global(WORD_LIST *args) {
 
 #ifdef BLE_SCOPE_TEXT
 #ifdef BLE_SCOPE_ARRAYS
+  if (!strcmp(args->word->word, "--template-queries")) return template_queries(args->next);
   if (!strcmp(args->word->word, "--parameter-face")) return parameter_face(args->next);
   if (!strcmp(args->word->word, "--quoted-literal")) return quoted_literal(args->next);
   if (!strcmp(args->word->word, "--word-value")) return word_value(args->next);
@@ -1676,6 +1748,7 @@ static char *doc[] = {"Succeed when NAME is a directly visible, ordinary global 
                       "--prepare-layout-tail saves positions and shifts the cached positions and glyphs after an edit.",
                       "--shift-layout-rows translates a dense suffix of canonical screen positions.",
                       "--copy-cells SRC DST [SIZE [MAX_OLD_SIZE | BEGIN END COUNT]] copies dense indexed cells.",
+                      "--template-queries check|paint validates a parser frame or colors its next scalar run.",
                       "--parameter-face NAME MODE selects a live scalar color for a template.",
                       "--quoted-literal decodes a complete literal double-quoted word.",
                       "--word-value WORD resolves a literal or ordinary parameter for the highlighter.",
@@ -1711,7 +1784,7 @@ struct builtin BLE_SCOPE_STRUCT = {
   " | --parse-slice delimiter|word|operand|completed | --parse-tail OFFSET|resumed | --parse-slice reference|operator | --same-source-word | --word-slice bounds|node"
 #endif
 #ifdef BLE_SCOPE_ARRAYS
-  " | --copy-cells SRC DST [SIZE [MAX_OLD_SIZE | BEGIN END COUNT]] | --parameter-face NAME MODE | --quoted-literal | --word-value WORD | --word-defs [NAME ...] | --word-ifs [NAME ...] | --tree-links | --paint-group ENDS COLOR | --word-colors FIRST LAST BEGIN END | --word-match path|simple WORD|noglob WORD|expanded WORD | --quoted-word-match path|simple WORD|noglob WORD"
+  " | --copy-cells SRC DST [SIZE [MAX_OLD_SIZE | BEGIN END COUNT]] | --template-queries check|paint | --parameter-face NAME MODE | --quoted-literal | --word-value WORD | --word-defs [NAME ...] | --word-ifs [NAME ...] | --tree-links | --paint-group ENDS COLOR | --word-colors FIRST LAST BEGIN END | --word-match path|simple WORD|noglob WORD|expanded WORD | --quoted-word-match path|simple WORD|noglob WORD"
   " | --literal-readers NAME ... | --plan-handlers NAME ... | --confirm-prefix PREFIX | --pack-files | --layout-frame ARGS | --prepare-layout-tail | --shift-layout-rows | --skip-empty-parse-cells | --save-parse-tail"
   " | --dense-color-buffers | --write-color-range [full]"
 #ifndef BLE_FORWARD_ONLY_ARRAY

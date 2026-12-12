@@ -259,7 +259,7 @@ fi
 (
   if (( _ble_bash >= 40400 )) &&
       { [[ $_ble_syntax_scope_status == ready ]] || ble/syntax/.enable-native-scope; }; then
-    ble/test/start-section 'ble/syntax/visible-global' 44
+    ble/test/start-section 'ble/syntax/visible-global' 45
     declare -g bletest_scope_value=global
     function scope-shadow {
       local bletest_scope_value
@@ -292,7 +292,7 @@ fi
       if builtin ble/builtin/visible-global --import-rows 2>/dev/null; then
         [[ $usage == *--import-rows* && $bletest_scope_help == *--import-rows* ]]
       else
-        for operation in --parameter-face --word-ifs --word-defs --word-value --tree-links --paint-group --word-colors --import-rows --confirm-prefix --pack-files --copy-cells --dense-color-buffers --write-color-range --paint-changed-glyphs; do
+        for operation in --template-queries --parameter-face --word-ifs --word-defs --word-value --tree-links --paint-group --word-colors --import-rows --confirm-prefix --pack-files --copy-cells --dense-color-buffers --write-color-range --paint-changed-glyphs; do
           [[ $usage != *"$operation"* && $bletest_scope_help != *"$operation"* ]] || return 1
         done
       fi
@@ -334,6 +334,31 @@ fi
           ! builtin ble/builtin/visible-global --parameter-face @ 42 &&
           [[ $ret == untouched ]]
       }
+      function scope-template-queries {
+        local bleopt_native_backend=auto _ble_local_mixed_mode=mixed _ble_local_query_index=0
+        local i=1 n=4 text=abcde
+        local -a queries=('1 0 bletest_scope_value' '2 1 bletest_absent' '3 2 @' '4 0 bletest_later')
+        _ble_syntax_attr=(before old old old old after)
+        builtin ble/builtin/visible-global --template-queries check &&
+          builtin ble/builtin/visible-global --template-queries paint &&
+          [[ $_ble_local_query_index == 2 &&
+             ${_ble_syntax_attr[*]} == "before $_ble_attr_VAR $_ble_attr_VAR_NEW old old after" ]] || return 1
+        # Arithmetic on a nonempty value belongs to Bash. The next visit
+        # must see the binding established during this fallback.
+        ! builtin ble/builtin/visible-global --template-queries paint || return 1
+        _ble_local_query_index=3
+        declare -gx bletest_later=exported
+        builtin ble/builtin/visible-global --template-queries paint &&
+          [[ $_ble_local_query_index == 4 && ${_ble_syntax_attr[4]} == "$_ble_attr_VAR_EXPORT" ]] || return 1
+        queries[1]='2 3 d'
+        ! builtin ble/builtin/visible-global --template-queries check || return 1
+        queries[1]='5 0 name'
+        ! builtin ble/builtin/visible-global --template-queries check || return 1
+        queries[1]='2 0 bletest_absent'
+        function ble/variable#load-user-state/variable:bletest_absent { return 1; }
+        ! builtin ble/builtin/visible-global --template-queries check
+      }
+      ble/test '(scope-template-queries)'
       ble/test 'scope-parameter-fallback'
     fi
     if [[ $bletest_scope_help == *--word-value* ]] && builtin ble/builtin/visible-global --import-rows 2>/dev/null; then

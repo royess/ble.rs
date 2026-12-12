@@ -496,6 +496,56 @@ pub unsafe extern "C" fn ble_word_operand(word: *const c_char, out: *mut u8, cap
     kind
 }
 
+// A template row is "offset mode name". Keep the name as a suffix of
+// the original cell so Bash can look up its live binding without a copy.
+fn template_query(row: &[u8], start: usize, end: usize) -> Option<(usize, u8, &[u8])> {
+    let split = row.iter().position(|&b| b == b' ')?;
+    let digits = &row[..split];
+    if !(1..=10).contains(&split)
+        || (split > 1 && digits[0] == b'0')
+        || !digits.iter().all(u8::is_ascii_digit)
+    {
+        return None;
+    }
+    let offset = std::str::from_utf8(digits).ok()?.parse().ok()?;
+    let [mode @ b'0'..=b'3', b' ', name @ ..] = &row[split + 1..] else {
+        return None;
+    };
+    if !(start..end).contains(&offset) || *mode == b'3' && name.len() > end - offset {
+        return None;
+    }
+    let special = name.len() == 1 && b"-*@#?$!0123456789".contains(&name[0]);
+    if !special
+        && (!matches!(name.first(), Some(b'a'..=b'z' | b'A'..=b'Z' | b'_'))
+            || !name.iter().all(|c| c.is_ascii_alphanumeric() || *c == b'_'))
+    {
+        return None;
+    }
+    Some((offset, mode - b'0', name))
+}
+
+/// # Safety
+/// The adapter keeps the NUL-terminated row alive while using the returned
+/// suffix and supplies separate writable offset and mode slots.
+#[no_mangle]
+pub unsafe extern "C" fn ble_template_query(
+    row: *const c_char,
+    start: usize,
+    end: usize,
+    offset: *mut usize,
+    mode: *mut u8,
+) -> *const c_char {
+    let bytes = unsafe { CStr::from_ptr(row) }.to_bytes();
+    let Some((pos, kind, name)) = template_query(bytes, start, end) else {
+        return ptr::null();
+    };
+    unsafe {
+        *offset = pos;
+        *mode = kind;
+    }
+    name.as_ptr().cast()
+}
+
 // Mirror ble/syntax/highlight/vartype for passive scalars. The adapter
 // only needs the first byte of the value, even for a pasted source buffer.
 // Bash handles arithmetic expression matching and braced lookahead.
@@ -955,6 +1005,18 @@ pub unsafe extern "C" fn ble_paint_changed_glyphs(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn template_queries_are_bounded_by_the_current_frame() {
+        assert_eq!(template_query(b"8 3 _A2", 8, 11), Some((8, 3, &b"_A2"[..])));
+        assert_eq!(template_query(b"10 0 ?", 8, 11), Some((10, 0, &b"?"[..])));
+        for bad in [
+            "7 1 a", "11 2 x", "9 3 _A2", "08 0 x", "+8 0 x", "8 4 x", "8 0 ",
+            "8 1 12", "8 0 x y", "8 0 x[1]", "8 0 x\n", "8 1 x;", "8 0 é",
+        ] {
+            assert!(template_query(bad.as_bytes(), 8, 11).is_none(), "{bad}");
+        }
+    }
 
     #[test]
     fn declarations_preserve_order_and_reject_non_identifiers() {

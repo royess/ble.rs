@@ -6017,6 +6017,8 @@ function ble/syntax/parse/.template {
   [[ $_ble_local_plan_flags == "$_ble_bash_set $SHELLOPTS $BASHOPTS ${histchars-} ${_ble_syntax_bash_chars[CTX_ARGI]} ${_ble_syntax_bash_chars[CTX_QUOT]} ${_ble_syntax_bash_chars[CTX_EXPR]} ${_ble_syntax_bash_chars[CTX_PWORD]} ${_ble_syntax_bash_chars[CTX_PWORDR]}" ]] || return 1
 
   local name q off mode ret
+  # A readonly collision must reject the frame before installing any rows.
+  local _ble_local_query_index=0 2>/dev/null || return 1
   local -a aliases=() queries=() read_names=()
   # The count is bounded by the checked frame size. Read each section at
   # once. With read -r each metadata line would be read byte by byte.
@@ -6032,24 +6034,27 @@ function ble/syntax/parse/.template {
     builtin mapfile -t -n "$nq" queries && ((${#queries[@]}==nq)) || return 1
     local line='([1-9][0-9]{0,9}|0) [0-3] ([_a-zA-Z][_a-zA-Z0-9]*|[-*@#?$!0-9])'
     ble/syntax/parse/.validate-template-list "$line" "${queries[@]}" || return 1
-    for q in "${queries[@]}"; do
-      off=${q%% *} name=${q##* }
-      ((off>=i&&off<i+n)) || return 1
-      if [[ $q == *' 3 '* ]]; then
-        ((off+${#name}<=i+n)) || return 1
-        if [[ ${_ble_local_parse_slice-} ]] && ble/syntax/parse/.slice reference; then
-          [[ $_ble_local_parser_token == "$name" ]] || return 1
-        else
-          [[ ${text:off:${#name}} == "$name" ]] || return 1
+    if ! { [[ ${_ble_local_mixed_mode-} == mixed ]] &&
+        builtin ble/builtin/visible-global --template-queries check 2>/dev/null; }; then
+      for q in "${queries[@]}"; do
+        off=${q%% *} name=${q##* }
+        ((off>=i&&off<i+n)) || return 1
+        if [[ $q == *' 3 '* ]]; then
+          ((off+${#name}<=i+n)) || return 1
+          if [[ ${_ble_local_parse_slice-} ]] && ble/syntax/parse/.slice reference; then
+            [[ $_ble_local_parser_token == "$name" ]] || return 1
+          else
+            [[ ${text:off:${#name}} == "$name" ]] || return 1
+          fi
         fi
-      fi
-      if builtin declare -F -- ble/variable#load-user-state/variable:"$name" &>/dev/null; then return 1; fi
-    done
-    if [[ ${_ble_local_mixed_mode-} == mixed ]]; then
-      read_names=("${queries[@]##* }")
-      if ! builtin ble/builtin/visible-global --passive-reads "${read_names[@]}" 2>/dev/null; then
-        native= _ble_local_lex=() _ble_local_templates=()
-        return 1
+        if builtin declare -F -- ble/variable#load-user-state/variable:"$name" &>/dev/null; then return 1; fi
+      done
+      if [[ ${_ble_local_mixed_mode-} == mixed ]]; then
+        read_names=("${queries[@]##* }")
+        if ! builtin ble/builtin/visible-global --passive-reads "${read_names[@]}" 2>/dev/null; then
+          native= _ble_local_lex=() _ble_local_templates=()
+          return 1
+        fi
       fi
     fi
   fi
@@ -6064,7 +6069,14 @@ function ble/syntax/parse/.template {
     ble/syntax/parse/.validate-template-rows && ble/syntax/parse/.install-template-rows || return 1
   fi
   local __ble_ref __ble_after lookahead
-  for q in "${queries[@]}"; do
+  # Stop at the first query that needs Bash. Its handler may change the
+  # next binding, so resume the native scan only after that visit.
+  while ((_ble_local_query_index<nq)); do
+    if [[ ${_ble_local_mixed_mode-} == mixed && $- != *u* && $bleopt_highlight_variable ]] &&
+        builtin ble/builtin/visible-global --template-queries paint 2>/dev/null; then
+      ((_ble_local_query_index<nq)) || break
+    fi
+    q=${queries[_ble_local_query_index++]}
     lookahead=
     off=${q%% *} q=${q#* } mode=${q%% *} __ble_ref=${q#* }
     # Recheck each binding in order. The scalar reader declines braced

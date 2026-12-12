@@ -671,7 +671,7 @@ ble/test/end-section
 
 #------------------------------------------------------------------------------
 
-ble/test/start-section 'ble/canvas/textmap' 66
+ble/test/start-section 'ble/canvas/textmap' 68
 
 function ble/test:canvas/textmap {
   local text=$1
@@ -695,6 +695,43 @@ function ble/test:canvas/textmap {
   ble/test 'ble/textmap#getxy.out 12; ret=$x,$y' ret='0,2'
   ble/test 'ble/textmap#getxy.out 17; ret=$x,$y' ret='5,2'
 )
+
+# Exercise the adapter directly so an unnoticed fallback cannot pass the
+# comparison. The CLI and the adapter must retain the initial prompt cell.
+if ((_ble_bash>=50200)) && [[ -x $_ble_base/bin/ble-native ]] &&
+    { [[ ${_ble_syntax_scope_status-} == ready ]] || ble/syntax/.enable-native-scope; } &&
+    [[ $(builtin help -s ble/builtin/visible-global) == *' --layout-frame '* ]]; then (
+  function frame-layout {
+    local bleopt_native_backend=auto ret span size iN dbeg=0 x y expected
+    local ble_textarea_native_plain_beg=-1
+    local -a ble_textarea_native_plain=() args=(17 2 3 1 8 0 NL CR E)
+    local -a names=(_ble_textmap_pos _ble_textmap_glyph ble_textarea_native_plain _ble_textmap_ichg)
+    if [[ $1 == unicode ]]; then
+      ble/string#repeat $'a\u0301\u754c\t\n0123456789abcdef' 64
+      (("${#ret}"==21*64)) || return 0
+      args[9]=769:e args[10]=30028:2
+    else
+      ble/string#repeat $'abcd\t!\n\nabcdefgh' 80
+    fi
+    span=$ret size=${#ret} iN=${#ret}
+    _ble_textmap_pos=('2 3') _ble_textmap_glyph=() _ble_textmap_ichg=()
+    ble/util/assign/consume '"$_ble_base/bin/ble-native" layout --here-string "${args[@]}" <<< "$span"' \
+      'ble/textmap#update/.read-native-records' || return 1
+    expected=$(builtin declare -p "${names[@]}")
+    _ble_textmap_pos=('2 3') _ble_textmap_glyph=() _ble_textmap_ichg=() ble_textarea_native_plain=()
+    builtin ble/builtin/visible-global --layout-frame "${args[@]}" &&
+      builtin test "$(builtin declare -p "${names[@]}")" = "$expected" || return 1
+
+    # A wrong frame length must leave every destination untouched.
+    ble_textarea_native_plain=()
+    expected=$(builtin declare -p "${names[@]}")
+    ((size++))
+    ! builtin ble/builtin/visible-global --layout-frame "${args[@]}" &&
+      builtin test "$(builtin declare -p "${names[@]}")" = "$expected"
+  }
+  ble/test 'frame-layout ascii'
+  ble/test 'frame-layout unicode'
+); fi
 
 # A right prompt must survive both an explicit newline and a soft wrap.
 # Compare every glyph and position, including a Tab in the final column.

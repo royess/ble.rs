@@ -1,8 +1,8 @@
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{HashMap, HashSet};
 use std::ffi::{OsStr, OsString};
-use std::io::{self, Read, Write};
+use std::io::{self, Write};
 
-fn invalid() -> io::Error {
+pub fn invalid() -> io::Error {
     io::Error::new(io::ErrorKind::InvalidInput, "unsupported text layout")
 }
 
@@ -10,59 +10,6 @@ fn number(arg: &OsStr) -> io::Result<usize> {
     arg.to_str()
         .and_then(|s| s.parse().ok())
         .ok_or_else(invalid)
-}
-
-// Bash supplies widths from its own character tables and user configuration.
-// Bound the setup cost on input that will ultimately need the Bash fallback.
-fn alphabet(text: &str, output: &mut impl Write) -> io::Result<()> {
-    let mut codes = BTreeSet::new();
-    for c in text.chars() {
-        if !c.is_ascii() {
-            codes.insert(c);
-            if codes.len() > 2048 {
-                return Err(invalid());
-            }
-        } else if c.is_ascii_control() && !matches!(c, '\t' | '\n') {
-            return Err(invalid());
-        }
-    }
-    for c in codes {
-        writeln!(output, "{}", u32::from(c))?;
-    }
-    Ok(())
-}
-
-#[derive(Clone, Copy)]
-enum CompactBreak {
-    Base,
-    Joiner,
-    Mark,
-    Unsupported,
-}
-include!(concat!(env!("OUT_DIR"), "/compact_breaks.rs"));
-
-// Avoid allocating shell tables and loading the adapter for a short paste
-// that will require scalar layout. The live Bash rules still decide layout.
-fn compact_check(text: &str) -> io::Result<()> {
-    let mut base = None;
-    for c in text.chars() {
-        if c.is_ascii() {
-            base = match c {
-                '\n' | '\t' => None,
-                ' '..='~' => Some(c),
-                _ => return Err(invalid()),
-            };
-        } else {
-            let i = COMPACT_BREAKS.partition_point(|&(start, _)| start <= u32::from(c));
-            match COMPACT_BREAKS[i - 1].1 {
-                CompactBreak::Base => base = Some(c),
-                CompactBreak::Mark if base.is_some() => (),
-                CompactBreak::Joiner if base.is_some_and(|c| !c.is_ascii()) => (),
-                _ => return Err(invalid()),
-            }
-        }
-    }
-    Ok(())
 }
 
 #[derive(Clone, Copy)]
@@ -257,7 +204,7 @@ fn width_request(
     Some('n')
 }
 
-fn width_plan(text: &str, args: &[OsString], output: &mut impl Write) -> io::Result<()> {
+pub fn width_plan(text: &str, args: &[OsString], output: &mut impl Write) -> io::Result<()> {
     let (flag, args) = args.split_first().ok_or_else(invalid)?;
     let text_selector = match flag.to_str() {
         Some("tpvs") => true,
@@ -358,30 +305,8 @@ impl RelativeMotion<'_> {
     }
 }
 
-pub fn run(args: &[OsString]) -> io::Result<()> {
-    let mut text = String::new();
-    io::stdin().read_to_string(&mut text)?;
-    let args = if args.first().is_some_and(|arg| arg == "--here-string") {
-        // Bash appends one LF to the input supplied by a here-string.
-        if text.pop() != Some('\n') {
-            return Err(invalid());
-        }
-        &args[1..]
-    } else {
-        args
-    };
-    let mut output = io::BufWriter::new(io::stdout().lock());
-    if args.len() == 1 && args[0] == "compact-check" {
-        return compact_check(&text);
-    }
-    if args.len() == 1 && args[0] == "alphabet" {
-        alphabet(&text, &mut output)?;
-        return output.flush();
-    }
-    if args.first().is_some_and(|arg| arg == "width-plan") {
-        width_plan(&text, &args[1..], &mut output)?;
-        return output.flush();
-    }
+// Both the CLI and the loadable adapter consume the same NUL-delimited frame.
+pub fn write_frame(text: &str, args: &[OsString], output: &mut impl Write) -> io::Result<()> {
     let (relative, args) = match args {
         [flag, left, down, erase, rest @ ..] if flag == "--relative" => (
             Some(RelativeMotion {
@@ -434,7 +359,7 @@ pub fn run(args: &[OsString]) -> io::Result<()> {
     let mut changes = Vec::new();
     let spaces = vec![b' '; tab];
     let mut size = 0;
-    let mut rest = text.as_str();
+    let mut rest = text;
     while let Some(c) = rest.chars().next() {
         let mut cluster = &rest[..c.len_utf8()];
         let mut changed = false;
@@ -537,23 +462,6 @@ mod tests {
         motion.erase = b"";
         motion.newline(&mut out, 2, 5);
         assert_eq!(out, b"E3/3L2DE5/5L0D   L5D");
-    }
-
-    #[test]
-    fn compact_layout_declines_isolated_marks_before_planning_widths() {
-        for text in ["กำลังดำเนินการ\n", "检查结果 ⚠️", "A\u{301}", "👩‍💻", "한글"]
-        {
-            assert!(compact_check(text).is_ok(), "{text:?}");
-        }
-        for text in [
-            "\u{301}注意",
-            "摘要\n\u{301}",
-            "\t\u{e33}",
-            "a\u{200d}",
-            "\u{600}A",
-        ] {
-            assert!(compact_check(text).is_err(), "{text:?}");
-        }
     }
 
     #[test]

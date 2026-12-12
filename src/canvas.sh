@@ -3064,7 +3064,18 @@ function ble/textmap#update/.native {
   if ((size<1024)); then
     _ble_local_writer='"$_ble_base/bin/ble-native" layout --here-string "${_ble_local_layout_args[@]}" <<< "$span"'
   fi
-  ble/util/assign/consume "$_ble_local_writer"' 2>/dev/null' 'ble/textmap#update/.read-native' || return 1
+  # A full paste has no prefix or suffix to splice. The adapter stages
+  # the same Rust layout as the CLI before replacing all four arrays.
+  if ((_ble_bash>=50200&&dbeg==0&&dend0==0&&dend==iN&&size>=1024&&size<=262144)) &&
+      [[ ${ble_textarea_native_plain_beg+set} && $- != *[aTux]* ]] && ! shopt -q localvar_inherit &&
+      { [[ ${_ble_syntax_scope_status-} == ready ]] || ble/syntax/.enable-native-scope; } &&
+      builtin ble/builtin/visible-global --layout-frame "${_ble_local_layout_args[@]}" 2>/dev/null; then
+    local rex='^([0-9]+) ([0-9]+) [01]$'
+    [[ ${_ble_textmap_pos[iN]} =~ $rex ]] || return 1
+    x=${BASH_REMATCH[1]} y=${BASH_REMATCH[2]}
+  else
+    ble/util/assign/consume "$_ble_local_writer"' 2>/dev/null' 'ble/textmap#update/.read-native' || return 1
+  fi
   if [[ $_ble_local_stock_clusters ]]; then
     ble/array#reserve-prototype "$iN"
     if ((_ble_bash>=50300)) && [[ ${ble_textarea_cluster_locale+set} ]] && ! shopt -q localvar_inherit &&

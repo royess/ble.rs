@@ -733,6 +733,60 @@ static int save_parse_tail(WORD_LIST *args) {
   return !ok;
 }
 
+static int changed_readers_match(const char *, const char *const *);
+extern bool ble_layout_frame(const char *, size_t, const char *const *, size_t, void *,
+                             bool (*)(void *, size_t, const char *));
+
+static bool append_layout_cell(void *tables, size_t k, const char *cell) {
+  ARRAY *table = ((ARRAY **)tables)[k];
+  return array_insert(table, array_num_elements(table), (char *)cell) == 0;
+}
+
+/* A full replacement retains just the initial prompt position. Commit only
+   after Rust has produced all four sections and their footer. */
+static int layout_frame(WORD_LIST *args) {
+  static const char *const readers[] = {
+    "ble/util/assign", "ble/util/assign-array", "ble/util/assign/consume", "ble/util/assign/mktmp",
+    "ble/util/assign/rmtmp", "ble/textmap#update/.read-native", "ble/textmap#update/.read-native-records", NULL
+  };
+  if (mark_modified_vars || echo_command_at_execute || function_trace_mode || debugging_mode ||
+      unbound_vars_is_error || match_ignore_case || find_function("mapfile") ||
+      !changed_readers_match("_ble_textmap_width_functions", readers) ||
+      !plain_setting("bleopt_native_backend", "auto") || !plain_setting("_ble_syntax_scope_status", "ready"))
+    return 1;
+  SHELL_VAR *span = var_lookup("span", shell_variables), *size = var_lookup("size", shell_variables);
+  long n;
+  if (!local_scalar(span) || span->context != variable_context || !local_scalar(size) ||
+      size->context != variable_context || !decimal_offset(size->value, &n) ||
+      n < 1024 || n > 262144 || strlen(span->value) > (size_t)n * 4) return 1;
+  const char *argv[2062];
+  size_t argc = 0;
+  for (; args; args = args->next) {
+    if (!args->word || argc == sizeof(argv)/sizeof(*argv)) return 1;
+    argv[argc++] = args->word->word;
+  }
+  static const char *const names[] = {
+    "_ble_textmap_pos", "_ble_textmap_glyph", "ble_textarea_native_plain", "_ble_textmap_ichg"
+  };
+  SHELL_VAR *dst[4];
+  for (int k = 0; k < 4; ++k) {
+    dst[k] = var_lookup(names[k], shell_variables);
+    ARRAY *a = copyable_array(dst[k]);
+    if (!a || (k == 2 ? (!local_p(dst[k]) || array_num_elements(a)) : local_p(dst[k]))) return 1;
+  }
+  char *start = array_reference(array_cell(dst[0]), 0);
+  if (!start) return 1;
+  ARRAY *next[4] = {array_create(), array_create(), array_create(), array_create()};
+  int ok = next[0] && next[1] && next[2] && next[3] &&
+           append_layout_cell(next, 0, start) &&
+           ble_layout_frame(span->value, n, argv, argc, next, append_layout_cell);
+  for (int k = 0; k < 4; ++k) {
+    if (ok) install_cells(dst[k], next[k]);
+    else if (next[k]) array_dispose(next[k]);
+  }
+  return !ok;
+}
+
 static int prepare_layout_tail(WORD_LIST *args) {
   if (args || !plain_setting("bleopt_native_backend", "auto") ||
       !plain_setting("_ble_syntax_scope_status", "ready") || find_function("local") || find_function("shopt") ||
@@ -1439,6 +1493,7 @@ static int visible_global(WORD_LIST *args) {
   if (!strcmp(args->word->word, "--plan-handlers")) return plan_handlers_match(args->next);
   if (!strcmp(args->word->word, "--confirm-prefix")) return confirm_prefix(args->next);
   if (!strcmp(args->word->word, "--pack-files")) return pack_files(args->next);
+  if (!strcmp(args->word->word, "--layout-frame")) return layout_frame(args->next);
   if (!strcmp(args->word->word, "--prepare-layout-tail")) return prepare_layout_tail(args->next);
   if (!strcmp(args->word->word, "--shift-layout-rows")) return shift_layout_rows(args->next);
   if (!strcmp(args->word->word, "--quoted-word-match")) return word_match(args->next, 0);
@@ -1491,6 +1546,7 @@ static char *doc[] = {"Succeed when NAME is a directly visible, ordinary global 
                       "--plan-handlers verifies the live parser functions against their saved definitions.",
                       "--confirm-prefix PREFIX checks every live completion insertion.",
                       "--pack-files packs live UTF-8 file completion rows into empty local arrays.",
+                      "--layout-frame stages positions, glyphs, plain text and changed cells for a full paste.",
                       "--prepare-layout-tail saves positions and shifts the cached positions and glyphs after an edit.",
                       "--shift-layout-rows translates a dense suffix of canonical screen positions.",
                       "--copy-cells SRC DST [SIZE [MAX_OLD_SIZE | BEGIN END COUNT]] copies dense indexed cells.",
@@ -1526,7 +1582,7 @@ struct builtin BLE_SCOPE_STRUCT = {
 #endif
 #ifdef BLE_SCOPE_ARRAYS
   " | --copy-cells SRC DST [SIZE [MAX_OLD_SIZE | BEGIN END COUNT]] | --parameter-face NAME MODE | --word-value WORD | --word-ifs [NAME ...] | --tree-links | --word-match path|simple WORD|noglob WORD|expanded WORD | --quoted-word-match path|simple WORD|noglob WORD"
-  " | --plan-handlers NAME ... | --confirm-prefix PREFIX | --pack-files | --prepare-layout-tail | --shift-layout-rows | --skip-empty-parse-cells | --save-parse-tail"
+  " | --plan-handlers NAME ... | --confirm-prefix PREFIX | --pack-files | --layout-frame ARGS | --prepare-layout-tail | --shift-layout-rows | --skip-empty-parse-cells | --save-parse-tail"
   " | --dense-color-buffers | --write-color-range [full]"
 #ifndef BLE_FORWARD_ONLY_ARRAY
   " | --paint-attributes | --color-transitions | --paint-styles"

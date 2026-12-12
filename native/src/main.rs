@@ -4,7 +4,11 @@ use std::process::ExitCode;
 
 mod completion;
 mod highlight;
+#[cfg(not(test))]
 mod layout;
+#[cfg(test)]
+use bash_text::layout;
+mod layout_cli;
 mod menu;
 mod paste;
 mod syntax;
@@ -19,7 +23,7 @@ fn run() -> io::Result<()> {
     match command.as_deref().and_then(|s| s.to_str()) {
         Some("complete") => completion::run(&args),
         Some("highlight") => highlight::run(&args),
-        Some("layout") => layout::run(&args),
+        Some("layout") => layout_cli::run(&args),
         Some("paste-read") if args.is_empty() => paste::read_terminal(false),
         Some("paste-read") if args.as_slice() == ["codes"] => paste::read_terminal(true),
         Some("paste") if args.is_empty() => paste::run(),

@@ -9,6 +9,84 @@ mod transition_rows;
 #[path = "src/tree_links.rs"]
 mod tree_links;
 
+#[path = "src/layout.rs"]
+#[allow(dead_code)] // The standalone width planner also uses this module.
+pub(crate) mod layout;
+
+/// Lay out a full paste, staging each cell in private Bash arrays.
+/// The caller discards all four tables if any insertion fails.
+///
+/// # Safety
+/// The adapter retains the text and argc argument strings throughout this
+/// call. The callback must copy each NUL-terminated cell before returning,
+/// and may only modify its private tables through the supplied context.
+#[no_mangle]
+pub unsafe extern "C" fn ble_layout_frame(
+    text: *const c_char,
+    size: usize,
+    argv: *const *const c_char,
+    argc: usize,
+    context: *mut std::ffi::c_void,
+    push: unsafe extern "C" fn(*mut std::ffi::c_void, usize, *const c_char) -> bool,
+) -> bool {
+    use std::ffi::OsString;
+    if !(9..=2062).contains(&argc) || !(1024..=262144).contains(&size) {
+        return false;
+    }
+    // SAFETY: The adapter supplies live, immutable pointers as documented above.
+    let (bytes, argv) = unsafe {
+        (CStr::from_ptr(text).to_bytes(), std::slice::from_raw_parts(argv, argc))
+    };
+    let Ok(text) = std::str::from_utf8(bytes) else {
+        return false;
+    };
+    let mut args = Vec::with_capacity(argc);
+    for &arg in argv {
+        // SAFETY: Each element points to a retained Bash argument.
+        let Ok(s) = (unsafe { CStr::from_ptr(arg) }).to_str() else {
+            return false;
+        };
+        if s.len() > 64 {
+            return false;
+        }
+        args.push(OsString::from(s));
+    }
+    let first = if args[0] == "--relative" {
+        // Empty erase expands to a full row of blanks on every newline.
+        if argc < 13 || args[3].is_empty() {
+            return false;
+        }
+        4
+    } else {
+        0
+    };
+    if args[first + 5] != "0" {
+        return false;
+    }
+    let mut output = Vec::new();
+    if layout::write_frame(text, &args, &mut output).is_err() {
+        return false;
+    }
+    let footer = format!("layout-v1:{size}\0");
+    let Some(records) = output.strip_suffix(footer.as_bytes()) else {
+        return false;
+    };
+    if records.last() != Some(&0) {
+        return false;
+    }
+    let mut count = 0;
+    for cell in records.split_inclusive(|&c| c == 0) {
+        let table = count / size;
+        // SAFETY: split_inclusive preserves each terminator. The backing buffer
+        // is immutable until the callback has copied the last record.
+        if table >= 4 || !unsafe { push(context, table, cell.as_ptr().cast()) } {
+            return false;
+        }
+        count += 1;
+    }
+    count >= 3 * size
+}
+
 /// Encode a single completion in the same format as the standalone helper.
 /// A short buffer or unsupported input rejects the entire batch.
 ///

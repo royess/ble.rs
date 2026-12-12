@@ -3,7 +3,7 @@
 ble-import lib/core-complete
 ble-import lib/core-test
 
-ble/test/start-section 'ble/complete' 24
+ble/test/start-section 'ble/complete' 27
 
 (
   ## @fn _collect
@@ -115,6 +115,37 @@ ble/test/start-section 'ble/complete' 24
   quoted_prefix="'dir'/"
   ble/test 'expected=$(render-batch bash "$quoted_prefix" dir/) && actual=$(render-batch auto "$quoted_prefix" dir/) && [[ $expected == "$actual" ]]'
 
+)
+
+(
+  ble/test/chdir || exit
+  ble/bin/mkdir -p dir/one
+  > dir/two
+  local menu_class=ble/complete/menu-complete.class menu_style=align
+  local comp_type=:menu-color:menu-color-match menu_construct_opts=sync
+  local _ble_complete_menu_common_part=dir/ bleopt_menu_align_prefix= bleopt_menu_prefix=
+  local menu_items=() i
+  for ((i=0;i<80;i++)); do
+    menu_items[i]=file:7,7,4:dir/onedir/one
+  done
+  menu_items[1]=file:7,7,4:dir/twodir/two
+  function render-page {
+    local bleopt_native_backend=$1 begin=0 end=0 menu_iloop=0 menu_interval=10
+    local x y esc cols=70 lines=12
+    local _ble_complete_menu_style_measure=() _ble_complete_menu_style_icons=()
+    ble/complete/menu-style:align/construct-page || return 1
+    declare -p end x y esc menu_iloop _ble_complete_menu_style_measure _ble_complete_menu_style_icons
+  }
+  function compare-page {
+    local expected actual
+    expected=$(render-page bash) && actual=$(render-page auto) && [[ $expected == "$actual" ]]
+  }
+  ble/test 'compare-page'
+  menu_items[3]=file:5,5,4:dir/路dir/路
+  ble/test 'compare-page'
+  menu_items[3]=${menu_items[0]}
+  function ble/complete/candidates/filter:head/match { ret=(0 1); }
+  ble/test 'compare-page'
 )
 
 ble/test/end-section

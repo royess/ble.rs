@@ -2532,6 +2532,9 @@ function ble/canvas/trace-text {
 }
 # Note: suppress LC_COLLATE errors #D1205 #D1262 #D1341 #D1440
 ble/function#suppress-stderr ble/canvas/trace-text
+if ((_ble_bash>=40400)); then
+  ble/util/assign _ble_canvas_stock_simple_text 'builtin declare -pf -- ble/canvas/trace-text ble/canvas/trace-text/.put-simple ble/canvas/trace-text/.put-nl-if-eol'
+fi
 
 #------------------------------------------------------------------------------
 # ble/textmap

@@ -8213,6 +8213,10 @@ function ble/syntax/highlight/getg-from-filename {
   fi
 }
 
+if ((_ble_bash>=40400)); then
+  ble/util/assign _ble_syntax_stock_filename_color 'builtin declare -pf -- ble/syntax/highlight/getg-from-filename ble/syntax/highlight/filetype ble/syntax/highlight/ls_colors'
+fi
+
 function bleopt/check:filename_ls_colors {
   ble/syntax/highlight/ls_colors/.parse "$value"
 }

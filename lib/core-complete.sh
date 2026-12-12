@@ -183,6 +183,45 @@ function ble/complete/menu#render-prefix {
   fi
 }
 
+# Check the renderers once per page. Stop specializing on the first general
+# item because its callbacks can change the rendering of subsequent entries.
+function ble/complete/menu/.can-render-files {
+  [[ $bleopt_native_backend == auto && $- != *[Tx]* &&
+     $menu_class == ble/complete/menu-complete.class && $prefix_width == 0 &&
+     :$comp_type: == *:menu-color:* && :$comp_type: != *:menu-show-prefix:* &&
+     :$comp_type: != *:vstat:* && :$comp_type: != *:[imaA]:* &&
+     $_ble_complete_stock_file_render && $_ble_canvas_stock_simple_text &&
+     $_ble_syntax_stock_filename_color && $_ble_color_stock_g2sgr ]] &&
+    ! shopt -q nocasematch || return 1
+  [[ :$menu_construct_opts: == *:sync:* ]] || {
+    local comp_type=
+    ble/complete/.stock-batch-poll || return 1
+  }
+  local def
+  ble/util/assign def 'builtin declare -pf -- "${_ble_complete_file_render_procs[@]}" ble/canvas/trace-text ble/canvas/trace-text/.put-simple ble/canvas/trace-text/.put-nl-if-eol ble/syntax/highlight/getg-from-filename ble/syntax/highlight/filetype ble/syntax/highlight/ls_colors ble/color/g2sgr' &&
+    builtin test "$def" = "$_ble_complete_stock_file_render"$'\n'"$_ble_canvas_stock_simple_text"$'\n'"$_ble_syntax_stock_filename_color"$'\n'"$_ble_color_stock_g2sgr"
+}
+
+# With the entire common part hidden, head matching returns no spans.
+# Short printable names need neither grapheme traversal nor line wrapping.
+function ble/complete/menu/.render-file {
+  [[ $1 == file:* ]] || return 1
+  local ACTION CAND INSERT DATA PREFIX_LEN
+  ble/complete/cand/unpack "$1"
+  [[ $PREFIX_LEN == "${#_ble_complete_menu_common_part}" ]] || return 1
+  local show=${CAND:PREFIX_LEN}
+  [[ $show && $show != *[!abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_./+-]* ]] &&
+    ((${#show}<cols)) || return 1
+  local g=0 prefix= suffix= opts= prefix_len=$PREFIX_LEN filter_target=$show
+  ble/complete/action:file/init-menu-item
+  ble/color/g2sgr "$g"
+  local sgrN0=$ret
+  ble/color/g2sgr "$((g^_ble_color_gflags_Revert))"
+  ret=$sgrN0$show$_ble_term_sgr0
+  ((x+=${#show}))
+  return 0
+}
+
 ## @fn ble/complete/menu-style:align/construct/.measure-candidates-in-page
 ##   その頁に入り切る範囲で候補の幅を計測する
 ##   @var[in] begin
@@ -200,6 +239,10 @@ function ble/complete/menu#render-prefix {
 function ble/complete/menu-style:align/construct/.measure-candidates-in-page {
   local max_wcell=$bleopt_menu_align_max; ((max_wcell>cols&&(max_wcell=cols)))
   ((wcell=bleopt_menu_align_min,wcell<2&&(wcell=2)))
+  local _ble_local_simple_files=
+  ((${#menu_items[@]}-begin>=64&&lines>0)) &&
+    [[ ${menu_items[begin]} == file:* ]] &&
+    ble/complete/menu/.can-render-files && _ble_local_simple_files=1
   local ncell=0 index=$begin
   local item ret esc1 w
   for item in "${menu_items[@]:begin}"; do
@@ -212,7 +255,11 @@ function ble/complete/menu-style:align/construct/.measure-candidates-in-page {
       local prefix_esc
       ble/complete/menu#render-prefix "$index"
       local x=$prefix_width y=0
-      ble/complete/menu#render-item "$item"; esc1=$ret
+      if [[ ! $_ble_local_simple_files ]] || ! ble/complete/menu/.render-file "$item"; then
+        _ble_local_simple_files=
+        ble/complete/menu#render-item "$item"
+      fi
+      esc1=$ret
       local w=$((y*cols+x))
       _ble_complete_menu_style_measure[index]=$w:${#item},${#esc1}:$item$esc1$prefix_esc
     fi
@@ -11228,6 +11275,15 @@ function ble/cmdinfo/complete:popd {
 function ble/cmdinfo/complete:dirs {
   ble/cmdinfo/complete:cd/.impl dirs
 }
+
+if ((_ble_bash>=40400)); then
+  _ble_complete_file_render_procs=(
+    ble/complete/menu#render-item ble/complete/menu-complete.class/render-item
+    ble/complete/action:file/init-menu-item ble/complete/action:file/.get-filename
+    ble/complete/candidates/filter:head/match
+    ble/complete/cand/unpack ble/complete/menu#render-prefix ble/complete/menu#check-cancel)
+  ble/util/assign _ble_complete_stock_file_render 'builtin declare -pf -- "${_ble_complete_file_render_procs[@]}"'
+fi
 
 blehook/invoke complete_load
 blehook complete_load=

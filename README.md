@@ -52,6 +52,8 @@ Use `--scenario queued` to send the next keystroke together with the end of the 
 
 `python-c-short` pastes a 13-line Python snippet that groups files by extension. The entire program fits in one single-quoted `python3 -c` argument under 1 KiB. `python-c-short-first` sends the same bytes as soon as the first prompt appears in a new shell. The regular case waits for one shell command to finish first. Both measure through the next editing key, before Python starts. Use `python-c-short-paced` to split the same paste after 280 command bytes with a 60 ms gap.
 
+For first-prompt measurements, use `--scenario python-c-short-first --install-cache cold` to start each sample with an empty installation cache. Use `--install-cache warm` to generate the keymap and Readline bindings in a separate shell before each sample. Both modes time a fresh shell with its own home. The default uses the cache already present in the supplied build.
+
 `python-c-short-double` puts the same 13 lines in a single double-quoted argument and escapes the embedded Python quotation marks. `python-c-short-tabs` uses a literal tab at each indentation level. `python-heredoc-short` pastes the space-indented snippet in a `python3 - <<'PY'` command.
 
 On Bash 4 or later, use `--scenario python-c-short-calibrating` to send the same paste when the editor begins its first idle sleep calibration. The calibrator yields to pending input between timing samples and retries the interrupted round when the editor is idle again. Each fresh shell signals the start of calibration through the PTY.
@@ -73,6 +75,8 @@ For a larger paste, compare `--scenario python-dataclasses-c-double` and `--scen
 `--scenario python-mock-c-double` uses the full `unittest.mock` module in a single double-quoted argument. On CPython 3.14 the program exceeds 100 KB.
 
 Two cases time a second paste after the editor has displayed the full `dataclasses` command. `python-c-after-dataclasses` appends a new 13-line Python command. `python-c-in-dataclasses` inserts that snippet just before the existing argument's closing quote. Both verify the complete buffer and cursor after each paste.
+
+`--scenario python-c-in-contextlib` performs the same insertion in the standard library's `contextlib` source. On CPython 3.14 the source fits in a single double-quoted shell token. Use `--scenario python-c-in-contextlib-start` to insert just after its opening quote and measure the cost of moving the remaining text down the screen.
 
 ```bash
 python3 memo/benchmark/interactive.py out --rounds 5 \

@@ -10,6 +10,7 @@ import pty
 import re
 import select
 import shlex
+import shutil
 import signal
 import struct
 import subprocess
@@ -267,6 +268,8 @@ function ble/widget/benchmark-ready {
 }
 ble-bind -m emacs -f 'C-x C-g' benchmark-ready || exit 1
 """
+    if scenario == "python-c-in-contextlib-start":
+        init += "ble-bind -m emacs -f 'C-x C-v' beginning-of-text || exit 1\n"
     with bash_session(work, home, init) as fd:
         wait_for(fd, b"BENCH-CALIBRATING" if during_calibration else b"START>")
         if scenario != "python-c-short-first" and not during_calibration:
@@ -289,8 +292,11 @@ ble-bind -m emacs -f 'C-x C-g' benchmark-ready || exit 1
             prefix, suffix = PYTHON_PREFILLS[scenario]
             write_all(fd, PASTE_START + prefix + suffix + PASTE_END)
             wait_for(fd, PREFILL_MARKER)
-            # For an insertion inside the argument, step back over its closing quote.
-            os.write(fd, b"\x02" * len(suffix) + b"\x18\x07")
+            if scenario == "python-c-in-contextlib-start":
+                movement = b"\x18\x16" + b"\x06" * len(prefix.decode())
+            else:
+                movement = b"\x02" * len(suffix.decode())
+            os.write(fd, movement + b"\x18\x07")
             wait_for(fd, b"BENCH-PASTE-READY")
             assert (home / "received").read_bytes() == prefix + suffix
             assert int((home / "cursor").read_text()) == len(prefix.decode())
@@ -335,6 +341,27 @@ ble-bind -m emacs -f 'C-x C-g' benchmark-ready || exit 1
         return elapsed
 
 
+def measure_with_cache(work, home, build, scenario, backend=None, *, phases=None, install_cache):
+    if install_cache == "existing":
+        return measure(work, home, build, scenario, backend, phases=phases)
+
+    # An out/ build keeps generated keymaps and Readline binders beside ble.sh.
+    # Isolate those files even when the supplied build has already been used.
+    with tempfile.TemporaryDirectory() as install:
+        out = Path(install) / "out"
+
+        def skip_install_state(directory, names):
+            if Path(directory) == build.parent:
+                return set(names).intersection(("cache.d", "cache", "run", "state.d"))
+            return set()
+
+        shutil.copytree(build.parent, out, symlinks=True, ignore=skip_install_state)
+        if install_cache == "warm":
+            with tempfile.TemporaryDirectory() as warm_home:
+                measure(work, Path(warm_home), out / "ble.sh", "python-c-short-first", backend)
+        return measure(work, home, out / "ble.sh", scenario, backend, phases=phases)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("baseline", type=Path)
@@ -346,11 +373,16 @@ def main():
         "python-dataclasses-heredoc": "dataclasses",
         "python-c-after-dataclasses": "dataclasses",
         "python-c-in-dataclasses": "dataclasses",
+        "python-c-in-contextlib": "contextlib",
+        "python-c-in-contextlib-start": "contextlib",
         "python-mock-c-double": "unittest.mock",
     }
     parser.add_argument("--scenario", choices=(*SCENARIOS, *library_cases), action="append")
     parser.add_argument("--profile-paste", action="store_true",
                         help="time parsing, highlighting, layout, buffer edits and rendering (one build, Bash 5+)")
+    parser.add_argument("--install-cache", choices=("existing", "cold", "warm"), default="existing",
+                        help="use the supplied install cache, start each sample with an empty copy, "
+                             "or prime that copy in a separate shell before timing")
     args = parser.parse_args()
     builds = [(path.resolve() / "ble.sh") for path in (args.baseline, args.baseline, args.modified or args.baseline)]
     backends = (None, None, None) if args.modified else ("bash", "bash", "auto")
@@ -372,11 +404,17 @@ def main():
             PYTHON_PREFILLS[name] = (prefix, b"")
             SCENARIOS[name] = multiline(b"\npython3 -c '" + PYTHON_SHORT + b"'", comment_marker=True)
             continue
-        if name == "python-c-in-dataclasses":
+        if name.startswith("python-c-in-"):
             command = b"python3 -c " + bash_double_quote(source + b"\n# " + PREFILL_MARKER + b" ")
-            PYTHON_PREFILLS[name] = (command[:-1], command[-1:])
             marker = b"TAILENDPASTE"
-            body = bash_double_quote(b"\n" + PYTHON_SHORT + b"\n# " + marker + b" ")[1:-1]
+            snippet = b"\n" + PYTHON_SHORT + b"\n# " + marker + b" "
+            if name == "python-c-in-contextlib-start":
+                split = len(b'python3 -c "')
+                snippet += b"\n"
+            else:
+                split = len(command) - 1
+            PYTHON_PREFILLS[name] = (command[:split], command[split:])
+            body = bash_double_quote(snippet)[1:-1]
             SCENARIOS[name] = (PASTE_START + body + PASTE_END, marker)
             continue
         if name.endswith("-heredoc"):
@@ -422,14 +460,16 @@ def main():
                 if args.profile_paste:
                     phases = dict.fromkeys(columns[1:], 0.0)
                     with tempfile.TemporaryDirectory(dir=tmp) as home:
-                        elapsed = measure(work, Path(home), builds[0], scenario, phases=phases)
+                        elapsed = measure_with_cache(work, Path(home), builds[0], scenario, phases=phases,
+                                                     install_cache=args.install_cache)
                     print(scenario, r + 1, *(f"{s:.6f}" for s in (elapsed, *phases.values())), sep="\t", flush=True)
                     continue
                 row = [0.0] * 3
                 for j in range(3):
                     side = (j + r) % 3
                     with tempfile.TemporaryDirectory(dir=tmp) as home:
-                        row[side] = measure(work, Path(home), builds[side], scenario, backends[side])
+                        row[side] = measure_with_cache(work, Path(home), builds[side], scenario, backends[side],
+                                                       install_cache=args.install_cache)
                 print(scenario, r + 1, *(f"{s:.6f}" for s in row), sep="\t", flush=True)
 
 

@@ -259,7 +259,7 @@ fi
 (
   if (( _ble_bash >= 40400 )) &&
       { [[ $_ble_syntax_scope_status == ready ]] || ble/syntax/.enable-native-scope; }; then
-    ble/test/start-section 'ble/syntax/visible-global' 50
+    ble/test/start-section 'ble/syntax/visible-global' 51
     declare -g bletest_scope_value=global
     function scope-shadow {
       local bletest_scope_value
@@ -292,7 +292,7 @@ fi
       if builtin ble/builtin/visible-global --import-rows 2>/dev/null; then
         [[ $usage == *--import-rows* && $bletest_scope_help == *--import-rows* ]]
       else
-        for operation in --local-shadow --template-queries --parameter-face --word-ifs --word-defs --word-value --label --read-paste --literal-groups --word-plan --tree-links --paint-group --word-colors --import-rows --confirm-prefix --pack-files --copy-cells --dense-color-buffers --write-color-range --paint-changed-glyphs; do
+        for operation in --local-shadow --template-queries --parameter-face --word-ifs --word-defs --word-value --label --unpack-paste --read-paste --literal-groups --word-plan --tree-links --paint-group --word-colors --import-rows --confirm-prefix --pack-files --copy-cells --dense-color-buffers --write-color-range --paint-changed-glyphs; do
           [[ $usage != *"$operation"* && $bletest_scope_help != *"$operation"* ]] || return 1
         done
       fi
@@ -564,6 +564,30 @@ fi
       ble/test '(scope-paint-quoted)'
       ble/test '(scope-paint-group)'
       ble/test '(scope-word-colors)'
+    fi
+    if [[ $bletest_scope_help == *--unpack-paste* ]]; then
+      function scope-unpack-paste/read {
+        local packet=$1
+        builtin ble/builtin/visible-global --unpack-paste
+      }
+      scope-unpack-paste() (
+        local bleopt_native_backend=auto _ble_util_locale_encoding=UTF-8 bleopt_decode_abort_char=28
+        local ble_paste_raw= paste_codes= header='paste-raw-v2 65 10 27 91 50 48 49 126 '
+        local -a ble_terminal_paste=()
+        local seed_rex='(seed)'
+        [[ seed =~ $seed_rex ]] || return 1
+        ! scope-unpack-paste/read "$header"$'rest 97 \nA\n\036' &&
+          [[ ! ${ble_terminal_paste[0]+set} && ${BASH_REMATCH[1]} == seed ]] || return 1
+        paste_codes=1
+        ! scope-unpack-paste/read "$header"$'\n65 10 \nA\n\036' || return 1
+        paste_codes= bleopt_decode_abort_char=126
+        ! scope-unpack-paste/read "$header"$'\nA\n\036' || return 1
+        bleopt_decode_abort_char=28
+        scope-unpack-paste/read "$header"$'\nA\n\036' &&
+          [[ ${ble_terminal_paste[0]} == $'A\n' && ${BASH_REMATCH[0]} == "$header" &&
+             ${BASH_REMATCH[1]} == "${header#* }" && ${#BASH_REMATCH[@]} == 2 ]]
+      )
+      ble/test 'scope-unpack-paste'
     fi
     if [[ $bletest_scope_help == *--quoted-literal* ]]; then
       function scope-quoted-literal {

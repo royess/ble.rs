@@ -79,6 +79,22 @@ pub fn run() -> io::Result<()> {
     out.flush()
 }
 
+// The replay record is deliberately decimal for the ordinary Bash decoder.
+// Emit the same digits without invoking the formatter for each input byte.
+fn append_bytes(raw: &mut Vec<u8>, bytes: &[u8]) {
+    raw.reserve(bytes.len() * 4);
+    for &b in bytes {
+        if b >= 100 {
+            raw.push(b'0' + b / 100);
+        }
+        if b >= 10 {
+            raw.push(b'0' + b / 10 % 10);
+        }
+        raw.push(b'0' + b % 10);
+        raw.push(b' ');
+    }
+}
+
 pub fn read_terminal(with_codes: bool) -> io::Result<()> {
     read_terminal_into(with_codes, &mut io::stdout().lock())
 }
@@ -124,9 +140,7 @@ pub fn read_terminal_into(with_codes: bool, out: &mut impl Write) -> io::Result<
             Ok(n) => {
                 // Keep every consumed byte for ordinary keymap/decoder fallback.
                 raw.clear();
-                for byte in &buffer[..n] {
-                    write!(raw, "{byte} ")?;
-                }
+                append_bytes(&mut raw, &buffer[..n]);
                 out.write_all(&raw)?;
                 out.flush()?;
                 let start = bytes.len().saturating_sub(5);
@@ -230,6 +244,17 @@ fn write_paste(bytes: &[u8], with_codes: bool, out: &mut impl Write) -> io::Resu
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn replay_matches_decimal_format_across_reads() {
+        let mut raw = Vec::new();
+        let bytes: Vec<_> = (0..=255).collect();
+        for chunk in bytes.chunks(13) {
+            append_bytes(&mut raw, chunk);
+        }
+        let expected: String = bytes.iter().map(|b| format!("{b} ")).collect();
+        assert_eq!(raw, expected.as_bytes());
+    }
 
     #[test]
     fn terminal_frame_retains_newlines_and_vi_key_codes() {

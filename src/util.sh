@@ -521,7 +521,13 @@ function ble/syntax/.enable-native-scope {
     return 1
   fi
   local digest || return 1
-  digest=$(command -p sha256sum "$image" 2>/dev/null) || return 1
+  # Capture the exact executable hash without forking a second shell.
+  # Keep the newer substitution syntax out of older Bash parsers.
+  if ((_ble_bash>=50300)); then
+    builtin eval 'digest=${ builtin command -p sha256sum "$image" 2>/dev/null; }' || return 1
+  else
+    digest=$(command -p sha256sum "$image" 2>/dev/null) || return 1
+  fi
   digest=${digest%% *}
   [[ ${#digest} == 64 && $digest != *[!0-9a-f]* ]] || return 1
   if (builtin enable -f "$module" "ble_scope_$digest" &&

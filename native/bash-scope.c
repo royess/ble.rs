@@ -1038,6 +1038,48 @@ static int read_paste(WORD_LIST *args) {
   return ble_read_paste(args != NULL, dst, save_paste_packet);
 }
 
+extern bool ble_unpack_paste(unsigned char *, size_t, void *,
+                             bool (*)(void *, const char *, const char *, const char *));
+
+static bool save_paste_fields(void *ctx, const char *match, const char *raw, const char *text) {
+  ARRAY **fields = ctx;
+  return array_insert(fields[0], 0, (char *)text) == 0 &&
+         array_insert(fields[1], 0, (char *)match) == 0 &&
+         array_insert(fields[1], 1, (char *)raw) == 0;
+}
+
+/* Stage the text and both captures of the Bash header match. On failure the
+   original packet is still intact, so the decoder never rereads the tty. */
+static int unpack_paste(WORD_LIST *args) {
+  SHELL_VAR *packet = var_lookup("packet", shell_variables);
+  SHELL_VAR *dst = var_lookup("ble_terminal_paste", shell_variables);
+  SHELL_VAR *raw = var_lookup("ble_paste_raw", shell_variables);
+  SHELL_VAR *rematch = ordinary_rematch();
+  if (args || !local_scalar(packet) || packet->context != variable_context ||
+      !local_scalar(raw) || *raw->value || raw->context >= variable_context ||
+      !dst || dst->context != raw->context || dst->attributes != (att_local | att_array) ||
+      dst->dynamic_value || dst->assign_func || !array_cell(dst) || array_num_elements(array_cell(dst)) ||
+      !rematch || echo_command_at_execute || function_trace_mode || debugging_mode ||
+      mark_modified_vars || unbound_vars_is_error || match_ignore_case ||
+      !plain_setting("bleopt_native_backend", "auto") || !plain_setting("_ble_syntax_scope_status", "ready") ||
+      !plain_setting("bleopt_decode_abort_char", "28") || !plain_setting("paste_codes", "") ||
+      !plain_setting("_ble_util_locale_encoding", "UTF-8")) return 1;
+  unsigned char *copy = (unsigned char *)strdup(packet->value);
+  if (!copy) return 1;
+  ARRAY *fields[] = {array_create(), array_create()};
+  bool ok = fields[0] && fields[1] &&
+    ble_unpack_paste(copy, strlen(packet->value), fields, save_paste_fields);
+  free(copy);
+  if (!ok) {
+    if (fields[0]) array_dispose(fields[0]);
+    if (fields[1]) array_dispose(fields[1]);
+    return 1;
+  }
+  install_cells(dst, fields[0]);
+  install_cells(rematch, fields[1]);
+  return 0;
+}
+
 extern bool ble_tree_links(void *, int64_t, const char *(*)(void *, size_t, int64_t),
                            bool (*)(void *, int64_t, const char *));
 
@@ -1893,6 +1935,7 @@ static int visible_global(WORD_LIST *args) {
   if (!strcmp(args->word->word, "--paint-group")) return paint_group(args->next);
   if (!strcmp(args->word->word, "--word-colors")) return word_colors(args->next);
   if (!strcmp(args->word->word, "--label")) return trace_label(args->next);
+  if (!strcmp(args->word->word, "--unpack-paste")) return unpack_paste(args->next);
   if (!strcmp(args->word->word, "--read-paste")) return read_paste(args->next);
   if (!strcmp(args->word->word, "--literal-groups")) return literal_groups(args->next);
   if (!strcmp(args->word->word, "--word-plan")) return word_plan(args->next);
@@ -1983,6 +2026,7 @@ static char *doc[] = {"Succeed when NAME is a directly visible, ordinary global 
                       "--paint-group ENDS COLOR or --paint-group ENDS \"KIND WIDTH\" quoted paints a literal group.",
                       "--word-colors FIRST LAST BEGIN END paints syntax words in the second color layer.",
                       "--label stages plain text and palette lookups for a short ASCII label.",
+                      "--unpack-paste extracts a complete text packet and its replay header.",
                       "--read-paste [codes] reads a terminal packet with a replayable byte backup.",
                       "--literal-groups MODE CMD ARG COND FUNC VAL VAR ARGV PAT FOR1 FOR2 CASE2 groups literal words.",
                       "--word-plan KIND [ARG ARGV ARGE VAR] stages indexed words or command records.",
@@ -2014,7 +2058,7 @@ struct builtin BLE_SCOPE_STRUCT = {
   " | --parse-slice delimiter|word|operand|completed | --parse-tail OFFSET|resumed | --parse-slice reference|operator | --same-source-word | --word-slice bounds|node"
 #endif
 #ifdef BLE_SCOPE_ARRAYS
-  " | --copy-cells SRC DST [SIZE [MAX_OLD_SIZE | BEGIN END COUNT]] | --template-queries saved|check|paint | --parameter-face NAME MODE | --quoted-literal | --word-value WORD [grouped|list] | --word-defs [NAME ...] | --word-ifs [NAME ...] | --label | --read-paste [codes] | --literal-groups MODE CMD ARG COND FUNC VAL VAR ARGV PAT FOR1 FOR2 CASE2 | --word-plan KIND [ARG ARGV ARGE VAR] | --tree-links | --paint-group ENDS COLOR [quoted] | --word-colors FIRST LAST BEGIN END | --word-match path|simple WORD|noglob WORD|expanded WORD | --quoted-word-match path|simple WORD|noglob WORD"
+  " | --copy-cells SRC DST [SIZE [MAX_OLD_SIZE | BEGIN END COUNT]] | --template-queries saved|check|paint | --parameter-face NAME MODE | --quoted-literal | --word-value WORD [grouped|list] | --word-defs [NAME ...] | --word-ifs [NAME ...] | --label | --unpack-paste | --read-paste [codes] | --literal-groups MODE CMD ARG COND FUNC VAL VAR ARGV PAT FOR1 FOR2 CASE2 | --word-plan KIND [ARG ARGV ARGE VAR] | --tree-links | --paint-group ENDS COLOR [quoted] | --word-colors FIRST LAST BEGIN END | --word-match path|simple WORD|noglob WORD|expanded WORD | --quoted-word-match path|simple WORD|noglob WORD"
   " | --local-shadow NAME | --literal-readers NAME ... | --plan-handlers NAME ... | --confirm-prefix PREFIX | --pack-files | --layout-frame ARGS | --prepare-layout-tail | --shift-layout-rows | --skip-empty-parse-cells | --save-parse-tail"
   " | --dense-color-buffers | --write-color-range [full]"
 #ifndef BLE_FORWARD_ONLY_ARRAY

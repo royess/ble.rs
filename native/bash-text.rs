@@ -42,6 +42,40 @@ pub unsafe extern "C" fn ble_read_paste(
     if result.is_ok() { 0 } else { 2 }
 }
 
+// Only the successful, complete text-only form has a numeric header
+// followed immediately by a newline. "part" and "rest" stay with Bash.
+fn paste_fields(packet: &mut [u8]) -> Option<(&[u8], &[u8], &[u8])> {
+    const PREFIX: &[u8] = b"paste-raw-v2 ";
+    let split = packet.iter().position(|&b| b == b'\n')?;
+    let (header, body) = packet.split_at_mut(split + 1);
+    let raw = header.strip_prefix(PREFIX)?.strip_suffix(b"\n")?;
+    if raw.is_empty() || !raw.iter().all(|&b| b == b' ' || b.is_ascii_digit())
+        || body.last() != Some(&0x1e)
+    {
+        return None;
+    }
+    header[split] = 0;
+    *body.last_mut()? = 0;
+    Some((header, &header[PREFIX.len()..], body))
+}
+
+/// # Safety
+/// The caller owns an exclusive copy of a successful text-only packet,
+/// with len bytes. The callback copies all three fields synchronously.
+#[no_mangle]
+pub unsafe extern "C" fn ble_unpack_paste(
+    packet: *mut u8,
+    len: usize,
+    ctx: *mut std::ffi::c_void,
+    save: unsafe extern "C" fn(*mut std::ffi::c_void, *const c_char, *const c_char, *const c_char) -> bool,
+) -> bool {
+    // SAFETY: This is the private copy, never the live replay record.
+    let bytes = unsafe { std::slice::from_raw_parts_mut(packet, len) };
+    let Some((matched, raw, text)) = paste_fields(bytes) else { return false };
+    // SAFETY: All three slices end in NUL and remain live through save.
+    unsafe { save(ctx, matched.as_ptr().cast(), raw.as_ptr().cast(), text.as_ptr().cast()) }
+}
+
 /// Lay out a full paste, staging each cell in private Bash arrays.
 /// The caller discards all four tables if any insertion fails.
 ///
@@ -1186,6 +1220,23 @@ pub unsafe extern "C" fn ble_paint_changed_glyphs(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn full_paste_preserves_captures_and_trailing_controls() {
+        let mut packet = b"paste-raw-v2 10 30 27 91 50 48 49 126 \n\n\x1e\x1e".to_vec();
+        let (header, raw, text) = paste_fields(&mut packet).unwrap();
+        assert_eq!(header, b"paste-raw-v2 10 30 27 91 50 48 49 126 \0");
+        assert_eq!(raw, b"10 30 27 91 50 48 49 126 \0");
+        assert_eq!(text, b"\n\x1e\0");
+        for bad in [
+            "paste-raw-v2 1 part 32 32\n32 \n\x1e", "paste-raw-v2 1 rest 2 \na\x1e",
+            "paste-raw-v2 1 \nmissing", "paste-raw-v2 \n\x1e", "paste-raw-v2 1 ", "\n",
+        ] {
+            let mut copy = bad.as_bytes().to_vec();
+            assert!(paste_fields(&mut copy).is_none());
+            assert_eq!(copy, bad.as_bytes());
+        }
+    }
 
     #[test]
     fn template_queries_are_bounded_by_the_current_frame() {

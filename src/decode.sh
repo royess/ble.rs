@@ -665,7 +665,14 @@ function ble/decode/.read-terminal-paste {
       { [[ ${_ble_syntax_scope_status-} == ready ]] ||
         { [[ ${bleopt_highlight_syntax-} && ${_ble_syntax_lang-} == bash && ! ${bleopt_syntax_debug-} ]] &&
           ! builtin shopt -q localvar_inherit 2>/dev/null && ble/syntax/.enable-native-scope; }; }; then
-    builtin ble/builtin/visible-global --read-paste ${paste_codes:+codes} 2>/dev/null || status=$?
+    if builtin ble/builtin/visible-global --read-paste ${paste_codes:+codes} 2>/dev/null; then
+      if [[ ! $paste_codes ]] && builtin ble/builtin/visible-global --unpack-paste 2>/dev/null; then
+        ble_paste_raw=${BASH_REMATCH[1]}
+        return 0
+      fi
+    else
+      status=$?
+    fi
   fi
   local LC_ALL=C rex='^paste-raw-v2 ([0-9 ]+)'
   # An invalid or incomplete packet may already own terminal bytes. Only

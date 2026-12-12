@@ -1020,16 +1020,67 @@ fail:
 extern bool ble_tree_links(void *, int64_t, const char *(*)(void *, size_t, int64_t),
                            bool (*)(void *, int64_t, const char *));
 
-static int tree_links(WORD_LIST *args) {
+static int plan_tree(ARRAY **tables, long *length) {
   SHELL_VAR *size = var_lookup("iN", shell_variables);
-  SHELL_VAR *dst = var_lookup("_ble_local_index", shell_variables);
-  ARRAY *tables[6] = {copyable_array(var_lookup("_ble_syntax_tree", shell_variables))};
+  tables[0] = copyable_array(var_lookup("_ble_syntax_tree", shell_variables));
   long n;
-  if (args || echo_command_at_execute || function_trace_mode || debugging_mode ||
+  if (echo_command_at_execute || function_trace_mode || debugging_mode ||
       mark_modified_vars || unbound_vars_is_error || match_ignore_case ||
       !plain_setting("bleopt_native_backend", "auto") || !plain_setting("_ble_syntax_scope_status", "ready") ||
       !local_scalar(size) || !decimal_offset(size->value, &n) || n < 1 || n > 4194304 ||
-      !tables[0] || array_num_elements(tables[0]) != n || !empty_local_array(dst)) return 1;
+      !tables[0] || array_num_elements(tables[0]) != n) return 1;
+  *length = n;
+  return 0;
+}
+
+extern bool ble_word_plan(void *, int64_t, const char *, size_t, const char **,
+                          const char *(*)(void *, size_t, int64_t),
+                          bool (*)(void *, int64_t, const char *));
+
+static bool write_plan_cell(void *ctx, int64_t i, const char *value) {
+  ARRAY **tables = ctx;
+  /* Command references include slot zero for pending visits. The remaining
+     records belong to the data array. Indexed plans use just one array. */
+  int64_t n = array_num_elements(tables[0]);
+  if (tables[4] && i > n) return array_insert(tables[4], i - n - 1, (char *)value) >= 0;
+  return write_paint_cell(ctx, i, value);
+}
+
+static int word_plan(WORD_LIST *args) {
+  const char *kinds[5];
+  size_t count = 0;
+  for (; args; args = args->next) {
+    if (!args->word || count == 5) return 1;
+    kinds[count++] = args->word->word;
+  }
+  ARRAY *tables[6] = {0};
+  long n;
+  if ((count != 1 && count != 5) || plan_tree(tables, &n)) return 1;
+  int commands = count == 5;
+  SHELL_VAR *text = var_lookup(commands ? "_ble_syntax_text" : "text", shell_variables);
+  SHELL_VAR *dst = var_lookup(commands ? "__ble_command_refs" : "ble_highlight_indexed_words", shell_variables);
+  SHELL_VAR *data = commands ? var_lookup("__ble_command_data", shell_variables) : NULL;
+  if (!text || (text->attributes & ~att_local) || !text->value || text->dynamic_value || text->assign_func ||
+      !empty_local_array(dst) || (commands && !empty_local_array(data))) return 1;
+  tables[5] = array_create();
+  if (commands) tables[4] = array_create();
+  if (!tables[5] || (commands && !tables[4]) ||
+      !ble_word_plan(tables, n, text->value, count, kinds, read_paint_cell, write_plan_cell) ||
+      (commands && (array_num_elements(tables[5]) != n + 1 || !array_num_elements(tables[4])))) {
+    if (tables[5]) array_dispose(tables[5]);
+    if (tables[4]) array_dispose(tables[4]);
+    return 1;
+  }
+  install_cells(dst, tables[5]);
+  if (commands) install_cells(data, tables[4]);
+  return 0;
+}
+
+static int tree_links(WORD_LIST *args) {
+  SHELL_VAR *dst = var_lookup("_ble_local_index", shell_variables);
+  ARRAY *tables[6] = {0};
+  long n;
+  if (args || !empty_local_array(dst) || plan_tree(tables, &n)) return 1;
   tables[5] = array_create();
   if (!tables[5]) return 1;
   if (!ble_tree_links(tables, n, read_paint_cell, write_paint_cell) || array_num_elements(tables[5]) != 2) {
@@ -1708,6 +1759,7 @@ static int visible_global(WORD_LIST *args) {
   if (!strcmp(args->word->word, "--word-ifs")) return word_ifs(args->next);
   if (!strcmp(args->word->word, "--paint-group")) return paint_group(args->next);
   if (!strcmp(args->word->word, "--word-colors")) return word_colors(args->next);
+  if (!strcmp(args->word->word, "--word-plan")) return word_plan(args->next);
   if (!strcmp(args->word->word, "--tree-links")) return tree_links(args->next);
   if (!strcmp(args->word->word, "--plan-handlers")) return handlers_match(args->next, "_ble_syntax_plan_handler_defs");
   if (!strcmp(args->word->word, "--literal-readers"))
@@ -1780,6 +1832,7 @@ static char *doc[] = {"Succeed when NAME is a directly visible, ordinary global 
                       "--word-ifs accepts words needing only the default IFS declaration.",
                       "--paint-group ENDS COLOR fills pending word attributes in a literal group.",
                       "--word-colors FIRST LAST BEGIN END paints syntax words in the second color layer.",
+                      "--word-plan KIND [ARG ARGV ARGE VAR] stages indexed words or command records.",
                       "--tree-links indexes syntax nodes and forward sibling links in a local array.",
                       "--dense-color-buffers checks all five dense arrays used for cached painting.",
                       "--word-match path|simple WORD|noglob WORD|expanded WORD reuses compiled stock expressions during highlighting.",
@@ -1808,7 +1861,7 @@ struct builtin BLE_SCOPE_STRUCT = {
   " | --parse-slice delimiter|word|operand|completed | --parse-tail OFFSET|resumed | --parse-slice reference|operator | --same-source-word | --word-slice bounds|node"
 #endif
 #ifdef BLE_SCOPE_ARRAYS
-  " | --copy-cells SRC DST [SIZE [MAX_OLD_SIZE | BEGIN END COUNT]] | --template-queries saved|check|paint | --parameter-face NAME MODE | --quoted-literal | --word-value WORD | --word-defs [NAME ...] | --word-ifs [NAME ...] | --tree-links | --paint-group ENDS COLOR | --word-colors FIRST LAST BEGIN END | --word-match path|simple WORD|noglob WORD|expanded WORD | --quoted-word-match path|simple WORD|noglob WORD"
+  " | --copy-cells SRC DST [SIZE [MAX_OLD_SIZE | BEGIN END COUNT]] | --template-queries saved|check|paint | --parameter-face NAME MODE | --quoted-literal | --word-value WORD | --word-defs [NAME ...] | --word-ifs [NAME ...] | --word-plan KIND [ARG ARGV ARGE VAR] | --tree-links | --paint-group ENDS COLOR | --word-colors FIRST LAST BEGIN END | --word-match path|simple WORD|noglob WORD|expanded WORD | --quoted-word-match path|simple WORD|noglob WORD"
   " | --literal-readers NAME ... | --plan-handlers NAME ... | --confirm-prefix PREFIX | --pack-files | --layout-frame ARGS | --prepare-layout-tail | --shift-layout-rows | --skip-empty-parse-cells | --save-parse-tail"
   " | --dense-color-buffers | --write-color-range [full]"
 #ifndef BLE_FORWARD_ONLY_ARRAY

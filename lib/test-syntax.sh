@@ -259,7 +259,7 @@ fi
 (
   if (( _ble_bash >= 40400 )) &&
       { [[ $_ble_syntax_scope_status == ready ]] || ble/syntax/.enable-native-scope; }; then
-    ble/test/start-section 'ble/syntax/visible-global' 45
+    ble/test/start-section 'ble/syntax/visible-global' 46
     declare -g bletest_scope_value=global
     function scope-shadow {
       local bletest_scope_value
@@ -292,7 +292,7 @@ fi
       if builtin ble/builtin/visible-global --import-rows 2>/dev/null; then
         [[ $usage == *--import-rows* && $bletest_scope_help == *--import-rows* ]]
       else
-        for operation in --template-queries --parameter-face --word-ifs --word-defs --word-value --tree-links --paint-group --word-colors --import-rows --confirm-prefix --pack-files --copy-cells --dense-color-buffers --write-color-range --paint-changed-glyphs; do
+        for operation in --template-queries --parameter-face --word-ifs --word-defs --word-value --word-plan --tree-links --paint-group --word-colors --import-rows --confirm-prefix --pack-files --copy-cells --dense-color-buffers --write-color-range --paint-changed-glyphs; do
           [[ $usage != *"$operation"* && $bletest_scope_help != *"$operation"* ]] || return 1
         done
       fi
@@ -431,6 +431,40 @@ fi
       ble/test '(function ble/variable#load-user-state/variable:IFS { return 1; }; ! scope-word simple simple)'
     fi
     if [[ $bletest_scope_help == *--tree-links* ]] && builtin ble/builtin/visible-global --import-rows 2>/dev/null; then
+      function scope-word-plan {
+        local bleopt_native_backend=auto iN=6 text= _ble_syntax_text=$'a \'b\n\''
+        local -a _ble_syntax_tree=('2 1 -1 -1 d' '' '' '' '' '4 4 -1 5 -')
+        local -a __ble_command_refs=() __ble_command_data=() ble_highlight_indexed_words=()
+        builtin ble/builtin/visible-global --word-plan 2 4 5 6 7 &&
+          [[ ${#__ble_command_refs[@]} == 7 && ${__ble_command_refs[0]} == '6 ' &&
+             ${__ble_command_refs[1]} == '0 2 0' && ${__ble_command_refs[6]} == '0 2 1' &&
+             ${#__ble_command_data[@]} == 4 && ${__ble_command_data[0]} == '1:0 6:0 ' &&
+             ${__ble_command_data[1]} == a && ${__ble_command_data[2]} == "${_ble_syntax_text:2}" &&
+             ${__ble_command_data[3]} == 'end 3' ]] || return 1
+        __ble_command_refs=()
+        ! builtin ble/builtin/visible-global --word-plan 2 4 5 6 7 &&
+          [[ ${#__ble_command_refs[@]} == 0 && ${__ble_command_data[3]} == 'end 3' ]] || return 1
+        __ble_command_data=()
+        _ble_syntax_tree[5]='4 4 bad 5 -'
+        ! builtin ble/builtin/visible-global --word-plan 2 4 5 6 7 &&
+          [[ ${#__ble_command_refs[@]} == 0 && ${#__ble_command_data[@]} == 0 ]] || return 1
+        # A short run is valid but deliberately leaves the index empty.
+        _ble_syntax_tree=()
+        local j
+        for ((j=0;j<16;j++)); do
+          text+='[1]=2'
+          _ble_syntax_tree+=('' '' 'nd[ 3 -1 -1 -' '' '24 5 2 -1 -')
+          iN=${#text}
+          if ((j==14)); then
+            builtin ble/builtin/visible-global --word-plan 24 &&
+              [[ ${#ble_highlight_indexed_words[@]} == 0 ]] || return 1
+          fi
+        done
+        builtin ble/builtin/visible-global --word-plan 24 &&
+          [[ ${ble_highlight_indexed_words[0]} == '4 [1]=2' &&
+             ${ble_highlight_indexed_words[31]} == s3 && ${ble_highlight_indexed_words[32]} == 'end 32' ]]
+      }
+      ble/test 'scope-word-plan'
       function scope-tree-links {
         local bleopt_native_backend=auto iN=7
         local -a _ble_local_index=()

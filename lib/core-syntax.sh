@@ -9877,10 +9877,13 @@ function ble/highlight/layer:syntax/word/.update-attributes {
   fi
   local -a __ble_command_refs=() __ble_command_data=() __ble_command_checked=()
   if [[ $__ble_command_plan_safe ]]; then
-    IFS=$'\n' ble/util/assign/consume 'builtin printf "%s\0%s" "$_ble_syntax_text" "${_ble_syntax_tree[*]}" |
-      "$_ble_base/bin/ble-native" highlight commands "$iN" "$CTX_CMDI" "$CTX_ARGI" "$CTX_ARGVI" "$CTX_ARGEI" "$ATTR_VAR" 2>/dev/null' \
-      'builtin mapfile -n "$((iN+1))" -t -d "" __ble_command_refs && builtin mapfile -t -d "" __ble_command_data' &&
-      ((${#__ble_command_refs[@]}==iN+1 && ${#__ble_command_data[@]})) && [[ ${__ble_command_data[-1]} == "end $((${#__ble_command_data[@]}-1))" ]] || __ble_command_refs=()
+    if [[ ${_ble_syntax_scope_status-} != ready ]] ||
+        ! builtin ble/builtin/visible-global --word-plan "$CTX_CMDI" "$CTX_ARGI" "$CTX_ARGVI" "$CTX_ARGEI" "$ATTR_VAR" 2>/dev/null; then
+      IFS=$'\n' ble/util/assign/consume 'builtin printf "%s\0%s" "$_ble_syntax_text" "${_ble_syntax_tree[*]}" |
+        "$_ble_base/bin/ble-native" highlight commands "$iN" "$CTX_CMDI" "$CTX_ARGI" "$CTX_ARGVI" "$CTX_ARGEI" "$ATTR_VAR" 2>/dev/null' \
+        'builtin mapfile -n "$((iN+1))" -t -d "" __ble_command_refs && builtin mapfile -t -d "" __ble_command_data' &&
+        ((${#__ble_command_refs[@]}==iN+1 && ${#__ble_command_data[@]})) && [[ ${__ble_command_data[-1]} == "end $((${#__ble_command_data[@]}-1))" ]] || __ble_command_refs=()
+    fi
     # Stock painters only consume pending nodes. Recheck their live
     # attributes since an earlier command can paint several at once.
     # Indexed literals need the original ordinals. Older helpers leave
@@ -9964,11 +9967,14 @@ function ble/highlight/layer:syntax/update-word-table {
   local -a ble_highlight_indexed_words=()
   if [[ $ble_highlight_native_tree && $- != *[ux]* && $text == *'['*']'*'='* ]] &&
       ((${#ble_highlight_tree_ends[@]}>=32)); then
-    IFS=$'\n' ble/util/assign/consume 'builtin printf "%s\0%s" "$text" "${_ble_syntax_tree[*]}" |
-      "$_ble_base/bin/ble-native" highlight indexed-words "$iN" "$CTX_VALI" 2>/dev/null' \
-      'builtin mapfile -t -d "" ble_highlight_indexed_words' &&
-      ((${#ble_highlight_indexed_words[@]}==${#ble_highlight_tree_ends[@]}+1)) &&
-      [[ ${ble_highlight_indexed_words[-1]} == "end ${#ble_highlight_tree_ends[@]}" ]] || ble_highlight_indexed_words=()
+    if [[ ${_ble_syntax_scope_status-} != ready ]] ||
+        ! builtin ble/builtin/visible-global --word-plan "$CTX_VALI" 2>/dev/null; then
+      IFS=$'\n' ble/util/assign/consume 'builtin printf "%s\0%s" "$text" "${_ble_syntax_tree[*]}" |
+        "$_ble_base/bin/ble-native" highlight indexed-words "$iN" "$CTX_VALI" 2>/dev/null' \
+        'builtin mapfile -t -d "" ble_highlight_indexed_words' &&
+        ((${#ble_highlight_indexed_words[@]}==${#ble_highlight_tree_ends[@]}+1)) &&
+        [[ ${ble_highlight_indexed_words[-1]} == "end ${#ble_highlight_tree_ends[@]}" ]] || ble_highlight_indexed_words=()
+    fi
   fi
   ble/highlight/layer:syntax/word/.update-attributes
 

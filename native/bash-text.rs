@@ -12,6 +12,8 @@ mod transition_rows;
 mod word_colors;
 #[path = "src/tree_links.rs"]
 mod tree_links;
+#[path = "src/word_plan.rs"]
+mod word_plan;
 
 #[path = "src/layout.rs"]
 #[allow(dead_code)] // The standalone width planner also uses this module.
@@ -648,6 +650,59 @@ pub unsafe extern "C" fn ble_paint_group(
         buffer.push(0);
         // No borrow of the old cell survives the overwrite.
         if !unsafe { write(ctx, pos, buffer.as_ptr().cast()) } {
+            return false;
+        }
+    }
+    true
+}
+
+/// Read live tree cells and stage the same records as the CLI. A valid
+/// indexed scan with too few matches succeeds with an empty destination.
+///
+/// # Safety
+/// The adapter holds the text, kind strings and tree cells stable during
+/// the call. The writer copies each record into separate staging arrays.
+#[no_mangle]
+pub unsafe extern "C" fn ble_word_plan(
+    ctx: *mut std::ffi::c_void,
+    len: i64,
+    text: *const c_char,
+    argc: usize,
+    argv: *const *const c_char,
+    read: ReadCell,
+    write: WriteCell,
+) -> bool {
+    if !(1..=4_194_304).contains(&len) || text.is_null() || argv.is_null() || !matches!(argc, 1 | 5) {
+        return false;
+    }
+    let Ok(text) = unsafe { CStr::from_ptr(text) }.to_str() else { return false };
+    let mut kinds = Vec::with_capacity(argc);
+    for &arg in unsafe { std::slice::from_raw_parts(argv, argc) } {
+        if arg.is_null() {
+            return false;
+        }
+        let Ok(kind) = unsafe { CStr::from_ptr(arg) }.to_str() else { return false };
+        if kind.is_empty() || !kind.bytes().all(|b| b.is_ascii_digit()) {
+            return false;
+        }
+        kinds.push(kind);
+    }
+    let tables = PaintTables { ctx, read, write };
+    let cells = tables.tree_cells(len);
+    let mut rows = Vec::new();
+    if argc == 1 {
+        let cells: Vec<_> = cells.collect();
+        match word_plan::indexed_words(text, &cells, len as usize, kinds[0], &mut rows) {
+            Ok(false) => return true,
+            Err(_) => return false,
+            Ok(true) => {}
+        }
+    } else if word_plan::command_data(text, cells, len as usize, &kinds, &mut rows).is_err() {
+        return false;
+    }
+    for (i, row) in rows.split_inclusive(|b| *b == 0).enumerate() {
+        // SAFETY: Each complete record ends in NUL and the writer copies it.
+        if row.last() != Some(&0) || !unsafe { write(ctx, i as i64, row.as_ptr().cast()) } {
             return false;
         }
     }

@@ -332,7 +332,51 @@ static int shift_layout_rows(WORD_LIST *args) {
   return 0;
 }
 
-static int quoted_word_match(WORD_LIST *args) {
+/* Keep the POSIX engine used by Bash, including its subexpression
+   selection rules. Rust only admits known word expressions. */
+extern uint32_t ble_word_regex_slot(const char *);
+static struct word_regex {
+  char *pattern;
+  char ctype[16], collate[16];
+  regex_t regex;
+} word_regexes[4];
+
+static void clear_word_regex(struct word_regex *entry) {
+  if (entry->pattern) {
+    regfree(&entry->regex);
+    free(entry->pattern);
+    entry->pattern = NULL;
+  }
+}
+
+__attribute__((destructor)) static void free_word_regexes(void) {
+  for (size_t i = 0; i < sizeof(word_regexes)/sizeof(*word_regexes); ++i)
+    clear_word_regex(&word_regexes[i]);
+}
+
+static regex_t *cached_word_regex(const char *pattern, const char *collate) {
+  uint32_t slot = ble_word_regex_slot(pattern);
+  if (!slot || slot > sizeof(word_regexes)/sizeof(*word_regexes)) return NULL;
+  struct word_regex *entry = &word_regexes[slot - 1];
+  char collation[sizeof(entry->collate)];
+  if (strlen(collate) >= sizeof(collation)) return NULL;
+  strcpy(collation, collate);
+  const char *ctype = setlocale(LC_CTYPE, NULL);
+  if (!ctype || strlen(ctype) >= sizeof(entry->ctype)) return NULL;
+  if (entry->pattern && !strcmp(entry->pattern, pattern) &&
+      !strcmp(entry->ctype, ctype) && !strcmp(entry->collate, collation))
+    return &entry->regex;
+  clear_word_regex(entry);
+  char *copy = strdup(pattern);
+  if (!copy) return NULL;
+  if (regcomp(&entry->regex, copy, REG_EXTENDED)) { free(copy); return NULL; }
+  strcpy(entry->ctype, ctype);
+  strcpy(entry->collate, collation);
+  entry->pattern = copy;
+  return &entry->regex;
+}
+
+static int word_match(WORD_LIST *args, int cached) {
   if (!args || !args->word || mark_modified_vars || echo_command_at_execute || function_trace_mode ||
       debugging_mode || unbound_vars_is_error || match_ignore_case || glob_ignore_case || shell_compatibility_level < 44 ||
       !plain_setting("bleopt_native_backend", "auto") || !plain_setting("_ble_syntax_scope_status", "ready"))
@@ -359,6 +403,7 @@ static int quoted_word_match(WORD_LIST *args) {
     if (!args->next || !args->next->word || args->next->next) return 1;
     if (!strcmp(name, "simple")) name = "_ble_syntax_bash_simple_rex_word";
     else if (!strcmp(name, "noglob")) name = "_ble_syntax_bash_simple_rex_noglob_word1";
+    else if (cached && !strcmp(name, "expanded")) name = "_ble_syntax_bash_simple_rex_noglob_word2";
     else return 1;
     word = args->next->word->word;
     pattern = var_lookup(name, shell_variables);
@@ -366,17 +411,28 @@ static int quoted_word_match(WORD_LIST *args) {
         (pattern->attributes & ~(att_local | att_exported | att_readonly))) return 1;
   }
   char sample[9];
-  const char *subject = ble_quoted_match_subject(word, pattern->value, sample);
-  if (!subject) return 1;
-  regex_t regex;
-  if (regcomp(&regex, pattern->value, REG_EXTENDED)) return 1;
+  const char *subject = word;
+  regex_t temporary, *regex;
+  if (cached) {
+    if (strlen(word) > 4096) return 1;
+    regex = cached_word_regex(pattern->value, collate);
+    if (!regex) return 1;
+  } else {
+    subject = ble_quoted_match_subject(word, pattern->value, sample);
+    if (!subject || regcomp(&temporary, pattern->value, REG_EXTENDED)) return 1;
+    regex = &temporary;
+  }
   regmatch_t groups[10];
-  size_t count = regex.re_nsub + 1;
-  int matched = count <= sizeof(groups)/sizeof(*groups) &&
-    !regexec(&regex, subject, count, groups, 0) &&
-    groups[0].rm_so == 0 && (size_t)groups[0].rm_eo == strlen(subject);
-  regfree(&regex);
-  if (!matched) return 1;
+  size_t count = regex->re_nsub + 1;
+  int rc = count <= sizeof(groups)/sizeof(*groups)
+    ? regexec(regex, subject, count, groups, 0) : REG_ESPACE;
+  if (!cached) regfree(regex);
+  if (cached && rc == REG_NOMATCH) {
+    array_flush(array_cell(dest));
+    INVALIDATE_EXPORTSTR(dest);
+    return 3; /* definitive negative, distinct from unsupported */
+  }
+  if (rc || (!cached && (groups[0].rm_so || (size_t)groups[0].rm_eo != strlen(subject)))) return 1;
 
   /* Stage the complete result before replacing the live array. Unmatched
      groups are present with an empty value, just as in [[ WORD =~ ERE ]]. */
@@ -384,8 +440,8 @@ static int quoted_word_match(WORD_LIST *args) {
   if (!copy) return 1;
   ARRAY *result = array_create();
   if (!result) { free(copy); return 1; }
-  int ok = array_insert(result, 0, word) == 0;
-  for (size_t k = 1; ok && k < count; ++k) {
+  int ok = cached || array_insert(result, 0, word) == 0;
+  for (size_t k = cached ? 0 : 1; ok && k < count; ++k) {
     regoff_t start = groups[k].rm_so, end = groups[k].rm_eo;
     if (k == 1 && subject == sample) {
       ok = array_insert(result, k, word) == 0;
@@ -1385,7 +1441,8 @@ static int visible_global(WORD_LIST *args) {
   if (!strcmp(args->word->word, "--pack-files")) return pack_files(args->next);
   if (!strcmp(args->word->word, "--prepare-layout-tail")) return prepare_layout_tail(args->next);
   if (!strcmp(args->word->word, "--shift-layout-rows")) return shift_layout_rows(args->next);
-  if (!strcmp(args->word->word, "--quoted-word-match")) return quoted_word_match(args->next);
+  if (!strcmp(args->word->word, "--quoted-word-match")) return word_match(args->next, 0);
+  if (!strcmp(args->word->word, "--word-match")) return word_match(args->next, 1);
   if (!strcmp(args->word->word, "--skip-empty-parse-cells")) return skip_empty_parse_cells(args->next);
   if (!strcmp(args->word->word, "--save-parse-tail")) return save_parse_tail(args->next);
   if (!strcmp(args->word->word, "--copy-cells")) return copy_cells(args->next);
@@ -1442,6 +1499,7 @@ static char *doc[] = {"Succeed when NAME is a directly visible, ordinary global 
                       "--word-ifs accepts words needing only the default IFS declaration.",
                       "--tree-links indexes syntax nodes and forward sibling links in a local array.",
                       "--dense-color-buffers checks all five dense arrays used for cached painting.",
+                      "--word-match path|simple WORD|noglob WORD|expanded WORD reuses compiled stock expressions during highlighting.",
                       "--quoted-word-match path|simple WORD|noglob WORD matches standard EREs on long literals.",
                       "--skip-empty-parse-cells skips empty parser rows before the next live callback.",
                       "--save-parse-tail saves the unchanged suffix of the parser tables.",
@@ -1467,7 +1525,7 @@ struct builtin BLE_SCOPE_STRUCT = {
   " | --parse-slice delimiter|word|operand|completed | --parse-tail OFFSET|resumed | --parse-slice reference|operator | --same-source-word | --word-slice bounds|node"
 #endif
 #ifdef BLE_SCOPE_ARRAYS
-  " | --copy-cells SRC DST [SIZE [MAX_OLD_SIZE | BEGIN END COUNT]] | --parameter-face NAME MODE | --word-value WORD | --word-ifs [NAME ...] | --tree-links | --quoted-word-match path|simple WORD|noglob WORD"
+  " | --copy-cells SRC DST [SIZE [MAX_OLD_SIZE | BEGIN END COUNT]] | --parameter-face NAME MODE | --word-value WORD | --word-ifs [NAME ...] | --tree-links | --word-match path|simple WORD|noglob WORD|expanded WORD | --quoted-word-match path|simple WORD|noglob WORD"
   " | --plan-handlers NAME ... | --confirm-prefix PREFIX | --pack-files | --prepare-layout-tail | --shift-layout-rows | --skip-empty-parse-cells | --save-parse-tail"
   " | --dense-color-buffers | --write-color-range [full]"
 #ifndef BLE_FORWARD_ONLY_ARRAY

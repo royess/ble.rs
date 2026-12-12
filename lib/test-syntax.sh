@@ -259,7 +259,7 @@ fi
 (
   if (( _ble_bash >= 40400 )) &&
       { [[ $_ble_syntax_scope_status == ready ]] || ble/syntax/.enable-native-scope; }; then
-    ble/test/start-section 'ble/syntax/visible-global' 39
+    ble/test/start-section 'ble/syntax/visible-global' 40
     declare -g bletest_scope_value=global
     function scope-shadow {
       local bletest_scope_value
@@ -389,6 +389,40 @@ fi
         ! builtin ble/builtin/visible-global --tree-links && ((${#_ble_local_index[@]}==0))
       }
       ble/test 'scope-tree-links'
+    fi
+    if [[ $bletest_scope_help == *--word-match* ]] && builtin ble/builtin/visible-global --import-rows 2>/dev/null; then
+      scope-word-match() (
+        local seed_rex='(seed)' bleopt_native_backend=auto LC_ALL=C expected status actual word mode rex tail rex_element
+        local -a args
+        ble/syntax:bash/simple-word/get-rex_element /
+        for mode in simple noglob expanded path path; do
+          case $mode in
+          (simple) rex=$_ble_syntax_bash_simple_rex_word ;;
+          (noglob) rex=$_ble_syntax_bash_simple_rex_noglob_word1 ;;
+          (expanded) rex=$_ble_syntax_bash_simple_rex_noglob_word2 ;;
+          (path)
+            if [[ $rex == *'|^/' ]]; then
+              rex='^'$rex_element'[/]?|^[/]'
+            else
+              rex='^'$rex_element'/?|^/'
+            fi ;;
+          esac
+          for word in 'abc' '"$x"' '$var' 'a/${b}/c' 'a*' "'界'" '' 'a b' "'open"; do
+            if [[ $word =~ $rex ]]; then status=0; else status=3; fi
+            expected=$(builtin declare -p BASH_REMATCH)
+            [[ seed =~ $seed_rex ]]
+            args=("$mode" "$word")
+            if [[ $mode == path ]]; then tail=$word args=(path); fi
+            actual=0
+            builtin ble/builtin/visible-global --word-match "${args[@]}" || actual=$?
+            ((actual==status)) && builtin test "$(builtin declare -p BASH_REMATCH)" = "$expected" || return 1
+          done
+        done
+        local _ble_syntax_bash_simple_rex_word='^(.+)$'
+        [[ seed =~ $seed_rex ]] && ! builtin ble/builtin/visible-global --word-match simple abc &&
+          builtin test "${BASH_REMATCH[1]}" = seed
+      )
+      ble/test 'scope-word-match'
     fi
     if [[ $bletest_scope_help == *--quoted-word-match* ]] && builtin ble/builtin/visible-global --import-rows 2>/dev/null; then
       scope-quoted-word-match() (

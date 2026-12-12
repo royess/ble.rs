@@ -144,38 +144,47 @@ pub unsafe extern "C" fn ble_shifted_position(
 // Match exactly the standard is-simple, is-simple-noglob and slash-component
 // expressions built by simple-word/update and get-rex_element. A replacement
 // expression can capture an earlier token, even when it accepts the same word.
-fn standard_word_regex(pattern: &[u8]) -> bool {
+fn word_regex_slot(pattern: &[u8]) -> Option<u32> {
     const QUOTED: &[u8] = br#"^(\\.|'[^']*'|\$'([^'\]|\\.)*'|\$?"([^$"`\!]|\\.|"#;
     const PARAM: &[u8] = br#"\$([-*@#?$!0_]|[1-9][0-9]*|[_a-zA-Z][_a-zA-Z0-9]*)|\$\{(#?[-*@#?$!0]|[#!]?([1-9][0-9]*|[_a-zA-Z][_a-zA-Z0-9]*))\}"#;
     const SPECIAL: &[u8] = b" \t\n;|&()<>$\"`\\'^!]";
-    let Some(rest) = pattern
+    let rest = pattern
         .strip_prefix(QUOTED)
         .and_then(|p| p.strip_prefix(PARAM))
-        .and_then(|p| p.strip_prefix(br#")*"|"#))
-    else {
-        return false;
-    };
+        .and_then(|p| p.strip_prefix(br#")*"|"#))?;
     if let Some(end) = rest
         .strip_prefix(b"[^[?*")
         .and_then(|p| p.strip_prefix(SPECIAL))
     {
-        return end == b")+$";
+        return (end == b")+$").then_some(1);
     }
-    let Some(class) = rest
-        .strip_prefix(PARAM)
-        .and_then(|p| p.strip_prefix(br"|\[[!^]|[^"))
-    else {
-        return false;
-    };
-    if let Some(end) = class.strip_prefix(SPECIAL) {
-        return end == b")+$";
+    let tail = rest.strip_prefix(PARAM)?;
+    if tail.strip_prefix(b"|[^[?*").and_then(|p| p.strip_suffix(b")+$")) == Some(SPECIAL) {
+        return Some(2);
     }
-    matches!(
-        class
-            .strip_prefix(b"/")
-            .and_then(|p| p.strip_prefix(SPECIAL)),
-        Some(b")+/?|^/" | b")+[/]?|^[/]")
-    )
+    let class = tail.strip_prefix(br"|\[[!^]|[^")?;
+    if class.strip_prefix(SPECIAL) == Some(b")+$") {
+        return Some(3);
+    }
+    match class.strip_prefix(b"/")?.strip_prefix(SPECIAL)? {
+        b")+/?|^/" | b")+[/]?|^[/]" => Some(4),
+        _ => None,
+    }
+}
+
+fn standard_word_regex(pattern: &[u8]) -> bool {
+    matches!(word_regex_slot(pattern), Some(1 | 3 | 4))
+}
+
+/// Reserve one bounded cache slot per supported stock grammar.
+/// Zero requests the original Bash matcher.
+///
+/// # Safety
+/// The caller retains the NUL-terminated expression for this call.
+#[no_mangle]
+pub unsafe extern "C" fn ble_word_regex_slot(pattern: *const c_char) -> u32 {
+    // SAFETY: The adapter passes a live argument owned by Bash.
+    word_regex_slot(unsafe { CStr::from_ptr(pattern) }.to_bytes()).unwrap_or(0)
 }
 
 // In these repeated expressions group one is the last token, and the nested

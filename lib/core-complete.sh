@@ -320,12 +320,27 @@ function ble/complete/menu/.file-page {
     ((measured<=1024&&measured<=count&&visible<=measured&&measured<=visible+1)) || return 1
 
   local i k g sgr item esc1 ACTION=file CAND DATA=
+  local plain_dirs= def
+  if [[ ! $bleopt_filename_ls_colors && $OSTYPE == linux* ]] &&
+      ((!${#_ble_util_slow_path[@]})) &&
+      ble/util/assign def 'builtin declare -pf -- ble/util/is-slow-path' &&
+      builtin test "$def" = "$_ble_util_stock_slow_path"; then
+    plain_dirs=1
+  fi
   for ((i=0,k=2;i<measured;i++,k+=5)); do
     ble/complete/menu#check-cancel && return 148
     CAND=${plan[k]} item=${menu_items[i]} g=0
-    ble/complete/action:file/init-menu-item
-    ble/color/g2sgr "$g"; sgr=$ret
-    ble/color/g2sgr "$((g^_ble_color_gflags_Revert))"
+    # Preserve special file faces and symlink handling. A plain directory
+    # needs just the current directory face, even in a custom theme.
+    if [[ $plain_dirs && $CAND != */ && -d $CAND && ! -h $CAND && ! -k $CAND ]]; then
+      ble/syntax/attr2g "$_ble_attr_FILE_DIR"
+      [[ $g ]] || { ble/color/face2g filename_warning; g=$ret; }
+    else
+      ble/complete/action:file/init-menu-item
+    fi
+    sgr=${_ble_color_g2sgr[g]}
+    [[ $sgr ]] || { ble/color/g2sgr "$g"; sgr=$ret; }
+    [[ ${_ble_color_g2sgr[g^_ble_color_gflags_Revert]} ]] || ble/color/g2sgr "$((g^_ble_color_gflags_Revert))"
     esc1=$sgr${plan[k+1]}$_ble_term_sgr0
     rendered[i]=$esc1
     _ble_complete_menu_style_measure[i]=${plan[k+2]}${#esc1}:$item$esc1
@@ -3305,6 +3320,72 @@ function ble/complete/source:file/generate {
   ble/complete/util/eval-pathname-expansion "$pattern" "$opts"
 }
 
+# The worker transfers names, literal insertions and file packs only after
+# validating the complete directory. Reject incomplete or extra records.
+function ble/complete/source:file/.read-directory {
+  local tag n end extra
+  IFS= builtin read -r -d '' tag && IFS= builtin read -r -d '' n &&
+    [[ $n && $n != *[!0123456789]* && $n != 0?* && ${#n} -le 8 ]] || return 1
+  case $tag in
+  (names-v1)
+    names_only=1
+    ((n==0)) || { builtin mapfile -d '' -t -n "$n" cands && ((${#cands[@]}==n)); } || return 1 ;;
+  (files-v1)
+    ((n>=500)) &&
+      builtin mapfile -d '' -t -n "$n" cand_cand && ((${#cand_cand[@]}==n)) &&
+      builtin mapfile -d '' -t -n "$n" cand_word && ((${#cand_word[@]}==n)) &&
+      builtin mapfile -d '' -t -n "$n" cand_pack && ((${#cand_pack[@]}==n)) || return 1 ;;
+  (*) return 1 ;;
+  esac
+  IFS= builtin read -r -d '' end && [[ $end == end-"$tag" ]] &&
+    ! IFS= builtin read -r -d '' extra && [[ ! $extra ]]
+}
+
+# Only an unquoted, unfiltered directory with byte ordering can bypass
+# shell expansion. Retain the existing worker for subclasses and hooks.
+function ble/complete/source:file/.directory {
+  ! shopt -q nocasematch && ! shopt -q extdebug && ! shopt -q failglob &&
+    [[ $comps_flags == v && $COMPS == "$COMPV" && $COMP_PREFIX == "$COMPV" &&
+     ! $FIGNORE && ! $GLOBIGNORE && ! ${GLOBSORT+set} && ! $bleopt_complete_limit &&
+     ! $flag_force_fignore && ${LC_ALL:-$LC_COLLATE} == C &&
+     :$comp_type: == *:match-hidden:* && :$comp_type: != *:[imaA]:* &&
+     :$comp_type: != *:auto:* && :$comp_type: != *:auto_menu:* && :$comp_type: != *:sync:* &&
+     $cand_count == 0 && ${cand_cand@a} == a && ${cand_word@a} == a && ${cand_pack@a} == a ]] &&
+    ((!${#cand_cand[@]}&&!${#cand_word[@]}&&!${#cand_pack[@]})) || return 1
+  local def traps
+  ble/util/assign traps 'builtin trap -p DEBUG RETURN ERR CHLD' && [[ ! $traps ]] &&
+    ble/util/assign def 'builtin declare -pf -- "${_ble_complete_directory_procs[@]}"' &&
+    builtin test "$def" = "$_ble_complete_stock_directory" || return 1
+  local names_only= dir=$COMPV mode=files pattern=$COMPV'*'
+  [[ $opts == directory: ]] && mode=dirs pattern=$pattern/
+  ! ble/util/is-slow-glob "$pattern" && ble/complete/.stock-batch-poll || return 1
+  local -a cands=()
+  local "${_ble_complete_yield_varnames[@]/%/=}"
+  ble/complete/cand/yield.initialize file
+  ble/complete/action/quote-insert.batch/.literal-files || return 1
+  local _ble_local_tmpfile; ble/util/assign/mktmp
+  local cmd='exec "$_ble_base/bin/ble-native" complete directory "$mode" "$dir" 2>/dev/null'
+  ble/util/conditional-sync "$cmd" "" "" progressive-weight >| "$_ble_local_tmpfile"
+  local status=$?
+  if ((status==148)) || ble/complete/check-cancel; then
+    status=148
+  elif ((status==0)); then
+    ble/complete/source:file/.read-directory < "$_ble_local_tmpfile"; status=$?
+    ble/complete/check-cancel && status=148
+    if ((status)); then
+      cand_cand=() cand_word=() cand_pack=()
+    elif [[ $names_only ]]; then
+      local flag_source_filter=1
+      ble/complete/cand/yield.batch file; status=$?
+    else
+      ((cand_count=${#cand_pack[@]},cand_iloop+=cand_count))
+      [[ $_ble_syntax_scope_status == ready ]] || ble/syntax/.enable-native-scope || :
+    fi
+  fi
+  ble/util/assign/rmtmp
+  return "$status"
+}
+
 ## @fn ble/complete/source:file opts
 ##   @param[in,opt] opts
 ##     @opt directory
@@ -3336,6 +3417,14 @@ function ble/complete/source:file {
 
   ble/complete/source:tilde; local ext=$?
   ((ext==148||ext==0)) && return "$ext"
+
+  if ((_ble_bash>=40400)) && [[ $- != *[aefuTx]* && $bleopt_native_backend == auto && $COMPV == */ &&
+      $COMPV != *[!abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_./-]* &&
+      $COMPV != *//* && $OSTYPE == linux* &&
+      ( ! $opts || $opts == directory: ) && -x $_ble_base/bin/ble-native ]]; then
+    ble/complete/source:file/.directory; ext=$?
+    ((ext==0||ext==148)) && return "$ext"
+  fi
 
   local -a candidates=()
   local ret pathgen_opts=limit
@@ -7688,6 +7777,12 @@ function ble/complete/.common-prefix-bound {
     # A byte prefix ending inside an invalid multibyte sequence needs
     # the existing encoding-aware prefix path.
     [[ $prefix != *[!$'\001'-$'\177']* ]] || return 1
+    if [[ ${_ble_syntax_scope_status-} == ready ]] &&
+        ble/syntax/parse/.can-use-operation '--confirm-prefix PREFIX' &&
+        builtin ble/builtin/visible-global --confirm-prefix "$prefix"; then
+      native_prefix=("$prefix")
+      return 0
+    fi
     local all="${cand_word[*]}" trimmed="${cand_word[*]#"$prefix"}"
     ((${#all}-${#trimmed}==${#prefix}*${#cand_word[@]})) || return 1
   fi
@@ -11359,6 +11454,14 @@ function ble/cmdinfo/complete:dirs {
 }
 
 if ((_ble_bash>=40400)); then
+  _ble_complete_directory_procs=(
+    ble/complete/source:file/generate ble/complete/source:file/.construct-pathname-pattern
+    ble/complete/util/eval-pathname-expansion ble/complete/util/eval-pathname-expansion/.print-def
+    ble/complete/source/test-limit ble/complete/cand/yield-filenames
+    ble/complete/cand/yield.initialize ble/complete/cand/yield.batch
+    ble/complete/action:file/initialize.batch ble/complete/action/quote-insert.initialize
+    ble/complete/action/quote-insert.batch ble/complete/action/quote-insert.batch/.literal-files)
+  ble/util/assign _ble_complete_stock_directory 'builtin declare -pf -- "${_ble_complete_directory_procs[@]}"'
   _ble_complete_file_render_procs=(
     ble/complete/menu-style:align/construct/.measure-candidates-in-page ble/complete/menu/.render-file
     ble/complete/menu#render-item ble/complete/menu-complete.class/render-item

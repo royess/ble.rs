@@ -3,7 +3,7 @@
 ble-import lib/core-complete
 ble-import lib/core-test
 
-ble/test/start-section 'ble/complete' 30
+ble/test/start-section 'ble/complete' 34
 
 (
   ## @fn _collect
@@ -175,6 +175,34 @@ ble/test/start-section 'ble/complete' 30
   ble/test 'test_cols=12 test_lines=2 menu_style=align-nowrap bleopt_menu_align_min=4 compare-page'
   function ble/complete/candidates/filter:head/match { ret=(0 1); }
   ble/test 'compare-page'
+)
+
+(
+  ble/test/chdir || exit
+  ble/bin/mkdir -p scan/a scan/a- scan/a. scan/.hidden
+  for ((i=0;i<500;i++)); do > "scan/file$i"; done
+  function directory-result {
+    local LC_ALL=C ble_decode_char_sync=1 bleopt_native_backend=$1
+    local comp_type=match-hidden comps_flags=v COMPS=scan/ COMPV=scan/ COMP_PREFIX= comps_fixed=
+    local cand_count=0 cand_iloop=0 cand_limit_reached= bleopt_complete_limit=${3-}
+    local -a cand_cand=() cand_word=() cand_pack=()
+    ble/complete/source:file "$2"
+    printf '%s\n' "$? $cand_limit_reached $cand_count $cand_iloop"
+    declare -p cand_cand cand_word cand_pack
+  }
+  function compare-directory {
+    local expected actual
+    expected=$(directory-result bash "$@") && actual=$(directory-result auto "$@") &&
+      [[ $actual == "$expected" ]]
+  }
+  ble/test 'compare-directory'
+  ble/test 'compare-directory directory:'
+  ble/test 'compare-directory "" 50'
+  > 'scan/with space'
+  > $'scan/line\nbreak'
+  > scan/路
+  ble/test 'compare-directory'
+  ble/test/rmdir
 )
 
 ble/test/end-section

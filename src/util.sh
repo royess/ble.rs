@@ -4544,6 +4544,9 @@ function ble/util/is-slow-path {
   done
   return 1
 }
+if ((_ble_bash>=40400)); then
+  ble/util/assign _ble_util_stock_slow_path 'builtin declare -pf -- ble/util/is-slow-path'
+fi
 function ble/util/is-slow-directory {
   [[ ( $OSTYPE == cygwin || $OSTYPE == msys ) && $1 == // ]] && return 0
   local pattern

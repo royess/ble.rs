@@ -555,6 +555,21 @@ static int empty_local_array(SHELL_VAR *v) {
          array_num_elements(array_cell(v)) == 0;
 }
 
+/* Confirm the bound computed from the first and last insertion without
+   joining two copies of the whole array. Other sources need not be sorted. */
+static int confirm_prefix(WORD_LIST *args) {
+  if (!args || !args->word || args->next) return 1;
+  ARRAY *words = copyable_array(var_lookup("cand_word", shell_variables));
+  if (!words || !array_num_elements(words)) return 1;
+  const char *prefix = args->word->word;
+  size_t len = strlen(prefix);
+  for (long i = 0; i < array_num_elements(words); ++i) {
+    const char *word = array_reference(words, i);
+    if (!word || strncmp(word, prefix, len)) return 1;
+  }
+  return 0;
+}
+
 extern bool ble_pack_file(const char *, const char *, const char *, unsigned char *, size_t);
 
 /* No shell evaluation between reading the live inputs and installing all
@@ -1093,6 +1108,7 @@ static int visible_global(WORD_LIST *args) {
 
 #ifdef BLE_SCOPE_TEXT
 #ifdef BLE_SCOPE_ARRAYS
+  if (!strcmp(args->word->word, "--confirm-prefix")) return confirm_prefix(args->next);
   if (!strcmp(args->word->word, "--pack-files")) return pack_files(args->next);
   if (!strcmp(args->word->word, "--prepare-layout-tail")) return prepare_layout_tail(args->next);
   if (!strcmp(args->word->word, "--shift-layout-rows")) return shift_layout_rows(args->next);
@@ -1134,6 +1150,7 @@ static char *doc[] = {"Succeed when NAME is a directly visible, ordinary global 
                       "--word-slice bounds|node copies a UTF-8 word for the active syntax highlighter.",
 #endif
 #ifdef BLE_SCOPE_ARRAYS
+                      "--confirm-prefix PREFIX checks every live completion insertion.",
                       "--pack-files packs live UTF-8 file completion rows into empty local arrays.",
                       "--prepare-layout-tail saves positions and shifts the cached positions and glyphs after an edit.",
                       "--shift-layout-rows translates a dense suffix of canonical screen positions.",
@@ -1160,7 +1177,7 @@ struct builtin BLE_SCOPE_STRUCT = {
 #endif
 #ifdef BLE_SCOPE_ARRAYS
   " | --copy-cells SRC DST [SIZE [MAX_OLD_SIZE | BEGIN END COUNT]] | --quoted-word-match path|simple WORD|noglob WORD"
-  " | --pack-files | --prepare-layout-tail | --shift-layout-rows | --skip-empty-parse-cells | --save-parse-tail"
+  " | --confirm-prefix PREFIX | --pack-files | --prepare-layout-tail | --shift-layout-rows | --skip-empty-parse-cells | --save-parse-tail"
   " | --dense-color-buffers | --write-color-range [full] | --paint-cached | --paint-changed-glyphs"
   " | --clear-word-colors ARRAY BEGIN END | --splice-cells BEGIN OLD_END NEW_END ARRAY [LENGTH]"
   " | --import-rows [OFFSET COUNT REGEX REGEX REGEX]"

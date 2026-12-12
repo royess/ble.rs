@@ -106,7 +106,87 @@ fn pack_rows(input: &[u8], utf8: bool, framed: bool, out: &mut impl Write) -> io
     Ok(())
 }
 
+// A plain directory in byte collation can be enumerated and packed in
+// one worker. Anything requiring shell quoting stays with the shell.
+fn directory(path: &str, dirs_only: bool, out: &mut impl Write) -> io::Result<()> {
+    fn plain(s: &str) -> bool {
+        s.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"_./-".contains(&b))
+    }
+    if !path.ends_with('/') || !plain(path) {
+        return Err(invalid("expected a literal directory"));
+    }
+    let mut names = Vec::new();
+    let mut literal = true;
+    for entry in std::fs::read_dir(path)? {
+        let entry = entry?;
+        if dirs_only {
+            let kind = entry.file_type()?;
+            if !kind.is_dir() && !(kind.is_symlink() && entry.path().is_dir()) {
+                continue;
+            }
+        }
+        let name = entry
+            .file_name()
+            .into_string()
+            .map_err(|_| invalid("non-UTF8 filename"))?;
+        literal &= plain(&name);
+        let mut value = String::with_capacity(path.len() + name.len() + 1);
+        value.push_str(path);
+        value.push_str(&name);
+        // The directory glob is sorted before Bash strips its final slash.
+        if dirs_only {
+            value.push('/');
+        }
+        names.push(value);
+    }
+    write_directory(path, names, dirs_only, literal, out)
+}
+
+fn write_directory(
+    path: &str,
+    mut names: Vec<String>,
+    dirs_only: bool,
+    literal: bool,
+    out: &mut impl Write,
+) -> io::Result<()> {
+    names.sort_unstable();
+    if dirs_only {
+        for name in &mut names {
+            name.pop();
+        }
+    }
+    // For small lists and names needing escaping, send just the sorted
+    // names to the original Bash action instead of scanning twice.
+    let pack = literal && names.len() >= 500;
+    let tag = if pack { "files-v1" } else { "names-v1" };
+    write!(out, "{tag}\0{}\0", names.len())?;
+    let copies = if pack { 2 } else { 1 };
+    for _ in 0..copies {
+        for name in &names {
+            out.write_all(name.as_bytes())?;
+            out.write_all(&[0])?;
+        }
+    }
+    if pack {
+        let pairs = names.iter().map(|s| (s.as_bytes(), s.as_bytes()));
+        write_packs(b"file", b"", path.as_bytes(), pairs, false, out)?;
+    }
+    write!(out, "end-{tag}\0")
+}
+
 pub fn run(args: &[OsString]) -> io::Result<()> {
+    if let [op, mode, path] = args {
+        if op == "directory" && (mode == "files" || mode == "dirs") {
+            let mut out = BufWriter::new(io::stdout().lock());
+            directory(
+                path.to_str().ok_or_else(|| invalid("invalid path"))?,
+                mode == "dirs",
+                &mut out,
+            )?;
+            return out.flush();
+        }
+    }
     let [operation, mode] = args else {
         return Err(invalid("expected operation and encoding"));
     };
@@ -136,6 +216,37 @@ pub fn run(args: &[OsString]) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn directory_order_includes_the_glob_slash() {
+        let names = ["d/a/", "d/a-/", "d/.hidden/", "d/a./"].map(String::from);
+        let mut out = Vec::new();
+        write_directory("d/", names.into(), true, true, &mut out).unwrap();
+        assert_eq!(
+            out,
+            b"names-v1\x004\0d/.hidden\0d/a-\0d/a.\0d/a\0end-names-v1\0"
+        );
+    }
+
+    #[test]
+    fn directory_frames_keep_quoted_names_out_of_the_literal_packs() {
+        let mut names: Vec<_> = (0..500).rev().map(|n| format!("d/{n:03}")).collect();
+        let mut out = Vec::new();
+        write_directory("d/", names.clone(), false, true, &mut out).unwrap();
+        let fields: Vec<_> = out.split(|&b| b == 0).collect();
+        assert_eq!(fields.len(), 1504);
+        assert_eq!(fields[0], b"files-v1");
+        assert_eq!(fields[2], b"d/000");
+        assert_eq!(fields[501], b"d/499");
+        assert_eq!(&fields[2..502], &fields[502..1002]);
+        assert_eq!(fields[1002], b"file:5,5,2:d/000d/000");
+        assert_eq!(fields[1502], b"end-files-v1");
+        names.push("d/two\nlines".into());
+        out.clear();
+        write_directory("d/", names, false, false, &mut out).unwrap();
+        assert!(out.starts_with(b"names-v1\x00501\0"));
+        assert!(out.ends_with(b"d/two\nlines\0end-names-v1\0"));
+    }
 
     #[test]
     fn joined_rows_keep_empty_and_multiline_records() {

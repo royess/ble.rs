@@ -2059,7 +2059,8 @@ function ble/prompt/update/.has-prompt_command {
   [[ ${_ble_edit_PROMPT_COMMAND[*]} == *[!$_ble_term_IFS]* ]]
 }
 function ble/prompt/update/.eval-prompt_command {
-  ((${#PROMPT_COMMAND[@]})) || return 0
+  # Bash 4.4 with nounset rejects the array length of a scalar prompt hook.
+  [[ ${PROMPT_COMMAND[@]+set} ]] || return 0
   local _ble_local_command _ble_edit_exec_TRAPDEBUG_adjusted=1
   ble-edit/exec:gexec/.TRAPDEBUG/restore filter
   for _ble_local_command in "${PROMPT_COMMAND[@]}"; do

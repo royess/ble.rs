@@ -936,6 +936,53 @@ static int changed_readers_match(const char *snapshot, const char *const *names)
   return !*rest;
 }
 
+extern const char *ble_scalar_face(uint8_t, bool, bool, bool, bool, bool, bool);
+
+/* A template has checked the stock readers and excluded named loaders.
+   Read the live binding at the query, without copying the variable value. */
+static int parameter_face(WORD_LIST *args) {
+  SHELL_VAR *dst = var_lookup("ret", shell_variables);
+  SHELL_VAR *flags = var_lookup("_ble_bash_set", shell_variables);
+  if (!args || !args->word || !args->next || !args->next->word || args->next->next ||
+      !dst || dst->context != variable_context || !local_p(dst) ||
+      (dst->attributes & ~(att_local | att_invisible)) || dst->dynamic_value || dst->assign_func ||
+      !flags || (flags->attributes & ~(att_local | att_readonly)) || !flags->value ||
+      flags->dynamic_value || flags->assign_func || echo_command_at_execute || function_trace_mode ||
+      debugging_mode || mark_modified_vars || unbound_vars_is_error || match_ignore_case ||
+      !plain_setting("bleopt_native_backend", "auto") || !plain_setting("_ble_syntax_scope_status", "ready"))
+    return 1;
+  const char *name = args->word->word, *mode = args->next->word->word;
+  char loader[256] = "ble/variable#load-user-state/variable:";
+  if (!*name || *mode < '0' || *mode > '3' || mode[1] ||
+      strlen(name) >= sizeof(loader) - strlen(loader) || find_function(strcat(loader, name))) return 1;
+  const char *value;
+  int attrs = 0;
+  if (!strcmp(name, "@") || !strcmp(name, "$")) {
+    /* load-user-state receives the variable name and options as arguments,
+       so its indirect expansion of @ is always nonempty, as is the PID. */
+    value = "1";
+  } else if (name[0] >= '1' && name[0] <= '9' && !name[1]) {
+    SHELL_VAR *params = var_lookup("_ble_edit_exec_lastparams", shell_variables);
+    if (params && !copyable_array(params)) return 1;
+    value = params ? array_reference(array_cell(params), name[0] - '1') : NULL;
+  } else {
+    if (!strcmp(name, "_") || !strncmp(name, "__ble_", 6) || !strncmp(name, "_ble_local_", 11) ||
+        !ordinary_global(name)) return 1;
+    SHELL_VAR *global = var_lookup(name, global_variables);
+    attrs = global->attributes;
+    if (attrs & ~(att_exported | att_readonly | att_integer)) return 1;
+    value = global->value;
+  }
+  const char *face = ble_scalar_face(*mode - '0', value != NULL, value && *value,
+                                     attrs & att_exported, attrs & att_readonly, attrs & att_integer,
+                                     strchr(flags->value, 'u') != NULL);
+  SHELL_VAR *attr = face ? var_lookup(face, shell_variables) : NULL;
+  long id;
+  return attr && !(attr->attributes & ~(att_local | att_readonly)) &&
+         !attr->dynamic_value && !attr->assign_func && attr->value && decimal_offset(attr->value, &id) &&
+         bind_variable_value(dst, attr->value, 0) ? 0 : 1;
+}
+
 static int word_parameter(const char *name) {
   char loader[256] = "ble/variable#load-user-state/variable:";
   return name && ordinary_name(name) && strlen(name) < sizeof(loader) - strlen(loader) &&
@@ -1329,6 +1376,7 @@ static int visible_global(WORD_LIST *args) {
 
 #ifdef BLE_SCOPE_TEXT
 #ifdef BLE_SCOPE_ARRAYS
+  if (!strcmp(args->word->word, "--parameter-face")) return parameter_face(args->next);
   if (!strcmp(args->word->word, "--word-value")) return word_value(args->next);
   if (!strcmp(args->word->word, "--word-ifs")) return word_ifs(args->next);
   if (!strcmp(args->word->word, "--tree-links")) return tree_links(args->next);
@@ -1389,6 +1437,7 @@ static char *doc[] = {"Succeed when NAME is a directly visible, ordinary global 
                       "--prepare-layout-tail saves positions and shifts the cached positions and glyphs after an edit.",
                       "--shift-layout-rows translates a dense suffix of canonical screen positions.",
                       "--copy-cells SRC DST [SIZE [MAX_OLD_SIZE | BEGIN END COUNT]] copies dense indexed cells.",
+                      "--parameter-face NAME MODE selects a live scalar color for a template.",
                       "--word-value WORD resolves a literal or ordinary parameter for the highlighter.",
                       "--word-ifs accepts words needing only the default IFS declaration.",
                       "--tree-links indexes syntax nodes and forward sibling links in a local array.",
@@ -1418,7 +1467,7 @@ struct builtin BLE_SCOPE_STRUCT = {
   " | --parse-slice delimiter|word|operand|completed | --parse-tail OFFSET|resumed | --parse-slice reference|operator | --same-source-word | --word-slice bounds|node"
 #endif
 #ifdef BLE_SCOPE_ARRAYS
-  " | --copy-cells SRC DST [SIZE [MAX_OLD_SIZE | BEGIN END COUNT]] | --word-value WORD | --word-ifs [NAME ...] | --tree-links | --quoted-word-match path|simple WORD|noglob WORD"
+  " | --copy-cells SRC DST [SIZE [MAX_OLD_SIZE | BEGIN END COUNT]] | --parameter-face NAME MODE | --word-value WORD | --word-ifs [NAME ...] | --tree-links | --quoted-word-match path|simple WORD|noglob WORD"
   " | --plan-handlers NAME ... | --confirm-prefix PREFIX | --pack-files | --prepare-layout-tail | --shift-layout-rows | --skip-empty-parse-cells | --save-parse-tail"
   " | --dense-color-buffers | --write-color-range [full]"
 #ifndef BLE_FORWARD_ONLY_ARRAY

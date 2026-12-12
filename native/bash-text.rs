@@ -334,6 +334,44 @@ pub unsafe extern "C" fn ble_word_operand(word: *const c_char, out: *mut u8, cap
     kind
 }
 
+// Mirror ble/syntax/highlight/vartype for passive scalars. The adapter
+// only needs the first byte of the value, even for a pasted source buffer.
+// Bash handles arithmetic expression matching and braced lookahead.
+#[no_mangle]
+pub extern "C" fn ble_scalar_face(
+    mode: u8,
+    set: bool,
+    nonempty: bool,
+    exported: bool,
+    readonly: bool,
+    integer: bool,
+    nounset: bool,
+) -> *const c_char {
+    let face: &[u8] = if mode > 3 || mode == 2 && nonempty {
+        return ptr::null();
+    } else if !set {
+        match mode {
+            1 => b"_ble_attr_VAR_NEW\0",
+            3 => return ptr::null(),
+            _ if nounset => b"_ble_attr_ERR\0",
+            _ => b"_ble_attr_VAR_UNSET\0",
+        }
+    } else if exported {
+        b"_ble_attr_VAR_EXPORT\0"
+    } else if readonly {
+        b"_ble_attr_VAR_READONLY\0"
+    } else if integer {
+        b"_ble_attr_VAR_NUMBER\0"
+    } else if nonempty {
+        b"_ble_attr_VAR\0"
+    } else if mode == 3 {
+        return ptr::null();
+    } else {
+        b"_ble_attr_VAR_EMPTY\0"
+    };
+    face.as_ptr().cast()
+}
+
 type ReadCell = unsafe extern "C" fn(*mut std::ffi::c_void, usize, i64) -> *const c_char;
 type WriteCell = unsafe extern "C" fn(*mut std::ffi::c_void, i64, *const c_char) -> bool;
 
@@ -648,6 +686,32 @@ pub unsafe extern "C" fn ble_paint_changed_glyphs(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn scalar_faces_preserve_precedence_and_request_bash_lookahead() {
+        let face = |mode, value: Option<&str>, attrs: &str| {
+            let p = ble_scalar_face(
+                mode,
+                value.is_some(),
+                value.is_some_and(|s| !s.is_empty()),
+                attrs.contains('x'),
+                attrs.contains('r'),
+                attrs.contains('i'),
+                true,
+            );
+            // SAFETY: non-null results point to static NUL-terminated names.
+            (!p.is_null()).then(|| unsafe { CStr::from_ptr(p) }.to_str().unwrap())
+        };
+        assert_eq!(face(3, Some("text"), ""), Some("_ble_attr_VAR"));
+        assert_eq!(face(3, Some(""), ""), None);
+        assert_eq!(face(3, None, ""), None);
+        assert_eq!(face(2, Some("1+2"), "xri"), None);
+        assert_eq!(face(0, Some("3"), "xri"), Some("_ble_attr_VAR_EXPORT"));
+        assert_eq!(face(0, Some("3"), "ri"), Some("_ble_attr_VAR_READONLY"));
+        assert_eq!(face(0, Some("3"), "i"), Some("_ble_attr_VAR_NUMBER"));
+        assert_eq!(face(1, None, ""), Some("_ble_attr_VAR_NEW"));
+        assert_eq!(face(0, None, ""), Some("_ble_attr_ERR"));
+    }
 
     #[test]
     fn simple_operands_keep_empty_arguments_distinct_from_missing_fields() {

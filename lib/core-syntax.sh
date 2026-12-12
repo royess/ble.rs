@@ -5848,6 +5848,8 @@ function ble/syntax/parse/.mixed-ready {
 # A replacement can keep its registered name. Capture each entry point once
 # in the running Bash's declaration format, including word-end handlers.
 _ble_syntax_plan_handler_names=(ble/syntax/highlight/vartype ble/variable#load-user-state ble/alias#expand
+  ble/variable#is-global ble/variable#get-attr ble/variable#for-global-variables
+  ble/variable#load-user-state/.print-global-state ble/function#try
   ble/syntax:bash/check-quotes ble/syntax:bash/check-plain-with-escape
   ble/syntax:bash/check-glob ble/syntax:bash/check-variable-assignment
   ble/syntax:bash/check-tilde-expansion ble/syntax:bash/check-history-expansion)
@@ -6035,24 +6037,29 @@ function ble/syntax/parse/.template {
   local -a payload=()
   builtin mapfile -d '' -t -n 6 payload &&
     ((${#payload[@]}==5)) && [[ ${payload[4]} == end-rows-v1 ]] || return 1
-  # Normal source templates are capped at 8192 above. Only a long quoted
-  # argument can amortize importing these sparse rows through the Bash ABI.
-  if ((n<65536)) || ! ble/syntax/parse/.import-native-template-rows; then
+  # Mixed templates already have a matched adapter. Reuse it for smaller
+  # frames too, without loading a module just to import a short argument.
+  if ((n<128)) || { ((n<65536)) && [[ ${_ble_local_mixed_mode-} != mixed ]]; } ||
+      ! ble/syntax/parse/.import-native-template-rows; then
     ble/syntax/parse/.validate-template-rows && ble/syntax/parse/.install-template-rows || return 1
   fi
   local __ble_ref __ble_after lookahead
   for q in "${queries[@]}"; do
     lookahead=
     off=${q%% *} q=${q#* } mode=${q%% *} __ble_ref=${q#* }
-    # The plan checked the stock readers and excluded named loaders. Probe
-    # each live binding separately. Braced operators still need lookahead.
-    if [[ ${_ble_local_mixed_mode-} == mixed && $mode != 3 && $- != *u* && $bleopt_highlight_variable ]] &&
-         builtin ble/builtin/visible-global --absent-global "$__ble_ref" 2>/dev/null; then
-      if [[ $mode == 1 ]]; then ret=$ATTR_VAR_NEW
-      elif [[ $_ble_bash_set == *u* ]]; then ret=$ATTR_ERR
-      else ret=$ATTR_VAR_UNSET; fi
-      _ble_syntax_attr[off]=$ret
-      continue
+    # Recheck each binding in order. The scalar reader declines braced
+    # operands that need the operator or an updated lookahead.
+    if [[ ${_ble_local_mixed_mode-} == mixed && $- != *u* && $bleopt_highlight_variable ]]; then
+      if [[ $mode != 3 ]] && builtin ble/builtin/visible-global --absent-global "$__ble_ref" 2>/dev/null; then
+        if [[ $mode == 1 ]]; then ret=$ATTR_VAR_NEW
+        elif [[ $_ble_bash_set == *u* ]]; then ret=$ATTR_ERR
+        else ret=$ATTR_VAR_UNSET; fi
+        _ble_syntax_attr[off]=$ret
+        continue
+      elif builtin ble/builtin/visible-global --parameter-face "$__ble_ref" "$mode" 2>/dev/null; then
+        _ble_syntax_attr[off]=$ret
+        continue
+      fi
     fi
     case $mode in
     (1) ble/syntax/highlight/vartype "$__ble_ref" newvar:global ;;

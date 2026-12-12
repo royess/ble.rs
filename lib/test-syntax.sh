@@ -259,7 +259,7 @@ fi
 (
   if (( _ble_bash >= 40400 )) &&
       { [[ $_ble_syntax_scope_status == ready ]] || ble/syntax/.enable-native-scope; }; then
-    ble/test/start-section 'ble/syntax/visible-global' 37
+    ble/test/start-section 'ble/syntax/visible-global' 39
     declare -g bletest_scope_value=global
     function scope-shadow {
       local bletest_scope_value
@@ -292,7 +292,7 @@ fi
       if builtin ble/builtin/visible-global --import-rows 2>/dev/null; then
         [[ $usage == *--import-rows* && $bletest_scope_help == *--import-rows* ]]
       else
-        for operation in --word-ifs --word-value --tree-links --import-rows --confirm-prefix --pack-files --copy-cells --dense-color-buffers --write-color-range --paint-changed-glyphs; do
+        for operation in --parameter-face --word-ifs --word-value --tree-links --import-rows --confirm-prefix --pack-files --copy-cells --dense-color-buffers --write-color-range --paint-changed-glyphs; do
           [[ $usage != *"$operation"* && $bletest_scope_help != *"$operation"* ]] || return 1
         done
       fi
@@ -312,6 +312,29 @@ fi
                  builtin unset -f ble/cmdinfo/cmd:bletest/chroma && check-functions)'
       ble/test '(local -a hooks; builtin trap : CHLD; ! ble/syntax/.native-function-list hooks ble/cmdinfo/cmd:)'
       ble/test '(local -a hooks; function ble/util/compgen { :; }; ! ble/syntax/.native-function-list hooks ble/cmdinfo/cmd:)'
+    fi
+    if [[ $bletest_scope_help == *--parameter-face* ]] && builtin ble/builtin/visible-global --import-rows 2>/dev/null; then
+      function scope-parameter-face {
+        local bleopt_native_backend=auto ret=untouched
+        local -a _ble_edit_exec_lastparams=('' value)
+        builtin ble/builtin/visible-global --parameter-face "$1" "$2" &&
+          [[ $ret == "$3" ]]
+      }
+      ble/test 'scope-parameter-face bletest_scope_value 3 "$_ble_attr_VAR" &&
+                scope-parameter-face @ 0 "$_ble_attr_VAR" &&
+                scope-parameter-face 1 0 "$_ble_attr_VAR_EMPTY" &&
+                scope-parameter-face 2 3 "$_ble_attr_VAR" &&
+                (_ble_bash_set+=u; scope-parameter-face 3 0 "$_ble_attr_ERR")'
+      function scope-parameter-fallback {
+        local bleopt_native_backend=auto ret=untouched bletest_scope_value=shadow
+        local -a _ble_edit_exec_lastparams=('')
+        ! builtin ble/builtin/visible-global --parameter-face bletest_scope_value 0 &&
+          ! builtin ble/builtin/visible-global --parameter-face 1 3 &&
+          ! builtin ble/builtin/visible-global --parameter-face @ 2 &&
+          ! builtin ble/builtin/visible-global --parameter-face @ 42 &&
+          [[ $ret == untouched ]]
+      }
+      ble/test 'scope-parameter-fallback'
     fi
     if [[ $bletest_scope_help == *--word-value* ]] && builtin ble/builtin/visible-global --import-rows 2>/dev/null; then
       function scope-word {
@@ -799,7 +822,7 @@ fi
 # Compare a reusable function-body template, including a dirty insertion
 # in front of an existing command and a callback that changes later syntax.
 if ((_ble_bash>=40400)); then
-  ble/test/start-section 'ble/syntax/templates' 45
+  ble/test/start-section 'ble/syntax/templates' 47
   (
     function template-edit {
       local bleopt_native_backend=$1 prefix=$'echo before\n' suffix='() { echo after; }'
@@ -818,6 +841,21 @@ if ((_ble_bash>=40400)); then
       input=$ret'func '
       ble/test '(_ble_bash_set+=u; expected=$(template-edit bash) && actual=$(template-edit auto) && [[ $actual == "$expected" ]])'
       ble/test '(bleopt_highlight_variable=; expected=$(template-edit bash) && actual=$(template-edit auto) && [[ $actual == "$expected" ]])'
+    )
+
+    (
+      # Braced empty values still examine :? and record two-byte lookahead.
+      declare -g bletest_empty='' bletest_scalar=present
+      declare -gx bletest_export=present
+      declare -gi bletest_integer=12
+      local -a _ble_edit_exec_lastparams=(first '' third)
+      ble/string#repeat $'function demo { echo "$@" "$$" "$1" "$2" "${3}" "${4:-fallback}" "${bletest_scalar:?}" "${bletest_empty:?}" "$bletest_export" "$bletest_integer"; }\n' 10
+      input=$ret'func '
+      ble/test 'expected=$(template-edit bash) && actual=$(template-edit auto) && [[ $actual == "$expected" ]]'
+      function ble/variable#load-user-state/variable:bletest_scalar {
+        __ble_var_set=set __ble_var_val= __ble_var_att=
+      }
+      ble/test 'expected=$(template-edit bash) && actual=$(template-edit auto) && [[ $actual == "$expected" ]]'
     )
 
     # The planner resumes inside a loop or after a multiline control

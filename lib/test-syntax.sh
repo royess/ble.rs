@@ -259,7 +259,7 @@ fi
 (
   if (( _ble_bash >= 40400 )) &&
       { [[ $_ble_syntax_scope_status == ready ]] || ble/syntax/.enable-native-scope; }; then
-    ble/test/start-section 'ble/syntax/visible-global' 41
+    ble/test/start-section 'ble/syntax/visible-global' 42
     declare -g bletest_scope_value=global
     function scope-shadow {
       local bletest_scope_value
@@ -292,7 +292,7 @@ fi
       if builtin ble/builtin/visible-global --import-rows 2>/dev/null; then
         [[ $usage == *--import-rows* && $bletest_scope_help == *--import-rows* ]]
       else
-        for operation in --parameter-face --word-ifs --word-value --tree-links --import-rows --confirm-prefix --pack-files --copy-cells --dense-color-buffers --write-color-range --paint-changed-glyphs; do
+        for operation in --parameter-face --word-ifs --word-value --tree-links --word-colors --import-rows --confirm-prefix --pack-files --copy-cells --dense-color-buffers --write-color-range --paint-changed-glyphs; do
           [[ $usage != *"$operation"* && $bletest_scope_help != *"$operation"* ]] || return 1
         done
       fi
@@ -389,6 +389,21 @@ fi
         ! builtin ble/builtin/visible-global --tree-links && ((${#_ble_local_index[@]}==0))
       }
       ble/test 'scope-tree-links'
+      function scope-word-colors {
+        local bleopt_native_backend=auto iN=6
+        local -a _ble_syntax_tree=('' '' '2 2 -1 -1 d' '' '2 4 0 -1 3 4 1 -1 2 8' '')
+        _ble_highlight_layer_syntax2_table=(left old old old old right)
+        builtin ble/builtin/visible-global --word-colors 3 5 1 5 &&
+          [[ ${_ble_highlight_layer_syntax2_table[*]} == 'left   3 8 right' ]] || return 1
+        _ble_syntax_tree[2]='2 2 -1 -1 m1:7,$:bad'
+        ! builtin ble/builtin/visible-global --word-colors 3 5 0 6 &&
+          ! builtin ble/builtin/visible-global --word-colors 3 5 0 7 &&
+          [[ ${_ble_highlight_layer_syntax2_table[*]} == 'left   3 8 right' ]] || return 1
+        _ble_syntax_tree[2]='2 2 -1 -1 m1:7,$:9'
+        builtin ble/builtin/visible-global --word-colors 3 5 0 6 &&
+          [[ ${_ble_highlight_layer_syntax2_table[*]} == ' 7 9 3 8 ' ]]
+      }
+      ble/test '(scope-word-colors)'
     fi
     if [[ $bletest_scope_help == *--quoted-literal* ]]; then
       function scope-quoted-literal {

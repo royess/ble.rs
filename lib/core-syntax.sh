@@ -9951,10 +9951,12 @@ function ble/highlight/layer:syntax/update-word-table {
        ${#_ble_highlight_layer_syntax2_table[@]}==iN&&color_umin>=0&&_ble_syntax_word_umin>=0)); then
     local -a colors
     local color_len=$((color_umax-color_umin))
-    if IFS=$'\n' ble/util/assign-array colors 'builtin printf %s "${_ble_syntax_tree[*]}" |
-        "$_ble_base/bin/ble-native" highlight words "$iN" "$_ble_syntax_word_umin" "$_ble_syntax_word_umax" "$color_umin" "$color_umax" 2>/dev/null' &&
-        ((${#colors[@]}==color_len)); then
-      _ble_highlight_layer_syntax2_table=("${_ble_highlight_layer_syntax2_table[@]::color_umin}" "${colors[@]}" "${_ble_highlight_layer_syntax2_table[@]:color_umax}")
+    if { [[ ${_ble_syntax_scope_status-} == ready ]] &&
+        builtin ble/builtin/visible-global --word-colors "$_ble_syntax_word_umin" "$_ble_syntax_word_umax" "$color_umin" "$color_umax" 2>/dev/null; } ||
+        { IFS=$'\n' ble/util/assign-array colors 'builtin printf %s "${_ble_syntax_tree[*]}" |
+            "$_ble_base/bin/ble-native" highlight words "$iN" "$_ble_syntax_word_umin" "$_ble_syntax_word_umax" "$color_umin" "$color_umax" 2>/dev/null' &&
+            ((${#colors[@]}==color_len)) &&
+          _ble_highlight_layer_syntax2_table=("${_ble_highlight_layer_syntax2_table[@]::color_umin}" "${colors[@]}" "${_ble_highlight_layer_syntax2_table[@]:color_umax}"); }; then
       ble/highlight/layer:syntax/touch-range "$color_umin" "$color_umax"
       _ble_syntax_word_umin=-1 _ble_syntax_word_umax=-1
       return 0

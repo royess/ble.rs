@@ -8,6 +8,8 @@ mod quoted_literal;
 mod record;
 #[path = "src/transition_rows.rs"]
 mod transition_rows;
+#[path = "src/word_colors.rs"]
+mod word_colors;
 #[path = "src/tree_links.rs"]
 mod tree_links;
 
@@ -512,13 +514,7 @@ pub unsafe extern "C" fn ble_tree_links(
     let tables = PaintTables { ctx, read, write };
     // A missing or invalid cell truncates the stream. The shared scanner
     // requires exactly len rows and rejects it before emitting any output.
-    let cells = (0..len).map_while(|i| {
-        let cell = tables.cell(0, i)?;
-        if cell.contains(&b'\n') {
-            return None;
-        }
-        std::str::from_utf8(cell).ok()
-    });
+    let cells = tables.tree_cells(len);
     let mut rows = Vec::new();
     if tree_links::node_links(cells, len as usize, &mut rows).is_err() {
         return false;
@@ -533,7 +529,61 @@ pub unsafe extern "C" fn ble_tree_links(
     true
 }
 
+/// # Safety
+/// The adapter keeps the tree cells stable until return and copies each
+/// temporary NUL-terminated color into a separate array.
+#[no_mangle]
+pub unsafe extern "C" fn ble_word_colors(
+    ctx: *mut std::ffi::c_void,
+    len: i64,
+    first: i64,
+    last: i64,
+    begin: i64,
+    end: i64,
+    read: ReadCell,
+    write: WriteCell,
+) -> bool {
+    if !(1..=4_194_304).contains(&len)
+        || !(0..=last).contains(&first)
+        || last > len
+        || !(0..=end).contains(&begin)
+        || end > len
+    {
+        return false;
+    }
+    let tables = PaintTables { ctx, read, write };
+    let cells: Vec<_> = tables.tree_cells(len).collect();
+    if cells.len() != len as usize {
+        return false;
+    }
+    let range = begin as usize..end as usize;
+    let Ok(colors) = word_colors::render(&cells, first as usize..=last as usize, range) else {
+        return false;
+    };
+    let mut buffer = Vec::new();
+    for i in begin..end {
+        buffer.clear();
+        buffer.extend_from_slice(colors[i as usize].as_bytes());
+        buffer.push(0);
+        // SAFETY: The writer copies this terminated buffer before returning.
+        if !unsafe { write(ctx, i, buffer.as_ptr().cast()) } {
+            return false;
+        }
+    }
+    true
+}
+
 impl PaintTables {
+    fn tree_cells(&self, len: i64) -> impl Iterator<Item = &str> {
+        (0..len).map_while(|i| {
+            let cell = self.cell(0, i)?;
+            if cell.contains(&b'\n') {
+                return None;
+            }
+            std::str::from_utf8(cell).ok()
+        })
+    }
+
     fn cell(&self, layer: usize, index: i64) -> Option<&[u8]> {
         let raw = unsafe { (self.read)(self.ctx, layer, index) };
         (!raw.is_null()).then(|| unsafe { CStr::from_ptr(raw) }.to_bytes())

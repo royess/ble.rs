@@ -6830,11 +6830,11 @@ function  ble-edit/exec/eval-with-setexit {
   # least) has a bug that "builtin eval" makes tempenvs invisible from inside
   # of the DEBUG trap.
   local debug_insert=
-  [[ :$2: == *:DEBUG:* ]] &&
+  [[ :${2-}: == *:DEBUG:* ]] &&
     debug_insert='; local _ble_edit_exec_TRAPDEBUG_enabled=1'
 
   local ret= q=\' Q="'\''"
-  [[ :$2: == *:pipestatus:* ]] &&
+  [[ :${2-}: == *:pipestatus:* ]] &&
     ble-edit/exec/compose-PIPESTATUS-reproducer
 
   local _ble_local_script='

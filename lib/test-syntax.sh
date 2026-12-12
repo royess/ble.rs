@@ -259,7 +259,7 @@ fi
 (
   if (( _ble_bash >= 40400 )) &&
       { [[ $_ble_syntax_scope_status == ready ]] || ble/syntax/.enable-native-scope; }; then
-    ble/test/start-section 'ble/syntax/visible-global' 25
+    ble/test/start-section 'ble/syntax/visible-global' 26
     declare -g bletest_scope_value=global
     function scope-shadow {
       local bletest_scope_value
@@ -512,6 +512,25 @@ fi
       ! builtin ble/builtin/visible-global --word-slice bounds && [[ $_ble_local_word_slice == untouched ]]
     }
     ble/test 'scope-highlight-word'
+    if [[ $bletest_scope_help == *' | --same-source-word | '* ]]; then
+      function scope-painter-offset {
+        local wbeg=$1 wlen=$2
+        builtin ble/builtin/visible-global --same-source-word
+      }
+      function scope-painter-word {
+        local bleopt_native_backend=auto ble_highlight_native_slice=1
+        local text='前😀abc' _ble_syntax_text='前😀abc' wtxt='😀a'
+        local p0=1 p1=3 _ble_local_word_slice
+        # Under a single-byte locale the existing Rust word reader declines.
+        builtin ble/builtin/visible-global --word-slice bounds || return 0
+        scope-painter-offset 1 2 || return 1
+        wtxt=other
+        ! scope-painter-offset 1 2 || return 1
+        wtxt='😀a' _ble_syntax_text=changed
+        ! scope-painter-offset 1 2
+      }
+      ble/test 'scope-painter-word'
+    fi
     function scope-nounset {
       local bleopt_native_backend=$1 _ble_local_native_scope=1 bletest_missing=value
       local __ble_var_set __ble_var_val __ble_var_att

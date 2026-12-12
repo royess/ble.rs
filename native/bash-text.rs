@@ -220,6 +220,42 @@ pub unsafe extern "C" fn ble_quoted_match_subject(
 type ReadCell = unsafe extern "C" fn(*mut std::ffi::c_void, usize, i64) -> *const c_char;
 type WriteCell = unsafe extern "C" fn(*mut std::ffi::c_void, i64, *const c_char) -> bool;
 
+// The adapter keeps the source cells alive and writes only to a separate
+// staging array for the lifetime of each paint operation.
+struct PaintTables {
+    ctx: *mut std::ffi::c_void,
+    read: ReadCell,
+    write: WriteCell,
+}
+
+impl PaintTables {
+    fn cell(&self, layer: usize, index: i64) -> Option<&[u8]> {
+        let raw = unsafe { (self.read)(self.ctx, layer, index) };
+        (!raw.is_null()).then(|| unsafe { CStr::from_ptr(raw) }.to_bytes())
+    }
+
+    fn paint(&self, index: i64, style: i64, buffer: &mut Vec<u8>) -> bool {
+        let (Some(sgr), Some(glyph)) = (self.cell(3, style), self.cell(4, index)) else {
+            return false;
+        };
+        let Some(size) = sgr
+            .len()
+            .checked_add(glyph.len())
+            .and_then(|n| n.checked_add(1))
+        else {
+            return false;
+        };
+        buffer.clear();
+        if sgr.is_empty() || buffer.try_reserve(size).is_err() {
+            return false;
+        }
+        buffer.extend_from_slice(sgr);
+        buffer.extend_from_slice(glyph);
+        buffer.push(0);
+        unsafe { (self.write)(self.ctx, index, buffer.as_ptr().cast()) }
+    }
+}
+
 /// Apply cached styles to the plain glyphs in the private staging array.
 ///
 /// # Safety
@@ -235,16 +271,13 @@ pub unsafe extern "C" fn ble_paint_cached_range(
     read: ReadCell,
     write: WriteCell,
 ) -> bool {
-    let cell = |table, i| {
-        let raw = unsafe { read(ctx, table, i) };
-        (!raw.is_null()).then(|| unsafe { CStr::from_ptr(raw) }.to_bytes())
-    };
+    let tables = PaintTables { ctx, read, write };
     let mut previous = unsafe { CStr::from_ptr(initial) }.to_bytes();
     let mut painted = Vec::new();
     for i in begin..end {
         let mut color = previous;
         for layer in 0..3 {
-            let Some(value) = cell(layer, i) else {
+            let Some(value) = tables.cell(layer, i) else {
                 return false;
             };
             if !value.is_empty() {
@@ -264,27 +297,61 @@ pub unsafe extern "C" fn ble_paint_cached_range(
         let style = color
             .iter()
             .fold(0i64, |v, &c| v * 10 + i64::from(c - b'0'));
-        let (Some(sgr), Some(glyph)) = (cell(3, style), cell(4, i)) else {
-            return false;
-        };
-        let Some(size) = sgr
-            .len()
-            .checked_add(glyph.len())
-            .and_then(|n| n.checked_add(1))
-        else {
-            return false;
-        };
-        painted.clear();
-        if sgr.is_empty() || painted.try_reserve(size).is_err() {
-            return false;
-        }
-        painted.extend_from_slice(sgr);
-        painted.extend_from_slice(glyph);
-        painted.push(0);
-        if !unsafe { write(ctx, i, painted.as_ptr().cast()) } {
+        if !tables.paint(i, style, &mut painted) {
             return false;
         }
         previous = color;
+    }
+    true
+}
+
+/// Restore the exact cached SGR to cells replaced by geometric glyphs.
+///
+/// # Safety
+/// Read must return immutable NUL-terminated cells, or null. Write must
+/// copy the supplied bytes into separate staging storage before returning.
+#[no_mangle]
+pub unsafe extern "C" fn ble_paint_changed_glyphs(
+    ctx: *mut std::ffi::c_void,
+    count: i64,
+    length: i64,
+    read: ReadCell,
+    write: WriteCell,
+) -> bool {
+    let tables = PaintTables { ctx, read, write };
+    let decimal = |bytes: &[u8]| {
+        if bytes.is_empty()
+            || (bytes.len() > 1 && bytes[0] == b'0')
+            || !bytes.iter().all(u8::is_ascii_digit)
+        {
+            return None;
+        }
+        std::str::from_utf8(bytes).ok()?.parse::<i64>().ok()
+    };
+    let mut painted = Vec::new();
+    for entry in 0..count {
+        let Some(index) = tables.cell(6, entry).and_then(decimal) else {
+            return false;
+        };
+        if index >= length {
+            return false;
+        }
+        let mut style = 0;
+        for table in (0..3).rev() {
+            let Some(bytes) = tables.cell(table, index) else {
+                return false;
+            };
+            if !bytes.is_empty() {
+                let Some(value) = decimal(bytes) else {
+                    return false;
+                };
+                style = value;
+                break;
+            }
+        }
+        if !tables.paint(index, style, &mut painted) {
+            return false;
+        }
     }
     true
 }

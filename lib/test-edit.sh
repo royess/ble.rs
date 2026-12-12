@@ -106,4 +106,42 @@ ble/test/start-section 'ble/edit' 14
   fi
 )
 
+# Validate the geometry overlay before publishing even the first changed cell.
+if ((_ble_bash>=40400)) && ble-import lib/core-syntax &&
+    { [[ ${_ble_syntax_scope_status-} == ready ]] || ble/syntax/.enable-native-scope; } &&
+    [[ $(builtin help -s ble/builtin/visible-global 2>/dev/null) == *' | --paint-changed-glyphs | '* ]] &&
+    builtin ble/builtin/visible-global --import-rows 2>/dev/null; then
+  ble/test/start-section 'ble/textarea#update-text-buffer changed glyphs' 2
+  ble/test:edit/changed-glyphs() (
+    local HIGHLIGHT_BUFF=_ble_textarea_buffer bleopt_native_backend=auto bleopt_highlight_syntax=1
+    local _ble_highlight_layer_disabled_prev= _ble_highlight_layer_overwrite_mode_index=-1
+    local -a _ble_highlight_layer_list=(plain syntax region overwrite_mode disabled)
+    local -a _ble_highlight_layer_region_osel=() _ble_textmap_ichg=({0..47})
+    local j
+    for ((j=0;j<1024;j++)); do _ble_textmap_glyph[j]=x; done
+    _ble_textarea_buffer=("${_ble_textmap_glyph[@]}" sentinel)
+    _ble_highlight_layer_syntax1_table=("${_ble_textmap_glyph[@]//x/}")
+    _ble_highlight_layer_syntax2_table=("${_ble_highlight_layer_syntax1_table[@]}")
+    _ble_highlight_layer_syntax3_table=("${_ble_highlight_layer_syntax1_table[@]}")
+    _ble_highlight_layer_syntax1_table[46]=3
+    _ble_highlight_layer_syntax2_table[46]=2
+    _ble_highlight_layer_syntax3_table[46]=1
+    _ble_color_g2sgr=([0]=normal [1]=first)
+    case $1 in
+    (stock)
+      builtin ble/builtin/visible-global --paint-changed-glyphs &&
+        [[ ${_ble_textarea_buffer[0]} == normalx && ${_ble_textarea_buffer[46]} == firstx &&
+           ${_ble_textarea_buffer[48]} == x && ${_ble_textarea_buffer[1024]} == sentinel ]]
+      return ;;
+    (uncached) _ble_highlight_layer_syntax3_table[47]=9 ;;
+    (expression) _ble_textmap_ichg[47]='j++' ;;
+    (readonly) builtin readonly -a _ble_textarea_buffer ;;
+    esac
+    ! builtin ble/builtin/visible-global --paint-changed-glyphs &&
+      [[ ${_ble_textarea_buffer[0]} == x && ${_ble_textarea_buffer[46]} == x && $j == 1024 ]]
+  )
+  ble/test 'ble/test:edit/changed-glyphs stock'
+  ble/test 'ble/test:edit/changed-glyphs uncached && ble/test:edit/changed-glyphs expression && ble/test:edit/changed-glyphs readonly'
+fi
+
 ble/test/end-section

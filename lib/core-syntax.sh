@@ -5232,8 +5232,18 @@ function ble/syntax:bash/find-end-of-array-index {
 function ble/syntax:bash/find-rhs {
   local wtype=$1 wbeg=$2 wlen=$3 opts=$4
 
-  local text=$_ble_syntax_text
-  local word=${text:wbeg:wlen} wend=$((wbeg+wlen))
+  # At distant offsets the painter has already sliced the same large
+  # buffer. Inherit a separate local copy without expanding it again.
+  if [[ $2 == ?????* || $3 == ?????* ]] && ((_ble_bash>=50100)) &&
+      { ((_ble_bash>=50300)) || ! builtin declare -F local >/dev/null; } &&
+      ble/syntax/parse/.supports-operation '--same-source-word' &&
+      builtin ble/builtin/visible-global --same-source-word 2>/dev/null; then
+    builtin local -I text
+    local word=$wtxt wend=$((wbeg+wlen))
+  else
+    local text=$_ble_syntax_text
+    local word=${text:wbeg:wlen} wend=$((wbeg+wlen))
+  fi
 
   local rex=
   if ((wtype==ATTR_VAR)); then

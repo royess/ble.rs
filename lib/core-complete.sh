@@ -9165,6 +9165,10 @@ function ble/highlight/layer:menu_filter/getg {
   fi
 }
 
+if ((_ble_bash>=40400)); then
+  ble/util/assign _ble_textarea_stock_menu_reader 'builtin declare -pf -- ble/highlight/layer:menu_filter/getg'
+fi
+
 _ble_complete_menu_filter_enabled=
 if ble/is-function ble/util/idle.push-background; then
   _ble_complete_menu_filter_enabled=1

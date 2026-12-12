@@ -2428,4 +2428,7 @@ function ble/highlight/layer:overwrite_mode/getg {
 
 #------------------------------------------------------------------------------
 
+if ((_ble_bash>=40400)); then
+  ble/util/assign _ble_textarea_stock_readers 'builtin declare -pf -- ble/highlight/layer/getg ble/highlight/layer/update/getg ble/highlight/layer:plain/getg ble/highlight/layer:region/getg ble/highlight/layer:{selection}/getg ble/highlight/layer:overwrite_mode/getg ble/highlight/layer:disabled/getg ble/util/restore-vars ble/is-array ble/array#is-sparse'
+fi
 _ble_highlight_layer_list=(plain syntax region overwrite_mode disabled)

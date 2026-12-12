@@ -3,6 +3,7 @@
 #include "builtins.h"
 #include "variables.h"
 #include "shell.h"
+#include "builtins/common.h"
 #include <string.h>
 #include <stdio.h>
 #include <limits.h>
@@ -77,6 +78,27 @@ static int word_slice(WORD_LIST *args) {
   int ok = bind_variable_value(dst, copy, 0) != NULL;
   free(copy);
   return !ok;
+}
+
+/* find-rhs receives the word bounds from the painter, which may have
+   already extracted it. Compare with the live source before reusing it;
+   a callback is free to replace either value or their scope. */
+static int same_source_word(WORD_LIST *args) {
+  if (args || locale_mb_cur_max <= 1 || strcmp(nl_langinfo(CODESET), "UTF-8") || find_function("local") ||
+      !plain_setting("bleopt_native_backend", "auto") || !plain_setting("_ble_syntax_scope_status", "ready") ||
+      !plain_setting("ble_highlight_native_slice", "1")) return 1;
+  SHELL_VAR *text = var_lookup("text", shell_variables), *word = var_lookup("wtxt", shell_variables);
+  SHELL_VAR *begin = var_lookup("wbeg", shell_variables), *len = var_lookup("wlen", shell_variables);
+  long offset, count;
+  SHELL_VAR *source = var_lookup("_ble_syntax_text", shell_variables);
+  if (!local_scalar(text) || text->context == variable_context || !source || !source->value ||
+      source->dynamic_value || source->assign_func || (source->attributes & ~(att_local | att_exported | att_readonly)) ||
+      strcmp(text->value, source->value) || !local_scalar(word) || !local_scalar(begin) || !local_scalar(len) ||
+      begin->context != variable_context || len->context != variable_context ||
+      !decimal_offset(begin->value, &offset) || !decimal_offset(len->value, &count)) return 1;
+  size_t n;
+  const char *slice = ble_utf8_word(text->value, (size_t)offset, (size_t)count, &n);
+  return !slice || strlen(word->value) != n || memcmp(word->value, slice, n) != 0;
 }
 
 /* The parser repeatedly takes ${text:i} before dispatching a token to
@@ -685,6 +707,103 @@ static bool write_paint_cell(void *ctx, int64_t i, const char *value) {
   return array_insert(((ARRAY **)ctx)[5], i, (char *)value) >= 0;
 }
 
+extern bool ble_paint_changed_glyphs(void *, int64_t, int64_t,
+                                    const char *(*)(void *, size_t, int64_t),
+                                    bool (*)(void *, int64_t, const char *));
+
+/* Compare the same external function bodies as declare -pf. Reject traced
+   or otherwise nonordinary functions before any geometry cell is changed. */
+static int changed_readers_match(const char *snapshot, const char *const *names) {
+  SHELL_VAR *expected = var_lookup(snapshot, shell_variables);
+  if (!expected || expected != var_lookup(snapshot, global_variables) || expected->attributes ||
+      !expected->value || expected->dynamic_value || expected->assign_func) return 0;
+  const char *rest = expected->value;
+  for (; *names; ++names) {
+    SHELL_VAR *fn = find_function(*names);
+    if (!fn || fn->attributes != att_function || !function_cell(fn)) return 0;
+    const char *body = named_function_string(fn->name, function_cell(fn), FUNC_MULTILINE | FUNC_EXTERNAL);
+    if (!body) return 0;
+    size_t n = strlen(body);
+    if (strncmp(rest, body, n)) return 0;
+    rest += n;
+    if (names[1] && *rest++ != '\n') return 0;
+  }
+  return !*rest;
+}
+
+static int paint_changed_glyphs(WORD_LIST *args) {
+  if (args || echo_command_at_execute || function_trace_mode || debugging_mode || mark_modified_vars ||
+      unbound_vars_is_error || match_ignore_case || var_lookup("FUNCNEST", shell_variables) ||
+#if DEFAULT_COMPAT_LEVEL >= 50
+      localvar_inherit ||
+#endif
+      !plain_setting("bleopt_native_backend", "auto") || !plain_setting("_ble_syntax_scope_status", "ready") ||
+      !plain_setting("_ble_highlight_layer_disabled_prev", "") ||
+      !plain_setting("_ble_highlight_layer_overwrite_mode_index", "-1")) return 1;
+  ARRAY *changed = copyable_array(var_lookup("_ble_textmap_ichg", shell_variables));
+  ARRAY *order = copyable_array(var_lookup("_ble_highlight_layer_list", shell_variables));
+  ARRAY *region = copyable_array(var_lookup("_ble_highlight_layer_region_osel", shell_variables));
+  if (!changed || array_num_elements(changed) < 48 || !region || array_num_elements(region) || !order) return 1;
+  static const char *const layers[] = {"plain", "syntax", "menu_filter", "region", "overwrite_mode", "disabled"};
+  long count = array_num_elements(order);
+  if (count != 5 && count != 6) return 1;
+  for (long i=0; i<count; ++i) {
+    const char *name = array_reference(order, i);
+    if (!name || strcmp(name, layers[i + (count == 5 && i >= 2)])) return 1;
+  }
+  static const char *const menu[] = {"ble/highlight/layer:menu_filter/getg", NULL};
+  static const char *const syntax[] = {"ble/highlight/layer:syntax/getg", NULL};
+  static const char *const sgr[] = {"ble/color/g2sgr", NULL};
+  static const char *const readers[] = {"ble/highlight/layer/getg", "ble/highlight/layer/update/getg",
+    "ble/highlight/layer:plain/getg", "ble/highlight/layer:region/getg", "ble/highlight/layer:{selection}/getg",
+    "ble/highlight/layer:overwrite_mode/getg", "ble/highlight/layer:disabled/getg",
+    "ble/util/restore-vars", "ble/is-array", "ble/array#is-sparse", NULL};
+  if (!changed_readers_match("_ble_textarea_stock_readers", readers) ||
+      !changed_readers_match("_ble_highlight_stock_getg", syntax) ||
+      !changed_readers_match("_ble_color_stock_g2sgr", sgr) ||
+      (count == 6 && (!plain_setting("_ble_highlight_layer_menu_filter_beg", "") ||
+                      !changed_readers_match("_ble_textarea_stock_menu_reader", menu)))) return 1;
+
+  /* These are locals and temporary assignments in the original layer chain.
+     A getter, nameref or readonly outer binding requires its actual callback. */
+  static const char *const scratch[] = {"LEVEL", "ichg", "g", "ret", "i", "index", "layer_name", "layer_prefix",
+    "osel", "olen", "__ble_name", "__ble_prefix", "obeg", "oend", "mid",
+    "_ble_highlight_layer_menu_filter_end", "_ble_complete_menu0_end", NULL};
+  for (const char *const *name = scratch; *name; ++name) {
+    SHELL_VAR *v = var_lookup(*name, shell_variables);
+    if (v && (readonly_p(v) || nameref_p(v) || v->dynamic_value || v->assign_func)) return 1;
+  }
+  static const char *const builtins[] = {"builtin", "local", "set", "return", "shift", "eval", NULL};
+  for (const char *const *name = builtins; *name; ++name) {
+    struct builtin *b = builtin_address_internal((char *)*name, 0);
+    if (find_function(*name) || !b || b->handle) return 1;
+  }
+  SHELL_VAR *enabled = var_lookup("bleopt_highlight_syntax", shell_variables);
+  SHELL_VAR *dst = var_lookup("_ble_textarea_buffer", shell_variables);
+  SHELL_VAR *palette = var_lookup("_ble_color_g2sgr", shell_variables);
+  SHELL_VAR *source = var_lookup("HIGHLIGHT_BUFF", shell_variables);
+  ARRAY *glyph = copyable_array(var_lookup("_ble_textmap_glyph", shell_variables));
+  ARRAY *old = copyable_array(dst);
+  if (!enabled || !enabled->value || !*enabled->value || !plain_setting("bleopt_highlight_syntax", enabled->value) ||
+      !local_scalar(source) || source->context != variable_context || !old || dst->attributes != att_array ||
+      !glyph || !palette || palette->attributes != att_array || !palette->value ||
+      palette->dynamic_value || palette->assign_func) return 1;
+  long n = array_num_elements(glyph);
+  if (n < 1024 || n >= INT_MAX || (array_num_elements(old) != n && array_num_elements(old) != n+1)) return 1;
+  ARRAY *tables[] = {NULL, NULL, NULL, array_cell(palette), glyph, NULL, changed};
+  for (int i=0; i<3; ++i) {
+    tables[i] = copyable_array(var_lookup(paint_arrays[i], shell_variables));
+    if (!tables[i] || array_num_elements(tables[i]) != n) return 1;
+  }
+  tables[5] = array_copy(old);
+  if (!tables[5]) return 1;
+  if (!ble_paint_changed_glyphs(tables, array_num_elements(changed), n, read_paint_cell, write_paint_cell)) {
+    array_dispose(tables[5]); return 1;
+  }
+  install_cells(dst, tables[5]);
+  return 0;
+}
+
 /* Compose a dense cached range while all five arrays still have their
    checked shape. A failed palette lookup leaves the old buffer intact. */
 static int cached_glyphs(ARRAY **layers, long begin, long end) {
@@ -878,12 +997,14 @@ static int visible_global(WORD_LIST *args) {
   if (!strcmp(args->word->word, "--save-parse-tail")) return save_parse_tail(args->next);
   if (!strcmp(args->word->word, "--copy-cells")) return copy_cells(args->next);
   if (!strcmp(args->word->word, "--dense-color-buffers")) return dense_color_buffers(args->next);
+  if (!strcmp(args->word->word, "--paint-changed-glyphs")) return paint_changed_glyphs(args->next);
   if (!strcmp(args->word->word, "--paint-cached")) return args->next ? 1 : write_color_range(NULL, 1);
   if (!strcmp(args->word->word, "--write-color-range")) return write_color_range(args->next, 0);
   if (!strcmp(args->word->word, "--clear-word-colors")) return clear_word_colors(args->next);
   if (!strcmp(args->word->word, "--splice-cells")) return splice_cells(args->next);
   if (!strcmp(args->word->word, "--import-rows")) return import_rows(args->next);
 #endif
+  if (!strcmp(args->word->word, "--same-source-word")) return same_source_word(args->next);
   if (!strcmp(args->word->word, "--word-slice")) return word_slice(args->next);
   if (!strcmp(args->word->word, "--parse-tail")) return parse_tail(args->next);
 #endif
@@ -903,6 +1024,7 @@ static char *doc[] = {"Succeed when NAME is a directly visible, ordinary global 
                       "--shift-layout-rows translates a dense suffix of canonical screen positions.",
                       "--passive-reads accepts parameter names with no dynamic or indirect bindings.",
                       "--function-prefix prints matching visible functions as sorted NUL records.",
+                      "--same-source-word checks the live source, bounds and word before local inheritance.",
                       "--word-slice bounds|node copies a UTF-8 word for the active syntax highlighter.",
                       "--copy-cells SRC DST [SIZE [MAX_OLD_SIZE | BEGIN END COUNT]] copies dense indexed cells.",
                       "--dense-color-buffers checks all five dense arrays used for cached painting.",
@@ -911,6 +1033,7 @@ static char *doc[] = {"Succeed when NAME is a directly visible, ordinary global 
                       "--save-parse-tail saves the unchanged suffix of the parser tables.",
                       "--write-color-range [full] streams a range or three complete color tables to Rust.",
                       "--paint-cached composes a dense range of glyphs using cached SGR sequences.",
+                      "--paint-changed-glyphs applies cached styles to changed display glyphs.",
                       "--clear-word-colors ARRAY BEGIN END fills a dense range with the default word color.",
                       "--splice-cells BEGIN OLD_END NEW_END ARRAY [LENGTH] shifts a dense editor array near its end.",
                       "Use suffix for OLD_END to refill from the corresponding prototype positions.",
@@ -919,5 +1042,5 @@ static char *doc[] = {"Succeed when NAME is a directly visible, ordinary global 
 /* The loader requests a symbol tagged with the digest of its own executable. */
 struct builtin BLE_SCOPE_STRUCT = {
   "ble/builtin/visible-global", visible_global, BUILTIN_ENABLED, doc,
-  "ble/builtin/visible-global [--hidden-unset] NAME | --passive-reads [NAME ...] | --function-prefix PREFIX | --parse-tail OFFSET|resumed | --word-slice bounds|node | --copy-cells SRC DST [SIZE [MAX_OLD_SIZE | BEGIN END COUNT]] | --quoted-word-match path|simple WORD|noglob WORD | --prepare-layout-tail | --shift-layout-rows | --skip-empty-parse-cells | --save-parse-tail | --dense-color-buffers | --write-color-range [full] | --paint-cached | --clear-word-colors ARRAY BEGIN END | --splice-cells BEGIN OLD_END NEW_END ARRAY [LENGTH] | --import-rows [OFFSET COUNT REGEX REGEX REGEX]", 0
+  "ble/builtin/visible-global [--hidden-unset] NAME | --passive-reads [NAME ...] | --function-prefix PREFIX | --parse-tail OFFSET|resumed | --same-source-word | --word-slice bounds|node | --copy-cells SRC DST [SIZE [MAX_OLD_SIZE | BEGIN END COUNT]] | --quoted-word-match path|simple WORD|noglob WORD | --prepare-layout-tail | --shift-layout-rows | --skip-empty-parse-cells | --save-parse-tail | --dense-color-buffers | --write-color-range [full] | --paint-cached | --paint-changed-glyphs | --clear-word-colors ARRAY BEGIN END | --splice-cells BEGIN OLD_END NEW_END ARRAY [LENGTH] | --import-rows [OFFSET COUNT REGEX REGEX REGEX]", 0
 };

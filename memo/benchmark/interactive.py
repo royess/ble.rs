@@ -388,6 +388,7 @@ def main():
         "python-c-in-dataclasses": "dataclasses",
         "python-c-in-contextlib": "contextlib",
         "python-c-in-contextlib-start": "contextlib",
+        "python-contextlib-c-double-rprompt": "contextlib",
         "python-mock-c-double": "unittest.mock",
     }
     parser.add_argument("--scenario", choices=(*SCENARIOS, *library_cases), action="append")

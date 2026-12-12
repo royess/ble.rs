@@ -3290,6 +3290,13 @@ function ble/textarea#update-text-buffer {
          ! builtin ble/builtin/visible-global --passive-reads bleopt_native_backend HIGHLIGHT_BUFF 2>/dev/null ||
          [[ $bleopt_native_backend != auto ]] || ! builtin ble/builtin/visible-global --copy-cells "$HIGHLIGHT_BUFF" _ble_textarea_buffer 2>/dev/null; then
       builtin eval "_ble_textarea_buffer=(\"\${$HIGHLIGHT_BUFF[@]}\")"
+    elif [[ $- != *[aeuTx]* ]] && ! builtin shopt -q nocasematch &&
+        builtin compgen -A arrayvar -X '!_ble_syntax_scope_loaded' -- _ble_syntax_scope_loaded &>/dev/null &&
+        [[ $(builtin help -s ble/builtin/visible-global 2>/dev/null) == *' | --paint-changed-glyphs | '* ]] &&
+        builtin ble/builtin/visible-global --paint-changed-glyphs 2>/dev/null; then
+      HIGHLIGHT_BUFF=_ble_textarea_buffer
+      _ble_textarea_bufferName=$HIGHLIGHT_BUFF
+      return "$?"
     fi
     HIGHLIGHT_BUFF=_ble_textarea_buffer
     for ichg in "${_ble_textmap_ichg[@]}"; do

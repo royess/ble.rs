@@ -244,11 +244,20 @@ pub(super) fn parameter_operator(
         ),
         _ => return None,
     };
-    if p + len > m.end || (ctx == CTX_PWORD && matches!(rest.get(len), Some(':' | '~'))) {
+    // The tilde check consumes a leading colon in the same parser step
+    // as the parameter operator. A following tilde still needs Bash.
+    let colon = ctx == CTX_PWORD && rest.get(len) == Some(&':');
+    let width = len + usize::from(colon);
+    if p + width > m.end
+        || (ctx == CTX_PWORD && (rest.get(width) == Some(&'~') || colon && !m.mixed))
+    {
         return None;
     }
     db.put(2, cur.i, if ctx == CTX_EXPR { CTX_EXPR } else { CTX_PARAM });
-    cur.i += len;
+    if colon {
+        db.put(2, cur.i + len, CTX_PWORD);
+    }
+    cur.i += width;
     cur.ctx = ctx;
     Some(())
 }

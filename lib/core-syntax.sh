@@ -5818,7 +5818,9 @@ function ble/syntax/parse/.mixed-ready {
 # A replacement can keep its registered name. Capture each entry point once
 # in the running Bash's declaration format, including word-end handlers.
 _ble_syntax_plan_handler_names=(ble/syntax/highlight/vartype ble/variable#load-user-state ble/alias#expand
-  ble/syntax:bash/check-quotes ble/syntax:bash/check-plain-with-escape)
+  ble/syntax:bash/check-quotes ble/syntax:bash/check-plain-with-escape
+  ble/syntax:bash/check-glob ble/syntax:bash/check-variable-assignment
+  ble/syntax:bash/check-tilde-expansion ble/syntax:bash/check-history-expansion)
 if ((_ble_bash>=40400)); then
   function ble/syntax/parse/.save-handlers {
     local IFS=' ' fn
@@ -5874,7 +5876,7 @@ function ble/syntax/parse/.count-template-rows {
 
 function ble/syntax/parse/.template-row-patterns {
   local number='(0|-?[1-9][0-9]{0,9})' unsigned='(0|[1-9][0-9]{0,9})'
-  local ntype='(none|cmd_brace|"?\$\{|\$?\(\(|expr-paren(-ax)?|[dv]\[|glob_ctx='"($CTX_PWORD|$CTX_PWORDR))"
+  local ntype='(none|cmd_brace|"?\$\{|\$?\(\(|expr-paren(-ax)?|[adv]\[|glob_ctx='"($CTX_PWORD|$CTX_PWORDR))"
   records=("$unsigned( $number){5} none $unsigned"
     "(($unsigned|n$ntype) $unsigned $number $number - )+" "$unsigned" "$unsigned( $number){5} none $ntype")
 }

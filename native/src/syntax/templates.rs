@@ -161,10 +161,21 @@ impl Model {
                                     && matches!(ctx, CTX_CMDX | CTX_CMDX1 | CTX_CMDXT) =>
                             {
                                 let begin = skip_horizontal(&self.chars, e.next, self.end);
-                                if self.chars.get(begin..begin + 2) != Some(&['(', '(']) {
+                                if self.chars.get(begin..begin + 2) != Some(&['(', '('])
+                                    && !matches!(self.chars.get(begin), Some(c) if c.is_ascii_alphabetic() || *c == '_')
+                                {
                                     return None;
                                 }
                                 e.ctx = CTX_FARGX1;
+                                e.color = ATTR_KEYWORD_BEGIN;
+                                return Some(e);
+                            }
+                            "case"
+                                if self.mixed
+                                    && matches!(ctx, CTX_CMDX | CTX_CMDX1 | CTX_CMDXT)
+                                    && matches!(self.chars.get(e.next), Some(' ' | '\t')) =>
+                            {
+                                e.ctx = CTX_CARGX1;
                                 e.color = ATTR_KEYWORD_BEGIN;
                                 return Some(e);
                             }
@@ -354,6 +365,12 @@ impl State {
             CTX_ARGVX => CTX_ARGVI,
             CTX_ARGEX => CTX_ARGEI,
             CTX_CONDX => CTX_CONDI,
+            CTX_FARGX1 => CTX_FARGI1,
+            CTX_FARGX2 => CTX_FARGI2,
+            CTX_FARGX3 => CTX_FARGI3,
+            CTX_CARGX1 => CTX_CARGI1,
+            CTX_CARGX2 => CTX_CARGI2,
+            CTX_CPATX => CTX_CPATI,
             CTX_VALX => CTX_VALI,
             CTX_CMDX | CTX_CMDX1 | CTX_CMDXV | CTX_CMDXT => CTX_CMDI,
             _ => return false,
@@ -463,6 +480,11 @@ impl State {
             CTX_VRHS => CTX_CMDXV,
             CTX_VALI | CTX_VALQ => CTX_VALX,
             CTX_CONDI | CTX_CONDQ => CTX_CONDX,
+            CTX_FARGI1 => CTX_FARGX2,
+            CTX_FARGI2 | CTX_FARGI3 => CTX_FARGX3,
+            CTX_CARGI1 => CTX_CARGX2,
+            CTX_CARGI2 => CTX_CASE,
+            CTX_CPATI => CTX_CPATX0,
             _ => return false,
         };
         let ty = match self.wt {
@@ -470,6 +492,11 @@ impl State {
             CTX_ARGVX => CTX_ARGVI,
             CTX_ARGEX => CTX_ARGEI,
             CTX_ARGX0 => ATTR_ERR,
+            CTX_FARGX1 => CTX_FARGI1,
+            CTX_FARGX2 => CTX_FARGI2,
+            CTX_CARGX1 | CTX_FARGX3 => CTX_ARGI,
+            CTX_CARGX2 => CTX_CARGI2,
+            CTX_CPATX => CTX_CPATI,
             _ => self.wt,
         };
         self.tree(db, ty, self.wb);
@@ -827,16 +854,162 @@ fn compound(
 // At the beginning of a word Bash checks for assignments and array subscripts
 // before consuming plain text. A bare '+' after an identifier adds lookahead
 // even when no assignment follows, so leave that prefix to the live parser.
-fn ambiguous_prefix(chars: &[char]) -> bool {
-    if !matches!(chars.first(), Some(c) if c.is_ascii_alphabetic() || *c=='_') {
-        return false;
+fn identifier_length(chars: &[char]) -> usize {
+    if !matches!(chars.first(), Some(c) if c.is_ascii_alphabetic() || *c == '_') {
+        return 0;
     }
-    let name_end = chars
+    chars
+        .iter()
+        .take_while(|c| c.is_ascii_alphanumeric() || **c == '_')
+        .count()
+}
+
+fn ambiguous_prefix(chars: &[char]) -> bool {
+    let n = identifier_length(chars);
+    n != 0 && matches!(chars.get(n), Some('=' | '+' | '['))
+}
+
+// A leading identifier followed by a bracket is tentatively an array
+// subscript. Bash opens the bracket in the same step as the identifier.
+// Leave assignment suffixes and nonliteral classes to the live parser.
+fn pattern_class(
+    db: &mut Store,
+    m: &Model,
+    base: usize,
+    cur: &mut State,
+    name: usize,
+) -> Option<()> {
+    let rest = &m.chars[cur.i - base..];
+    debug_assert_eq!(rest.get(name), Some(&'['));
+    let n = rest[name + 1..]
         .iter()
         .take_while(|c| c.is_ascii_alphanumeric() || **c == '_')
         .count();
-    matches!(chars.get(name_end), Some('=' | '+' | '['))
+    let end = name + n + 2;
+    if n == 0
+        || end > 8192
+        || cur.i - base + end > m.end
+        || rest[end - 1] != ']'
+        || matches!(rest.get(end), Some('+' | '=' | '<' | '>'))
+    {
+        return None;
+    }
+    cur.push_word();
+    db.put(2, cur.i, cur.ctx);
+    cur.i += name;
+    cur.push_nest(db, CTX_BRAX, "a[");
+    db.put(2, cur.i, ATTR_GLOB);
+    cur.i += 1;
+    cur.record(db);
+    db.put(2, cur.i, CTX_BRAX);
+    cur.i += n;
+    cur.record(db);
+    db.put(2, cur.i, ATTR_GLOB);
+    cur.i += 1;
+    cur.pop_nest(db)
 }
+
+// Parse unambiguous case boundaries and for-loop headers. The normal word machinery
+// preserves the subject and each pattern's sibling links.
+fn compound_word(
+    db: &mut Store,
+    m: &Model,
+    base: usize,
+    cur: &mut State,
+    nounset: bool,
+) -> Option<()> {
+    let i = cur.i;
+    let p = i - base;
+    let chars = &m.chars;
+    let c = chars[p];
+    let h = m.hints[p];
+    if cur.wb < 0 && matches!(c, ' ' | '\t' | '\n') {
+        let len = chars[p..]
+            .iter()
+            .take_while(|ch| {
+                matches!(ch, ' ' | '\t') || matches!(cur.ctx, CTX_CASE | CTX_FARGX3) && **ch == '\n'
+            })
+            .count();
+        if len == 0 || p + len > m.end {
+            return None;
+        }
+        // A newline ends the word list. Bash gives the entire run of
+        // whitespace, including preceding spaces, the new context.
+        if cur.ctx == CTX_FARGX3 && chars[p..p + len].contains(&'\n') {
+            cur.ctx = CTX_CMDXD;
+        }
+        db.put(2, i, cur.ctx);
+        cur.i += len;
+        return Some(());
+    }
+    match cur.ctx {
+        CTX_CASE if c == '#' && h.kind == b'c' => {
+            db.used_comment = true;
+            db.put(2, i, ATTR_COMMENT);
+            cur.i += h.len;
+        }
+        CTX_CASE if c == '(' => {
+            db.put(2, i, ATTR_GLOB);
+            cur.ctx = CTX_CPATX;
+            cur.i += 1;
+        }
+        CTX_FARGX1 if !nounset && (c.is_ascii_alphabetic() || c == '_') => {
+            // A loop variable has global coloring without readvar's nounset error.
+            let n = identifier_length(&chars[p..]);
+            if p + n > m.end || !matches!(chars.get(p + n), Some(' ' | '\t')) {
+                return None;
+            }
+            db.variable(&chars[p..p + n], i, Access::Read)?;
+            cur.push_word();
+            cur.i += n;
+        }
+        CTX_FARGX3 if c == ';' && !matches!(chars.get(p + 1), Some(';' | '&')) => {
+            db.put(2, i, ATTR_DEL);
+            cur.ctx = CTX_CMDXD;
+            cur.i += 1;
+        }
+        CTX_FARGX3 if matches!(h.kind, b'o' | b'j' | b'q') => {
+            cur.push_word();
+            quoted_word(db, cur, h);
+        }
+        CTX_CARGX2 | CTX_FARGX2
+            if p + 2 <= m.end
+                && chars[p..p + 2] == ['i', 'n']
+                && matches!(chars.get(p + 2), Some(' ' | '\t' | '\n')) =>
+        {
+            cur.push_word();
+            db.put(2, i, cur.ctx);
+            cur.i += 2;
+        }
+        CTX_CPATX0 if matches!(c, ')' | '|') => {
+            db.put(2, i, ATTR_GLOB);
+            cur.ctx = if c == ')' { CTX_CMDX } else { CTX_CPATX };
+            cur.i += 1;
+        }
+        CTX_CPATX | CTX_CPATI | CTX_CARGX1 | CTX_CARGI1 | CTX_FARGX3 => {
+            if c == '$' && !matches!(cur.ctx, CTX_CPATX | CTX_CPATI) {
+                cur.push_word();
+                return dollar(db, m, base, cur, nounset);
+            }
+            if c == '\'' && chars.get(p + 1) == Some(&'\'') && p + 2 <= m.end {
+                cur.push_word();
+                db.put(2, i, ATTR_QDEL);
+                db.put(2, i + 1, ATTR_QDEL);
+                cur.i += 2;
+            } else if c == '\'' && h.kind == b'j' {
+                cur.push_word();
+                quoted_word(db, cur, h);
+            } else if c.is_ascii_alphanumeric() || matches!(c, '_' | ':' | '*' | '?') {
+                return word_piece(db, m, base, cur, cur.wb < 0);
+            } else {
+                return None;
+            }
+        }
+        _ => return None,
+    }
+    Some(())
+}
+
 fn word_piece(
     db: &mut Store,
     m: &Model,
@@ -1025,6 +1198,9 @@ fn arithmetic(db: &mut Store, m: &Model, base: usize, cur: &mut State) -> Option
             .take_while(|c| !ident(c) && !m.expr_specials.contains(c))
             .count();
         (len, CTX_EXPR)
+    } else if m.mixed && c == '!' && rest.get(1) == Some(&'=') {
+        // '=' stops history expansion. Keep the separate operator row.
+        (1, CTX_EXPR)
     } else if matches!(c, '(' | ')' | '[' | ']' | '}') {
         let nest = cur.nest as usize;
         let row = db.rows[3].get(&nest)?;
@@ -1136,6 +1312,50 @@ fn token(
         cur.push_nest(db, CTX_EXPR, "((");
         cur.i += 2;
         return Some(());
+    }
+    if m.mixed {
+        if cur.wb < 0
+            && matches!(
+                cur.ctx,
+                CTX_CMDX | CTX_CMDXV | CTX_ARGX | CTX_ARGVX | CTX_ARGEX | CTX_CMDXE
+            )
+            && p + 2 <= m.end
+            && chars[p..p + 2] == [';', ';']
+            && chars.get(p + 2) != Some(&'&')
+        {
+            db.put(2, i, ATTR_DEL);
+            cur.ctx = CTX_CASE;
+            cur.i += 2;
+            return Some(());
+        }
+        if cur.ctx == CTX_CASE
+            && h.kind == b'w'
+            && chars[p..end] == ['e', 's', 'a', 'c']
+            && matches!(chars.get(end), Some(' ' | '\t' | '\n') | None)
+        {
+            cur.ctx = CTX_CMDX;
+        }
+        if matches!(cur.ctx, CTX_CONDX | CTX_CPATX) {
+            let name = identifier_length(&chars[p..]);
+            if name > 0 && chars.get(p + name) == Some(&'[') {
+                return pattern_class(db, m, base, cur, name);
+            }
+        }
+        if matches!(
+            cur.ctx,
+            CTX_FARGX1
+                | CTX_FARGX2
+                | CTX_FARGX3
+                | CTX_CASE
+                | CTX_CARGX1
+                | CTX_CARGX2
+                | CTX_CARGI1
+                | CTX_CPATX
+                | CTX_CPATX0
+                | CTX_CPATI
+        ) {
+            return compound_word(db, m, base, cur, nounset);
+        }
     }
     if cur.ctx == CTX_FNAMEX && (chars[p].is_ascii_alphanumeric() || chars[p] == '_') {
         return function_name(db, m, base, cur, count);
@@ -1573,6 +1793,49 @@ pub(super) fn plan(args: &[&str]) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn case_pattern_keeps_the_identifier_and_bracket_in_one_step() {
+        let chars: Vec<_> = "(vi_[xs]map:*)".chars().collect();
+        let m = Model {
+            mixed: true,
+            end: chars.len(),
+            hints: vec![Hint::default(); chars.len()],
+            chars,
+            word_specials: "[]:*)".chars().collect(),
+            expr_specials: HashSet::new(),
+            parameter_specials: HashSet::new(),
+            replacement_specials: HashSet::new(),
+            brace_expansion: true,
+        };
+        let start = State {
+            i: 20,
+            ctx: CTX_CASE,
+            wb: -1,
+            wt: -1,
+            nest: -1,
+            child: 18,
+            prev: -1,
+            look: 21,
+        };
+        let mut db = Store::default();
+        let (tail, pending, range) = step(&mut db, &m, 20, start, false).unwrap();
+        assert!(!pending);
+        assert_eq!((tail.ctx, tail.i, range), (CTX_CMDX, 34, [33, 33]));
+        assert!(db.cell(0, 24).is_empty());
+        assert_eq!(
+            db.cell(3, 24),
+            format!("{CTX_CPATI} 3 {CTX_CPATX} -1 -1 6 none a[")
+        );
+        assert_eq!(db.cell(1, 27), "na[ 4 -1 -1 - ");
+        assert_eq!(db.cell(1, 32), format!("{CTX_CPATI} 12 5 15 - "));
+        // A dirty interval ending before ']' must resume before the name.
+        let mut db = Store::default();
+        let incomplete = Model { end: 7, ..m };
+        let (tail, _, _) = step(&mut db, &incomplete, 20, start, false).unwrap();
+        assert_eq!((tail.ctx, tail.i), (CTX_CPATX, 21));
+        assert!(db.rows[3].is_empty());
+    }
 
     #[test]
     fn failed_speculation_restores_overwritten_and_new_rows() {

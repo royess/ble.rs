@@ -745,7 +745,7 @@ fi
 # Compare a reusable function-body template, including a dirty insertion
 # in front of an existing command and a callback that changes later syntax.
 if ((_ble_bash>=40400)); then
-  ble/test/start-section 'ble/syntax/templates' 41
+  ble/test/start-section 'ble/syntax/templates' 45
   (
     function template-edit {
       local bleopt_native_backend=$1 prefix=$'echo before\n' suffix='() { echo after; }'
@@ -771,6 +771,31 @@ if ((_ble_bash>=40400)); then
     ble/string#repeat $'function seed {\n  for item in a b; do\n    echo "$item"\n  done\n  [[ -n $item ]] &&\n    ((n++))\n  [[ -z $item ]] ||\n    echo done\n}\n' 10
     input=$ret'func '
     ble/test 'expected=$(template-edit bash) && actual=$(template-edit auto) && [[ $actual == "$expected" ]]'
+
+    # Verify the initial tables and a restart inside a pattern. Spaces
+    # before a newline belong to the next context in a for word list.
+    (
+      function compound-edit {
+        local bleopt_native_backend=$1 at=${#head}
+        ble/syntax/initialize-vars
+        ble/syntax/parse "$input" ''
+        declare -p "${_ble_syntax_VARNAMES[@]}"
+        ble/syntax/parse "${input::at}z${input:at}" '' "$at" "$((at+1))" "$at"
+        declare -p "${_ble_syntax_VARNAMES[@]}"
+      }
+      ble/string#repeat x 1100
+      suffix=$'\n# '$ret$'\n'
+      head=$'#!/bin/bash\nfunction demo {\n  case $key:${name%+} in\n  (vi_[x'
+      input=$head$'s]map:*) out=$key ;; # comment\n  (a|b) ;;\n  (*) out= ;;\n  esac\n  [[ $key == vi_[no]map ]] && ((n!=1))\n}\n'$suffix
+      ble/test 'expected=$(compound-edit bash) && actual=$(compound-edit auto) && [[ $actual == "$expected" ]]'
+      head=$'#!/bin/bash\nfor item in "${arr[@]}" '
+      input=$head$' \n do echo "${item%%:*}"; done\nfor arg in a b; do echo "$arg"; done\n'$suffix
+      ble/test 'expected=$(compound-edit bash) && actual=$(compound-edit auto) && [[ $actual == "$expected" ]]'
+      ble/test '(_ble_bash_set+=u; expected=$(compound-edit bash) && actual=$(compound-edit auto) && [[ $actual == "$expected" ]])'
+      head=$'#!/bin/bash\ncase $x in (foo['
+      input=$head$'a-z]|bar) echo x ;;& (x) ;; esac\n[[ $x == vi_[abc ]]\n'$suffix
+      ble/test 'expected=$(compound-edit bash) && actual=$(compound-edit auto) && [[ $actual == "$expected" ]]'
+    )
 
     # A large comment separates two functions. Check offsets and the old
     # suffix when a mixed-source paste crosses the former 64 Ki limit.

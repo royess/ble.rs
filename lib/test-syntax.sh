@@ -1047,7 +1047,7 @@ if ((_ble_bash>=40400)); then
   ble/test/end-section
 fi
 
-ble/test/start-section 'ble/syntax/highlight' 56
+ble/test/start-section 'ble/syntax/highlight' 59
 
 # Exercise the in-process tables directly as well as through the normal
 # composer. A late malformed cell must not install a partially painted frame.
@@ -1293,6 +1293,30 @@ ble/test/start-section 'ble/syntax/highlight' 56
       }
       expected=$(snapshot bash "$input")
       ble/test '[[ $expected == *declare-hook* && $(snapshot auto "$input") == "$expected" ]]'
+    )
+  )
+
+  (
+    # The assignment and the nested expression end in the same tree cell.
+    # Both the child links and a shadowed RHS variable must survive grouping.
+    function ble/decode/has-input { return 1; }
+    ble/string#repeat $'a=() b=(x y) c=$((1+2)) d=${a[0]} e=${s:1} f=${1:-a} g=${#a[@]} h=$ret i=${s}\n' 16
+    input=$ret
+    expected=$(snapshot bash "$input")
+    ble/test '[[ $(snapshot auto "$input") == "$expected" ]]'
+    (
+      ret=GNUmakefile
+      expected=$(snapshot bash "$input")
+      ble/test '[[ $(snapshot auto "$input") == "$expected" ]]'
+    )
+    (
+      ble/function#copy ble/syntax:bash/simple-word/is-simple bletest/is-simple
+      function ble/syntax:bash/simple-word/is-simple {
+        [[ $1 != '()' ]] || printf 'array-hook\n'
+        bletest/is-simple "$@"
+      }
+      expected=$(snapshot bash "$input")
+      ble/test '[[ $expected == *array-hook* && $(snapshot auto "$input") == "$expected" ]]'
     )
   )
 

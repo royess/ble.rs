@@ -202,10 +202,38 @@ fn assignment_group(word: &str) -> Option<(usize, &str)> {
     }
 }
 
+// The stock simple-word and separated-path grammars both require a
+// complete first element. Neither accepts a parenthesis, arithmetic
+// substitution or a parameter operator at the start of an assignment RHS.
+fn nested_assignment(word: &str, child: &str) -> bool {
+    let Some((name, rhs)) = word.split_once('=') else {
+        return false;
+    };
+    if !identifier(name) {
+        return false;
+    }
+    match child {
+        "nnone" => rhs.starts_with('('),
+        "n$((" => rhs.starts_with("$(("),
+        "n${" => {
+            let Some(param) = rhs.strip_prefix("${") else {
+                return false;
+            };
+            let param = param.strip_prefix('#').unwrap_or(param);
+            let Some(i) = param.find(['[', ':', '%', '#', '/']) else {
+                return false;
+            };
+            identifier(&param[..i]) || matches!(&param.as_bytes()[..i], [b'1'..=b'9'])
+        }
+        _ => false,
+    }
+}
+
 fn literal_groups(
     input: &str,
     [command, argument, condition, function_name, value, assignment, declaration]: [&str; 7],
     file_mode: &str,
+    nested: bool,
     out: &mut impl Write,
 ) -> io::Result<()> {
     let paths = matches!(file_mode, "files-paths" | "check-missing-paths");
@@ -252,6 +280,19 @@ fn literal_groups(
                 .and_then(|distance| end.checked_sub(distance))
                 .and_then(|previous| commands[previous])
         };
+        // The child ends in the same cell. Resolve only the outer color.
+        if nested
+            && row.len() == 10
+            && row[0] == assignment
+            && row[2] == "0"
+            && row[4] == "-"
+            && nested_assignment(at(row[1])?.1, row[5])
+        {
+            simple.entry((0, "()")).or_insert_with(Vec::new).push(end);
+            words += 1;
+            remaining = true;
+            continue;
+        }
         // A single quoted reference shares its end with the quote node.
         // Group the outer argument only. The shell retains its sibling link
         // and verifies the expansion cache before reusing an empty result.
@@ -930,6 +971,8 @@ pub fn run(args: &[OsString]) -> io::Result<()> {
             }
         }
         ["literal", command, argument, condition, function_name, options @ ..] => {
+            let nested = options.last() == Some(&"nested");
+            let options = if nested { &options[..options.len() - 1] } else { options };
             let (value, mode, assignment, declaration) = match options {
                 [mode] => ("", *mode, "", ""),
                 [value, mode] => (*value, *mode, "", ""),
@@ -951,6 +994,7 @@ pub fn run(args: &[OsString]) -> io::Result<()> {
                     declaration,
                 ],
                 mode,
+                nested,
                 &mut output,
             )?;
         }
@@ -1053,6 +1097,7 @@ mod tests {
             &input,
             ["2", "4", "33", "22", "24", "7", "29"],
             "files",
+            false,
             &mut output,
         )
         .unwrap();
@@ -1070,6 +1115,35 @@ mod tests {
             );
         }
         assert!(!result.contains("$?"));
+    }
+
+    #[test]
+    fn nested_assignments_preserve_the_child_and_reject_simple_expansions() {
+        assert!(nested_assignment("a=(x y)", "nnone"));
+        assert!(nested_assignment("a=$((1+2))", "n$(("));
+        for word in ["x=${arr[0]}", "x=${#arr[@]}", "x=${1:-a}", "x=${s:1}"] {
+            assert!(nested_assignment(word, "n${"), "{word}");
+        }
+        for word in ["x=${s}", "x=${#s}", "x=${s}/${a}", "x+=${a[0]}", "x[0]=${a[0]}"] {
+            assert!(!nested_assignment(word, "n${"), "{word}");
+        }
+        let text = "界 a=() ".repeat(16);
+        let mut tree = vec![""; text.chars().count()];
+        for pos in (0..tree.len()).step_by(7) {
+            tree[pos + 5] = "7 4 0 -1 - nnone 2 -1 -1 -";
+        }
+        let attrs = vec![""; tree.len()].join("\n");
+        let input = format!("{text}\0{}\0{attrs}\0", tree.join("\n"));
+        let mut output = Vec::new();
+        literal_groups(
+            &input,
+            ["2", "4", "33", "22", "24", "7", "29"],
+            "files",
+            true,
+            &mut output,
+        )
+        .unwrap();
+        assert_eq!(output, b"partial\n= 0 () 6 13 20 27 34 41 48 55 62 69 76 83 90 97 104 111\n");
     }
 
     #[test]
@@ -1097,6 +1171,7 @@ mod tests {
             &input,
             ["2", "4", "33", "22", "24", "7", "29"],
             "check-missing",
+            false,
             &mut output,
         )
         .unwrap();
@@ -1122,6 +1197,7 @@ mod tests {
             &input,
             ["2", "4", "33", "22", "24", "7", "29"],
             "default",
+            false,
             &mut output,
         )
         .unwrap();

@@ -9393,6 +9393,7 @@ _ble_syntax_declaration_readers=(
   ble/progcolor/wattr#setg ble/progcolor/wattr#setattr
   ble/syntax:bash/find-rhs ble/progcolor/highlight-filename.wattr
   ble/progcolor/highlight-filename/.detect-separated-path
+  ble/syntax:bash/simple-word/detect-separated-path ble/syntax:bash/simple-word/get-rex_element
   ble/progcolor/highlight-filename/.single.wattr ble/syntax/highlight/filetype
   ble/syntax/highlight/ls_colors ble/syntax/highlight/cmdtype
   ble/syntax/highlight/vartype ble/progcolor/eval-word
@@ -9451,7 +9452,7 @@ function ble/highlight/layer:syntax/word/.literal-groups {
     [[ $_ble_syntax_bash_histc12 == '!^' && $text == *[:,]* ]] && file_check=$file_check-paths
   fi
   IFS=$'\n' ble/util/assign-array groups 'builtin printf "%s\0" "$text" "${_ble_syntax_tree[*]}" "${_ble_syntax_attr[*]}" |
-    "$_ble_base/bin/ble-native" highlight literal "$CTX_CMDI" "$CTX_ARGI" "$CTX_CONDI" "$CTX_FNAMEI" "$CTX_VALI" "$file_check" "$ATTR_VAR" "$CTX_ARGVI" 2>/dev/null' &&
+    "$_ble_base/bin/ble-native" highlight literal "$CTX_CMDI" "$CTX_ARGI" "$CTX_CONDI" "$CTX_FNAMEI" "$CTX_VALI" "$file_check" "$ATTR_VAR" "$CTX_ARGVI" nested 2>/dev/null' &&
     ((${#groups[@]})) || return 1
 
   local header=${groups[0]} group_start=1 k record
@@ -9517,6 +9518,21 @@ function ble/highlight/layer:syntax/word/.literal-groups {
     fi
     if [[ $cmd == '=' ]]; then
       [[ $stock_declarations ]] || continue
+      if [[ $word == '()' ]]; then
+        # A nested RHS cannot start a path under the stock grammar. Keep
+        # the child and all sibling links when painting the outer node.
+        [[ $_ble_syntax_bash_histc12 == '!^' ]] &&
+          ble/progcolor/highlight-filename/.stock-word-grammar || continue
+        ble/string#split-words locations "$ends"
+        ble/progcolor/load-word-data "$first:0"
+        for e in "${locations[@]}"; do
+          entry=${_ble_syntax_tree[e-1]% }
+          [[ $entry == "$ATTR_VAR "*" 0 "*" - n"* ]] || continue
+          _ble_syntax_tree[e-1]=${entry/ - n/ d n}
+        done
+        ble/syntax/urange#update color_ "$wbeg" "$last"
+        continue
+      fi
       # Rust returns the width of NAME= in place of the node offset.
       # Only simple leaf nodes can appear in these groups.
       prefix=$nofs nofs=0
@@ -9524,6 +9540,11 @@ function ble/highlight/layer:syntax/word/.literal-groups {
         refname=${word:1}
         if [[ $refname == [1-9] ]]; then
           [[ ! ${_ble_edit_exec_lastparams[0]+set} ]] || continue
+        elif [[ $prefix != 0 ]] &&
+            builtin ble/builtin/visible-global --absent-global "$refname" 2>/dev/null; then
+          # Assignment RHS evaluation restores globals and disables globbing
+          # and the expansion cache. Plain painter locals can hide an unset name.
+          :
         elif [[ $refname != [a-z]* || $refname == *[!a-zA-Z0-9_]* ]] ||
             ! builtin ble/builtin/visible-global --passive-reads "$refname" 2>/dev/null ||
             [[ ${!refname+set} || ${!refname@a} ]] || builtin declare -p -- "$refname" &>/dev/null; then

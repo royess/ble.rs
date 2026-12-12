@@ -1898,6 +1898,19 @@ static int visible_global(WORD_LIST *args) {
   if (!strcmp(args->word->word, "--word-plan")) return word_plan(args->next);
   if (!strcmp(args->word->word, "--tree-links")) return tree_links(args->next);
   if (!strcmp(args->word->word, "--plan-handlers")) return handlers_match(args->next, "_ble_syntax_plan_handler_defs");
+  if (!strcmp(args->word->word, "--local-shadow")) {
+    WORD_LIST *arg = args->next;
+    const char *name = arg && arg->word ? arg->word->word : NULL;
+    /* A plain function local can be shadowed again by is-global/.test.
+       Keep the subshell for custom probes, traps and unusual scopes. */
+    return !name || arg->next || !ordinary_name(name) || !absent_global(name, 1) ||
+           function_trace_mode || debugging_mode || echo_command_at_execute ||
+#if DEFAULT_COMPAT_LEVEL >= 50
+           localvar_inherit ||
+#endif
+           find_function("local") ||
+           !changed_readers_match("_ble_syntax_stock_hidden_readers", hidden_readers);
+  }
   if (!strcmp(args->word->word, "--literal-readers"))
     return !stock_word_eval() || handlers_match(args->next, "_ble_syntax_declaration_defs");
   if (!strcmp(args->word->word, "--confirm-prefix")) return confirm_prefix(args->next);
@@ -1952,6 +1965,7 @@ static char *doc[] = {"Succeed when NAME is a directly visible, ordinary global 
                       "--word-slice bounds|node copies a UTF-8 word for the active syntax highlighter.",
 #endif
 #ifdef BLE_SCOPE_ARRAYS
+                      "--local-shadow confirms a plain local with no global for the stock scope probe.",
                       "--literal-readers verifies stock expansion and highlighting functions.",
                       "--plan-handlers verifies the live parser functions against their saved definitions.",
                       "--confirm-prefix PREFIX checks every live completion insertion.",
@@ -2001,7 +2015,7 @@ struct builtin BLE_SCOPE_STRUCT = {
 #endif
 #ifdef BLE_SCOPE_ARRAYS
   " | --copy-cells SRC DST [SIZE [MAX_OLD_SIZE | BEGIN END COUNT]] | --template-queries saved|check|paint | --parameter-face NAME MODE | --quoted-literal | --word-value WORD [grouped|list] | --word-defs [NAME ...] | --word-ifs [NAME ...] | --label | --read-paste [codes] | --literal-groups MODE CMD ARG COND FUNC VAL VAR ARGV PAT FOR1 FOR2 CASE2 | --word-plan KIND [ARG ARGV ARGE VAR] | --tree-links | --paint-group ENDS COLOR [quoted] | --word-colors FIRST LAST BEGIN END | --word-match path|simple WORD|noglob WORD|expanded WORD | --quoted-word-match path|simple WORD|noglob WORD"
-  " | --literal-readers NAME ... | --plan-handlers NAME ... | --confirm-prefix PREFIX | --pack-files | --layout-frame ARGS | --prepare-layout-tail | --shift-layout-rows | --skip-empty-parse-cells | --save-parse-tail"
+  " | --local-shadow NAME | --literal-readers NAME ... | --plan-handlers NAME ... | --confirm-prefix PREFIX | --pack-files | --layout-frame ARGS | --prepare-layout-tail | --shift-layout-rows | --skip-empty-parse-cells | --save-parse-tail"
   " | --dense-color-buffers | --write-color-range [full]"
 #ifndef BLE_FORWARD_ONLY_ARRAY
   " | --paint-attributes | --color-transitions | --paint-styles"

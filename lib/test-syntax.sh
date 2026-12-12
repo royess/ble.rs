@@ -259,7 +259,7 @@ fi
 (
   if (( _ble_bash >= 40400 )) &&
       { [[ $_ble_syntax_scope_status == ready ]] || ble/syntax/.enable-native-scope; }; then
-    ble/test/start-section 'ble/syntax/visible-global' 49
+    ble/test/start-section 'ble/syntax/visible-global' 50
     declare -g bletest_scope_value=global
     function scope-shadow {
       local bletest_scope_value
@@ -292,7 +292,7 @@ fi
       if builtin ble/builtin/visible-global --import-rows 2>/dev/null; then
         [[ $usage == *--import-rows* && $bletest_scope_help == *--import-rows* ]]
       else
-        for operation in --template-queries --parameter-face --word-ifs --word-defs --word-value --label --read-paste --literal-groups --word-plan --tree-links --paint-group --word-colors --import-rows --confirm-prefix --pack-files --copy-cells --dense-color-buffers --write-color-range --paint-changed-glyphs; do
+        for operation in --local-shadow --template-queries --parameter-face --word-ifs --word-defs --word-value --label --read-paste --literal-groups --word-plan --tree-links --paint-group --word-colors --import-rows --confirm-prefix --pack-files --copy-cells --dense-color-buffers --write-color-range --paint-changed-glyphs; do
           [[ $usage != *"$operation"* && $bletest_scope_help != *"$operation"* ]] || return 1
         done
       fi
@@ -780,6 +780,19 @@ fi
         [[ ${custom_rows[1]} == marker && ${_ble_textarea_buffer[1]} == marker ]]
       )
       ble/test 'scope-paint-buffer'
+    fi
+    if [[ $bletest_scope_help == *--local-shadow* ]]; then
+      function scope-local-shadow {
+        local _ble_local_native_scope=1 bleopt_native_backend=auto bletest_missing=local
+        builtin ble/builtin/visible-global --local-shadow bletest_missing &&
+          ! ble/variable#is-global bletest_missing &&
+          ! builtin ble/builtin/visible-global --local-shadow bletest_scope_value &&
+          (builtin trap : CHLD; ! builtin ble/builtin/visible-global --local-shadow bletest_missing) &&
+          (function ble/variable#is-global/.test { return 0; }
+           ! builtin ble/builtin/visible-global --local-shadow bletest_missing &&
+             ble/variable#is-global bletest_missing)
+      }
+      ble/test 'scope-local-shadow'
     fi
     if [[ $bletest_scope_help == *--hidden-unset* ]]; then
       ble/test 'scope-missing && scope-readonly && ! builtin ble/builtin/visible-global --hidden-unset bletest_scope_value'
@@ -1413,7 +1426,7 @@ if ((_ble_bash>=40400)); then
   ble/test/end-section
 fi
 
-ble/test/start-section 'ble/syntax/highlight' 84
+ble/test/start-section 'ble/syntax/highlight' 86
 
 # Exercise the in-process tables directly as well as through the normal
 # composer. A late malformed cell must not install a partially painted frame.
@@ -1745,6 +1758,20 @@ ble/test/start-section 'ble/syntax/highlight' 84
     input=$ret
     expected=$(declaration-cache bash "$input")
     ble/test '[[ $(declaration-cache auto "$input") == "$expected" ]]'
+  )
+
+  (
+    # Quoted literals keep their assignment boundary. Existing paths,
+    # quoted separators and expansions must keep their ordinary colors.
+    function ble/decode/has-input { return 1; }
+    ble/string#repeat $'a=\'missing file\' b="missing/child" blank=$\' \\t\' x=\'$literal\'\n' 22
+    input=$ret
+    expected=$(snapshot bash "$input")
+    ble/test '[[ $(snapshot auto "$input") == "$expected" ]]'
+    ble/string#repeat $'a=\'GNUmakefile\' b="lib/core-syntax.sh" x=\'a,b\' y="a:b" z="$PWD"\n' 20
+    input=$ret
+    expected=$(snapshot bash "$input")
+    ble/test '[[ $(snapshot auto "$input") == "$expected" ]]'
   )
 
   (

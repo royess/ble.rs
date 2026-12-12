@@ -96,6 +96,13 @@ SCENARIOS = {
     "quoted-options": multiline(b"".join(
         b'worker_%d "$OPTION_%d" "$ARG_%d" "$@" "$1" "$2" "$*"\n' % (i, i, i)
         for i in range(32)), comment_marker=True),
+    "quoted-assignments": multiline(
+        b"""local message='no file' file="dir/child" blank=$' \\t' label='$literal'\n""" * 20,
+        comment_marker=True),
+    # These names overlap locals in the syntax painter.
+    "conditional-words": multiline(
+        b"if [[ $cmd && $type && $rex && $index ]]; then echo ok; fi\n" * 20,
+        comment_marker=True),
     "heredoc": (b"\x1b[200~cat <<'EOF'\n" + b"The quick brown fox jumps over the lazy dog.\n" * 450
                 + b"EOF\nTAILENDPASTE \x1b[201~", b"TAILENDPASTE"),
     "chinese": (b"\x1b[200~cat <<'EOF'\n" + "这是中文测试。\n".encode() * 512

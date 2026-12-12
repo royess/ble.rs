@@ -540,9 +540,10 @@ function ble/variable#is-global/.test { ! local "$1"; }
 function ble/variable#is-global {
   if [[ ${_ble_local_native_scope-} && $bleopt_native_backend == auto &&
         $_ble_syntax_scope_status != unavailable && $1 == [a-z_]* ]] &&
-      { [[ $_ble_syntax_scope_status == ready ]] || ble/syntax/.enable-native-scope; } &&
-      builtin ble/builtin/visible-global "$1" 2>/dev/null; then
-    return 0
+      { [[ $_ble_syntax_scope_status == ready ]] || ble/syntax/.enable-native-scope; }; then
+    builtin ble/builtin/visible-global "$1" 2>/dev/null && return 0
+    # The adapter can also prove the negative for an ordinary local.
+    builtin ble/builtin/visible-global --local-shadow "$1" 2>/dev/null && return 1
   fi
   (builtin readonly "$1"; ble/variable#is-global/.test "$1") 2>/dev/null
 }

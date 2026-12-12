@@ -220,6 +220,41 @@ fn identifier(name: &str) -> bool {
     ) && name.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_')
 }
 
+// A fully quoted RHS is a single path component, even when it contains
+// slashes. Exclude list separators: their detection populates the eval cache.
+fn quoted_assignment(word: &str) -> Option<(usize, Cow<'_, str>)> {
+    let (name, rhs) = word.split_once('=')?;
+    if !identifier(name) || rhs.len() > 512 || rhs.contains([':', ',']) || !rhs.is_ascii() {
+        return None;
+    }
+    let value = if let Some(s) = rhs.strip_prefix('\'').and_then(|s| s.strip_suffix('\'')) {
+        if s.contains('\'') {
+            return None;
+        }
+        Cow::Borrowed(s)
+    } else if let Some(s) = rhs.strip_prefix("$'").and_then(|s| s.strip_suffix('\'')) {
+        let mut literal = String::new();
+        let mut chars = s.chars();
+        while let Some(c) = chars.next() {
+            literal.push(match c {
+                '\'' => return None,
+                '\\' => match chars.next()? {
+                    't' => '\t',
+                    'n' => '\n',
+                    'r' => '\r',
+                    '\\' => '\\',
+                    _ => return None,
+                },
+                _ => c,
+            });
+        }
+        Cow::Owned(literal)
+    } else {
+        Cow::Owned(double_quoted_literal(rhs)?)
+    };
+    Some((name.len() + 1, value))
+}
+
 fn assignment_group(word: &str) -> Option<(usize, &str)> {
     let (name, rhs) = word.split_once('=')?;
     if !identifier(name) {
@@ -554,6 +589,19 @@ pub(super) fn group_cells<'a>(
             let key = if kind == assignment && leaf {
                 assignment_group(word)
                     .map(|(width, value)| (width, Cow::Borrowed(value)))
+                    .or_else(|| {
+                        // Use the same missing-file proof as literal arguments.
+                        // Only the in-process adapter understands the $! marker.
+                        if syntax_only.is_empty() || file_mode == "default" {
+                            return None;
+                        }
+                        let (width, path) = quoted_assignment(word)?;
+                        let root = path.split('/').next()?;
+                        if root.is_empty() || filename_class(root, false) != Some(FileClass::Absent) {
+                            return None;
+                        }
+                        Some((width, Cow::Borrowed("$!")))
+                    })
                     .or_else(|| assignment_parts(word))
                     .or_else(|| assignment_list(word, row[2]))
             } else if kind == assignment {
@@ -1117,6 +1165,25 @@ mod tests {
             "[[:alpha:]]", "vi_[a", "a]b*",
         ] {
             assert_eq!(condition_group(word), None, "{word}");
+        }
+    }
+
+    #[test]
+    fn quoted_assignments_require_one_literal_path() {
+        for (word, expected) in [
+            ("x='$v'", "$v"),
+            (r#"x="dir/a b""#, "dir/a b"),
+            (r"x=$' \t'", " \t"),
+            (r"x=$'a\\b\n'", "a\\b\n"),
+        ] {
+            let (width, value) = quoted_assignment(word).unwrap();
+            assert_eq!((width, value.as_ref()), (2, expected));
+        }
+        for word in [
+            "a+='x'", "x='abc'foo", "x='a:b'", "x='a,b'", "x='a''b'",
+            r#"x="$v""#, r"x=$'\x41'", r"x=$'\0'", "x=$'a'$v'b'",
+        ] {
+            assert_eq!(quoted_assignment(word), None, "{word}");
         }
     }
 

@@ -9781,6 +9781,10 @@ function ble/highlight/layer:syntax/word/.literal-groups {
       if [[ $prefix == 0 && $word != '$'[1-9] ]]; then
         [[ $bleopt_highlight_filename ]] && ! ble/decode/has-input || continue
         [[ $word == '*' || $word == '()' ]] || ble/progcolor/highlight-filename/.passive-condition "$word" || continue
+      elif [[ $word == '$!' ]]; then
+        # A quoted literal with a missing root has a single default RHS.
+        [[ $__ble_pending_only && $_ble_syntax_bash_histc12 == '!^' ]] &&
+          builtin ble/builtin/visible-global --literal-readers "${_ble_syntax_declaration_readers[@]}" 2>/dev/null || continue
       elif [[ $word == '$:'* ]]; then
         [[ $__ble_pending_only && $_ble_syntax_bash_histc12 == '!^' &&
            ${_ble_syntax_bash_simple_eval_full@a} == A && :$highlight_eval_opts: != *:limit=[0-]* ]] &&

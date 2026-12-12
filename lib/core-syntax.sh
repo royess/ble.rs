@@ -1471,6 +1471,21 @@ function ble/syntax:bash/simple-word/eval/.impl {
     fi
   fi
 
+  # Only a bare empty parameter can yield zero fields here. Quoted
+  # empties are one argument. Leave polling and the cache in their callers.
+  if [[ ${ble_highlight_native_full-} && ${_ble_syntax_scope_status-} == ready &&
+        $__ble_flags != s && ( ! $__ble_word_limit || $__ble_word_limit == [1-9]* ) ]] &&
+      local _ble_local_word_value= 2>/dev/null &&
+      builtin ble/builtin/visible-global --word-value "$__ble_word" 2>/dev/null; then
+    if [[ $__ble_word == '$'* ]]; then
+      __ble_ret=()
+    else
+      __ble_ret=("$_ble_local_word_value")
+    fi
+    [[ $__ble_flags == f ]] && set +f
+    return 0
+  fi
+
   # @var __ble_user_vdefs
   #   The states of variables in the user space is obtained in this variable.
   #   We basically restore the states of the variables used in the variable
@@ -1484,7 +1499,14 @@ function ble/syntax:bash/simple-word/eval/.impl {
   local -a ret=()
   [[ $__ble_word != *'$'* ]] ||
     ble/syntax:bash/simple-word/extract-parameter-names "$__ble_word"
-  ble/util/assign __ble_user_vdefs 'ble/variable#print-user-definitions --hidden-only IFS "${ret[@]}"'
+  # Keep the evaluator and its positional parameters. Only omit printing
+  # and recapturing declarations when the live bindings need just stock IFS.
+  if [[ ${ble_highlight_native_full-} && ${_ble_syntax_scope_status-} == ready ]] &&
+      builtin ble/builtin/visible-global --word-ifs "${ret[@]}" 2>/dev/null; then
+    __ble_user_vdefs=$'declare IFS=\' \t\n\''
+  else
+    ble/util/assign __ble_user_vdefs 'ble/variable#print-user-definitions --hidden-only IFS "${ret[@]}"'
+  fi
 
   # Note: failglob 時に一致がないと実行されないので予め __ble_ret=() をする。
   #   また、エラーメッセージが生じるので /dev/null に繋ぐ。
@@ -2120,6 +2142,14 @@ function ble/variable#print-user-definitions {
   fi
   ((${#args[@]}==0)) || ble/variable#print-global-definitions "${args[@]}"
 }
+
+if ((_ble_bash>=40400)); then
+  ble/util/assign _ble_syntax_stock_word_eval 'builtin declare -pf -- \
+    ble/syntax:bash/simple-word/extract-parameter-names \
+    ble/syntax:bash/simple-word/extract-parameter-names/.process-dquot \
+    ble/syntax:bash/simple-word/eval/.eval-set ble/syntax:bash/simple-word/eval/.set-result'
+  ble/util/assign _ble_syntax_stock_word_defs 'builtin declare -pf -- ble/variable#print-user-definitions'
+fi
 
 ## @fn ble/syntax/highlight/vartype varname [opts [tail]]
 ##   変数の種類・状態に応じた属性値を決定します。

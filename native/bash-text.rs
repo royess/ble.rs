@@ -276,6 +276,64 @@ pub unsafe extern "C" fn ble_quoted_match_subject(
     }
 }
 
+// Only one shell word, with no splitting or path expansion. A bare
+// reference is accepted by the adapter only for the zero-field case.
+#[derive(Debug, PartialEq)]
+enum Operand<'a> {
+    Literal(&'a [u8]),
+    Quoted(&'a [u8]),
+    Bare(&'a [u8]),
+}
+
+fn operand(word: &[u8]) -> Option<Operand<'_>> {
+    if !word.is_empty() && word.iter().all(|c| c.is_ascii_alphanumeric() || b"_./-".contains(c)) {
+        return Some(Operand::Literal(word));
+    }
+    if let [b'\'', inner @ .., b'\''] = word {
+        return (!inner.contains(&b'\'')).then_some(Operand::Literal(inner));
+    }
+    let (name, quoted) = match word {
+        [b'"', b'$', name @ .., b'"'] => (name, true),
+        [b'$', name @ ..] => (name, false),
+        _ => return None,
+    };
+    if !matches!(name.first(), Some(b'a'..=b'z' | b'_'))
+        || !name.iter().all(|c| c.is_ascii_alphanumeric() || *c == b'_')
+        || name == b"_"
+        || name.starts_with(b"__ble_")
+    {
+        return None;
+    }
+    Some(if quoted { Operand::Quoted(name) } else { Operand::Bare(name) })
+}
+
+/// Copy the literal or parameter name into independent adapter storage.
+/// Return 1 for a literal, 2 for a quoted name, 3 for a bare name, or 0
+/// when the original Bash evaluator is required.
+///
+/// # Safety
+/// The input is a stable C string. The caller supplies a disjoint,
+/// initialized buffer of cap bytes, including room for a terminator.
+#[no_mangle]
+pub unsafe extern "C" fn ble_word_operand(word: *const c_char, out: *mut u8, cap: usize) -> i32 {
+    // SAFETY: Both buffers are live for this call and do not overlap.
+    let (word, out) = unsafe {
+        (CStr::from_ptr(word).to_bytes(), std::slice::from_raw_parts_mut(out, cap))
+    };
+    let (kind, value) = match operand(word) {
+        Some(Operand::Literal(value)) => (1, value),
+        Some(Operand::Quoted(name)) => (2, name),
+        Some(Operand::Bare(name)) => (3, name),
+        None => return 0,
+    };
+    if value.len() >= cap {
+        return 0;
+    }
+    out[..value.len()].copy_from_slice(value);
+    out[value.len()] = 0;
+    kind
+}
+
 type ReadCell = unsafe extern "C" fn(*mut std::ffi::c_void, usize, i64) -> *const c_char;
 type WriteCell = unsafe extern "C" fn(*mut std::ffi::c_void, i64, *const c_char) -> bool;
 
@@ -590,6 +648,18 @@ pub unsafe extern "C" fn ble_paint_changed_glyphs(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn simple_operands_keep_empty_arguments_distinct_from_missing_fields() {
+        assert_eq!(operand(b"''"), Some(Operand::Literal(b"")));
+        assert_eq!(operand(b"'a $name *'"), Some(Operand::Literal(b"a $name *")));
+        assert_eq!(operand(b"-v"), Some(Operand::Literal(b"-v")));
+        assert_eq!(operand(br#""$name""#), Some(Operand::Quoted(b"name")));
+        assert_eq!(operand(b"$name"), Some(Operand::Bare(b"name")));
+        for word in ["", "$_", "$?", "$1", "$PATH", "$a*", "$a$b", "'a''b'", "${x}", "a=b"] {
+            assert_eq!(operand(word.as_bytes()), None, "{word}");
+        }
+    }
 
     #[test]
     fn completion_preserves_character_counts_and_rejects_partial_records() {

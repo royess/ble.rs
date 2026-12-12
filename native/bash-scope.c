@@ -936,6 +936,78 @@ static int changed_readers_match(const char *snapshot, const char *const *names)
   return !*rest;
 }
 
+static int word_parameter(const char *name) {
+  char loader[256] = "ble/variable#load-user-state/variable:";
+  return name && ordinary_name(name) && strlen(name) < sizeof(loader) - strlen(loader) &&
+         strncmp(name, "__ble_", 6) && strncmp(name, "_ble_local_", 11) &&
+         !find_function(strcat(loader, name));
+}
+
+/* The caller already extracted the names. A loader can be installed
+   between two words, so check both functions and bindings on every call. */
+static int word_ifs(WORD_LIST *args) {
+  static const char *const loaders[] = {
+    "ble/util/assign", "ble/function#try", "ble/is-function", "ble/util/setexit",
+    "ble/variable#load-user-state/variable:IFS", "ble/base/adjust-bash-options/.load-user-state",
+    "ble/variable#get-attr", "ble/variable#print-global-definitions",
+    "ble/variable#for-global-variables", NULL
+  };
+  static const char *const printers[] = {"ble/variable#print-user-definitions", NULL};
+  if (echo_command_at_execute || function_trace_mode || debugging_mode || mark_modified_vars ||
+#if DEFAULT_COMPAT_LEVEL >= 50
+      localvar_inherit ||
+#endif
+      unbound_vars_is_error || match_ignore_case || !shell_variables || !global_variables ||
+      !plain_setting("bleopt_native_backend", "auto") || !plain_setting("_ble_syntax_scope_status", "ready") ||
+      !plain_setting("_ble_bash_IFS", " \t\n") || !plain_setting("IFS", " \t\n") ||
+      find_function("declare") || find_function("printf") || find_function("local")) return 1;
+  for (; args; args = args->next) {
+    const char *name = args->word ? args->word->word : NULL;
+    if (!word_parameter(name)) return 1;
+    if ((var_lookup(name, shell_variables) || var_lookup(name, global_variables)) && !ordinary_global(name))
+      return 1;
+  }
+  return !(changed_readers_match("_ble_syntax_stock_word_loaders", loaders) &&
+           changed_readers_match("_ble_syntax_stock_word_defs", printers));
+}
+
+extern int32_t ble_word_operand(const char *, unsigned char *, size_t);
+
+static int word_value(WORD_LIST *args) {
+  static const char *const readers[] = {
+    "ble/syntax:bash/simple-word/extract-parameter-names",
+    "ble/syntax:bash/simple-word/extract-parameter-names/.process-dquot",
+    "ble/syntax:bash/simple-word/eval/.eval-set", "ble/syntax:bash/simple-word/eval/.set-result", NULL
+  };
+  SHELL_VAR *dst = var_lookup("_ble_local_word_value", shell_variables);
+  if (!args || !args->word || args->next || !local_scalar(dst) || dst->context != variable_context ||
+      *dst->value) return 1;
+  unsigned char buf[1024] = {0};
+  int kind = ble_word_operand(args->word->word, buf, sizeof(buf));
+  if (!kind) return 1;
+  char *value = (char *)buf;
+  if (kind != 1) {
+    static const char *const hidden[] = {
+      "ble/variable#print-global-definitions/.print-decl", "ble/variable#is-global/.test", "ble/util/print", NULL
+    };
+    /* .eval-set itself declares ext. Its binding differs from this frame. */
+    if (!word_parameter(value) || !strcmp(value, "ext")) return 1;
+    if (absent_global(value, 0)) {
+      if (var_lookup(value, shell_variables) &&
+          !changed_readers_match("_ble_syntax_stock_hidden_readers", hidden)) return 1;
+      value = "";
+    } else {
+      if (!ordinary_global(value)) return 1;
+      SHELL_VAR *global = var_lookup(value, global_variables);
+      if ((global->attributes & ~(att_exported | att_readonly)) || !global->value) return 1;
+      value = global->value;
+    }
+    if (kind == 3 && *value) return 1;
+  }
+  if (word_ifs(NULL) || !changed_readers_match("_ble_syntax_stock_word_eval", readers)) return 1;
+  return bind_variable_value(dst, value, 0) ? 0 : 1;
+}
+
 /* Recheck every registered entry at each template boundary. A loader can
    redefine a function without changing its name between two frames. */
 static int plan_handlers_match(WORD_LIST *args) {
@@ -1257,6 +1329,8 @@ static int visible_global(WORD_LIST *args) {
 
 #ifdef BLE_SCOPE_TEXT
 #ifdef BLE_SCOPE_ARRAYS
+  if (!strcmp(args->word->word, "--word-value")) return word_value(args->next);
+  if (!strcmp(args->word->word, "--word-ifs")) return word_ifs(args->next);
   if (!strcmp(args->word->word, "--tree-links")) return tree_links(args->next);
   if (!strcmp(args->word->word, "--plan-handlers")) return plan_handlers_match(args->next);
   if (!strcmp(args->word->word, "--confirm-prefix")) return confirm_prefix(args->next);
@@ -1315,6 +1389,8 @@ static char *doc[] = {"Succeed when NAME is a directly visible, ordinary global 
                       "--prepare-layout-tail saves positions and shifts the cached positions and glyphs after an edit.",
                       "--shift-layout-rows translates a dense suffix of canonical screen positions.",
                       "--copy-cells SRC DST [SIZE [MAX_OLD_SIZE | BEGIN END COUNT]] copies dense indexed cells.",
+                      "--word-value WORD resolves a literal or ordinary parameter for the highlighter.",
+                      "--word-ifs accepts words needing only the default IFS declaration.",
                       "--tree-links indexes syntax nodes and forward sibling links in a local array.",
                       "--dense-color-buffers checks all five dense arrays used for cached painting.",
                       "--quoted-word-match path|simple WORD|noglob WORD matches standard EREs on long literals.",
@@ -1342,7 +1418,7 @@ struct builtin BLE_SCOPE_STRUCT = {
   " | --parse-slice delimiter|word|operand|completed | --parse-tail OFFSET|resumed | --parse-slice reference|operator | --same-source-word | --word-slice bounds|node"
 #endif
 #ifdef BLE_SCOPE_ARRAYS
-  " | --copy-cells SRC DST [SIZE [MAX_OLD_SIZE | BEGIN END COUNT]] | --tree-links | --quoted-word-match path|simple WORD|noglob WORD"
+  " | --copy-cells SRC DST [SIZE [MAX_OLD_SIZE | BEGIN END COUNT]] | --word-value WORD | --word-ifs [NAME ...] | --tree-links | --quoted-word-match path|simple WORD|noglob WORD"
   " | --plan-handlers NAME ... | --confirm-prefix PREFIX | --pack-files | --prepare-layout-tail | --shift-layout-rows | --skip-empty-parse-cells | --save-parse-tail"
   " | --dense-color-buffers | --write-color-range [full]"
 #ifndef BLE_FORWARD_ONLY_ARRAY

@@ -259,7 +259,7 @@ fi
 (
   if (( _ble_bash >= 40400 )) &&
       { [[ $_ble_syntax_scope_status == ready ]] || ble/syntax/.enable-native-scope; }; then
-    ble/test/start-section 'ble/syntax/visible-global' 33
+    ble/test/start-section 'ble/syntax/visible-global' 37
     declare -g bletest_scope_value=global
     function scope-shadow {
       local bletest_scope_value
@@ -292,7 +292,7 @@ fi
       if builtin ble/builtin/visible-global --import-rows 2>/dev/null; then
         [[ $usage == *--import-rows* && $bletest_scope_help == *--import-rows* ]]
       else
-        for operation in --tree-links --import-rows --confirm-prefix --pack-files --copy-cells --dense-color-buffers --write-color-range --paint-changed-glyphs; do
+        for operation in --word-ifs --word-value --tree-links --import-rows --confirm-prefix --pack-files --copy-cells --dense-color-buffers --write-color-range --paint-changed-glyphs; do
           [[ $usage != *"$operation"* && $bletest_scope_help != *"$operation"* ]] || return 1
         done
       fi
@@ -312,6 +312,40 @@ fi
                  builtin unset -f ble/cmdinfo/cmd:bletest/chroma && check-functions)'
       ble/test '(local -a hooks; builtin trap : CHLD; ! ble/syntax/.native-function-list hooks ble/cmdinfo/cmd:)'
       ble/test '(local -a hooks; function ble/util/compgen { :; }; ! ble/syntax/.native-function-list hooks ble/cmdinfo/cmd:)'
+    fi
+    if [[ $bletest_scope_help == *--word-value* ]] && builtin ble/builtin/visible-global --import-rows 2>/dev/null; then
+      function scope-word {
+        local bleopt_native_backend=auto _ble_local_word_value= _ble_bash_IFS=$' \t\n' IFS=$' \t\n'
+        builtin ble/builtin/visible-global --word-value "$1" &&
+          builtin test "$_ble_local_word_value" = "$2"
+      }
+      function scope-word-values {
+        scope-word '"$bletest_scope_value"' global && scope-word "'a b'" "a b" &&
+          ! scope-word '$bletest_scope_value' global && ! scope-word '"$ext"' ""
+      }
+      ble/test 'scope-word-values'
+      function scope-fields {
+        local bleopt_native_backend=auto ble_highlight_native_full=1 _ble_bash_IFS=$' \t\n' IFS=$' \t\n'
+        local bletest_missing=local
+        local -a __ble_ret
+        scope-word '"$bletest_missing"' '' &&
+          ble/syntax:bash/simple-word/eval/.impl '"$bletest_missing"' noglob &&
+          ((${#__ble_ret[@]}==1)) && [[ ! ${__ble_ret[0]} ]] &&
+          ble/syntax:bash/simple-word/eval/.impl '$bletest_missing' noglob &&
+          ((${#__ble_ret[@]}==0)) && [[ $- != *f* ]]
+      }
+      ble/test '(set +f; scope-fields)'
+      function scope-word-loader {
+        local bleopt_native_backend=auto _ble_bash_IFS=$' \t\n' IFS=$' \t\n'
+        builtin ble/builtin/visible-global --word-ifs bletest_scope_value || return 1
+        function ble/variable#load-user-state/variable:bletest_scope_value { return 1; }
+        ! builtin ble/builtin/visible-global --word-ifs bletest_scope_value &&
+          ! scope-word '"$bletest_scope_value"' global || return 1
+        _ble_bash_IFS=:
+        ! builtin ble/builtin/visible-global --word-ifs
+      }
+      ble/test '(scope-word-loader)'
+      ble/test '(function ble/variable#load-user-state/variable:IFS { return 1; }; ! scope-word simple simple)'
     fi
     if [[ $bletest_scope_help == *--tree-links* ]] && builtin ble/builtin/visible-global --import-rows 2>/dev/null; then
       function scope-tree-links {

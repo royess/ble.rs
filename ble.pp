@@ -3323,6 +3323,12 @@ if ((_ble_bash>=40400)); then
   ble/util/assign _ble_syntax_stock_state_defs 'builtin declare -f -- "${_ble_syntax_stock_state_loaders[@]}"'
   ble/util/assign _ble_syntax_stock_compgen 'builtin type -at compgen; builtin declare -pf -- ble/util/compgen ble/util/assign-array'
   [[ $_ble_syntax_stock_compgen == builtin$'\n'* ]] || _ble_syntax_stock_compgen=
+  ble/util/assign _ble_syntax_stock_word_loaders 'builtin declare -pf -- \
+    ble/util/assign ble/function#try ble/is-function ble/util/setexit \
+    ble/variable#load-user-state/variable:IFS ble/base/adjust-bash-options/.load-user-state \
+    ble/variable#get-attr ble/variable#print-global-definitions ble/variable#for-global-variables'
+  ble/util/assign _ble_syntax_stock_hidden_readers 'builtin declare -pf -- \
+    ble/variable#print-global-definitions/.print-decl ble/variable#is-global/.test ble/util/print'
   ble/util/assign _ble_syntax_stock_ifs_def 'builtin declare -f -- ble/variable#load-user-state/variable:IFS'
   ble/util/assign _ble_syntax_stock_dict_getters 'builtin declare -f -- ble/gdict#get ble/dict#get'
 fi

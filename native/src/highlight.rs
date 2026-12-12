@@ -2,6 +2,7 @@
 mod tree_links;
 #[path = "transition_rows.rs"]
 mod transition_rows;
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::io::{self, Read, Write};
@@ -249,6 +250,43 @@ fn assignment_group(word: &str) -> Option<(usize, &str)> {
     }
 }
 
+// Encode one unsplit RHS as colon-delimited pieces. No shell source is
+// evaluated. The caller checks every scalar and the final path at use.
+fn assignment_parts(word: &str) -> Option<(usize, Cow<'_, str>)> {
+    let (name, mut rhs) = word.split_once('=')?;
+    if !identifier(name) || !rhs.starts_with('$') || rhs.len() > 512 {
+        return None;
+    }
+    let mut plan = String::from("$@");
+    while !rhs.is_empty() {
+        if let Some(rest) = rhs.strip_prefix(r"$'\n'") {
+            plan.push_str("n:");
+            rhs = rest;
+        } else if let Some(rest) = rhs.strip_prefix('\'') {
+            let (literal, tail) = rest.split_once('\'')?;
+            if !literal.bytes().all(|c| c.is_ascii_alphanumeric() || b"_.-?".contains(&c)) {
+                return None;
+            }
+            plan.push('+');
+            plan.push_str(literal);
+            plan.push(':');
+            rhs = tail;
+        } else {
+            let rest = rhs.strip_prefix('$')?;
+            let end = rest.find(['$', '\'']).unwrap_or(rest.len());
+            let var = &rest[..end];
+            if !identifier(var) || var.starts_with(|c: char| c.is_ascii_uppercase()) || var == "_" {
+                return None;
+            }
+            plan.push('$');
+            plan.push_str(var);
+            plan.push(':');
+            rhs = &rest[end..];
+        }
+    }
+    Some((name.len() + 1, Cow::Owned(plan)))
+}
+
 // The stock simple-word and separated-path grammars both require a
 // complete first element. Neither accepts a parenthesis, arithmetic
 // substitution or a parameter operator at the start of an assignment RHS.
@@ -262,16 +300,32 @@ fn nested_assignment(word: &str, child: &str) -> bool {
     match child {
         "nnone" => rhs.starts_with('('),
         "n$((" => rhs.starts_with("$(("),
-        "n${" => {
-            let Some(param) = rhs.strip_prefix("${") else {
-                return false;
-            };
-            let param = param.strip_prefix('#').unwrap_or(param);
-            let Some(i) = param.find(['[', ':', '%', '#', '/']) else {
-                return false;
-            };
-            identifier(&param[..i]) || matches!(&param.as_bytes()[..i], [b'1'..=b'9'])
-        }
+        "n${" => parameter_operator(rhs),
+        _ => false,
+    }
+}
+
+fn parameter_operator(word: &str) -> bool {
+    let Some(param) = word.strip_prefix("${") else {
+        return false;
+    };
+    let param = param.strip_prefix(['#', '!']).unwrap_or(param);
+    let Some(i) = param.find(['[', ':', '%', '#', '/']) else {
+        return false;
+    };
+    identifier(&param[..i]) || matches!(&param.as_bytes()[..i], [b'1'..=b'9' | b'@'])
+}
+
+// A quote containing an operator cannot match the stock simple-word
+// grammar. Require the operator at the start so no path prefix is lost.
+fn nested_operand(word: &str, child: &str) -> bool {
+    match child {
+        "n${" => parameter_operator(word),
+        "n$((" => word.starts_with("$(("),
+        "nnone" => word
+            .strip_prefix('"')
+            .and_then(|s| s.strip_suffix('"'))
+            .is_some_and(|s| s.starts_with("$((") || parameter_operator(s)),
         _ => false,
     }
 }
@@ -328,17 +382,28 @@ fn literal_groups(
                 .and_then(|previous| commands[previous])
         };
         // The child ends in the same cell. Resolve only the outer color.
-        if nested
-            && row.len() == 10
-            && row[0] == assignment
-            && row[2] == "0"
-            && row[4] == "-"
-            && nested_assignment(at(row[1])?.1, row[5])
-        {
-            simple.entry((0, "()")).or_insert_with(Vec::new).push(end);
-            words += 1;
-            remaining = true;
-            continue;
+        if nested && row.len() == 10 && row[2] == "0" && row[4] == "-" {
+            let (_, word) = at(row[1])?;
+            let kind = row[0];
+            if (kind == assignment && nested_assignment(word, row[5]))
+                || ((kind == condition || kind == value) && nested_operand(word, row[5]))
+            {
+                simple.entry((0, Cow::Borrowed("()"))).or_insert_with(Vec::new).push(end);
+                words += 1;
+                remaining = true;
+                continue;
+            }
+            if kind == argument && nested_operand(word, row[5]) {
+                if let Some(cmd) = commands[end] {
+                    groups
+                        .entry((cmd, kind, "()", "", 0))
+                        .or_insert_with(Vec::new)
+                        .push(end);
+                    words += 1;
+                    remaining = true;
+                    continue;
+                }
+            }
         }
         // A single quoted reference shares its end with the quote node.
         // Group the outer argument only. The shell retains its sibling link
@@ -402,8 +467,10 @@ fn literal_groups(
         if !assignment.is_empty() && index == 0 {
             let key = if kind == assignment && leaf {
                 assignment_group(word)
+                    .map(|(width, value)| (width, Cow::Borrowed(value)))
+                    .or_else(|| assignment_parts(word))
             } else if kind == condition {
-                condition_group(word).map(|value| (0, value))
+                condition_group(word).map(|value| (0, Cow::Borrowed(value)))
             } else {
                 None
             };
@@ -1172,6 +1239,31 @@ mod tests {
             "[[:alpha:]]", "vi_[a", "a]b*",
         ] {
             assert_eq!(condition_group(word), None, "{word}");
+        }
+    }
+
+    #[test]
+    fn assignment_parts_keep_variables_separate_from_literal_bytes() {
+        let (prefix, plan) = assignment_parts(r"foo=$old$'\n'$part'x'").unwrap();
+        assert_eq!(prefix, 4);
+        assert_eq!(plan, "$@$old:n:$part:+x:");
+        assert_eq!(assignment_parts("a=$_name").unwrap().1, "$@$_name:");
+        for word in [
+            "n=$@", "n=$1", "n=$_", "n=$HOME", "n=$a:$b", "n=$a/b", "n=$a'*'", "n=$a' '",
+            "n=$a${b}", "n=$(cmd)", "n=$a'unclosed", "n=$a$'x'", "n[0]=$a",
+        ] {
+            assert!(assignment_parts(word).is_none(), "{word}");
+        }
+    }
+
+    #[test]
+    fn nested_operands_require_a_complex_expansion_at_the_start() {
+        assert!(nested_operand("${a[1]}", "n${"));
+        for word in [r#""${a[@]}""#, r#""${s:2}""#, r#""$((n+1))""#, r#""${@:3}""#] {
+            assert!(nested_operand(word, "nnone"), "{word}");
+        }
+        for word in [r#""${a}""#, r#""${#s}""#, r#""src/${a[@]}""#, r#""$a:${b[0]}""#] {
+            assert!(!nested_operand(word, "nnone"), "{word}");
         }
     }
 

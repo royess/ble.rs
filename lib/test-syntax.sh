@@ -1164,7 +1164,7 @@ if ((_ble_bash>=40400)); then
   ble/test/end-section
 fi
 
-ble/test/start-section 'ble/syntax/highlight' 66
+ble/test/start-section 'ble/syntax/highlight' 69
 
 # Exercise the in-process tables directly as well as through the normal
 # composer. A late malformed cell must not install a partially painted frame.
@@ -1515,6 +1515,31 @@ ble/test/start-section 'ble/syntax/highlight' 66
     bletest_missing=GNUmakefile
     expected=$(snapshot bash "$input")
     ble/test '[[ $(snapshot auto "$input") == "$expected" ]]'
+  )
+
+  (
+    # Keep nested colors, command-specific painters and real files reached
+    # by joining two scalar parameters or appending quoted data.
+    ble/test/chdir || exit
+    function ble/decode/has-input { return 1; }
+    : > foobar
+    : > $'foo\nbar'
+    bletest_left=foo bletest_right=bar
+    ble/string#repeat $'a=$bletest_left$bletest_right b=$bletest_left$\'\\n\'$bletest_right c=$bletest_left\'x\'\necho "${arr[@]}" "$((n+1))" "${s:1}" "${#s}"\n[[ ${s:1} == x ]]; values=("${arr[@]}" "${s:2}")\n' 10
+    input=$ret
+    expected=$(snapshot bash "$input")
+    ble/test '[[ $(snapshot auto "$input") == "$expected" ]]'
+    bletest_left='foo other'
+    expected=$(snapshot bash "$input")
+    ble/test '[[ $(snapshot auto "$input") == "$expected" ]]'
+    function ble/cmdinfo/cmd:bletest-nested/chroma {
+      printf 'nested-hook\n'
+      ble/progcolor/default
+    }
+    input=${input//echo /bletest-nested }
+    expected=$(snapshot bash "$input")
+    ble/test '[[ $expected == *nested-hook* && $(snapshot auto "$input") == "$expected" ]]'
+    ble/test/rmdir
   )
 
   # A closing bracket inside a nested or quoted subscript must not start

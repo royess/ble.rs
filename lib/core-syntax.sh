@@ -9467,6 +9467,27 @@ function ble/highlight/layer:syntax/word/.stock-declarations {
     builtin test "$def" = "$_ble_syntax_declaration_defs"
 }
 
+# An assignment RHS is evaluated without globbing or an expansion cache.
+# Only consume fields that cannot split, and leave existing files to Bash.
+function ble/highlight/layer:syntax/word/.missing-assignment {
+  local __ble_tail=$1 __ble_piece __ble_path=
+  local _ble_local_word_value= 2>/dev/null || return 1
+  while [[ $__ble_tail == *:* ]]; do
+    __ble_piece=${__ble_tail%%:*} __ble_tail=${__ble_tail#*:}
+    case $__ble_piece in
+    ('$'*)
+      _ble_local_word_value=
+      builtin ble/builtin/visible-global --word-value "\"$__ble_piece\"" 2>/dev/null || return 1
+      [[ $_ble_local_word_value != *[!a-zA-Z0-9_.-]* ]] || return 1
+      __ble_path+=$_ble_local_word_value ;;
+    (+*) __ble_path+=${__ble_piece:1} ;;
+    (n) __ble_path+=$'\n' ;;
+    (*) return 1 ;;
+    esac
+  done
+  [[ ! $__ble_tail && ! -e $__ble_path && ! -h $__ble_path ]]
+}
+
 # Only reuse a successful empty expansion for the current shell state.
 # A verified empty scalar has one quoted field and no pathname to paint.
 function ble/highlight/layer:syntax/word/.empty-argument {
@@ -9584,27 +9605,14 @@ function ble/highlight/layer:syntax/word/.literal-groups {
     fi
     if [[ $cmd == '=' ]]; then
       [[ $stock_declarations ]] || continue
-      if [[ $word == '()' ]]; then
-        # A nested RHS cannot start a path under the stock grammar. Keep
-        # the child and all sibling links when painting the outer node.
-        [[ $_ble_syntax_bash_histc12 == '!^' ]] &&
-          ble/progcolor/highlight-filename/.stock-word-grammar || continue
-        ble/string#split-words locations "$ends"
-        ble/progcolor/load-word-data "$first:0"
-        for e in "${locations[@]}"; do
-          entry=${_ble_syntax_tree[e-1]% }
-          [[ $entry == "$ATTR_VAR "*" 0 "*" - n"* ]] || continue
-          _ble_syntax_tree[e-1]=${entry/ - n/ d n}
-        done
-        ble/syntax/urange#update color_ "$wbeg" "$last"
-        continue
-      fi
       # Rust returns the width of NAME= in place of the node offset.
-      # Each cell has one node, possibly linked to an earlier bracket expression.
       prefix=$nofs nofs=0
       if [[ $prefix == 0 && $word != '$'[1-9] ]]; then
         [[ $bleopt_highlight_filename ]] && ! ble/decode/has-input || continue
-        [[ $word == '*' ]] || ble/progcolor/highlight-filename/.passive-condition "$word" || continue
+        [[ $word == '*' || $word == '()' ]] || ble/progcolor/highlight-filename/.passive-condition "$word" || continue
+      elif [[ $word == '$@'* ]]; then
+        [[ $__ble_pending_only && $_ble_syntax_bash_histc12 == '!^' ]] &&
+          ble/highlight/layer:syntax/word/.missing-assignment "${word:2}" || continue
       elif [[ $word == '$'* ]]; then
         refname=${word:1}
         if [[ $refname == [1-9] ]]; then
@@ -9645,6 +9653,20 @@ function ble/highlight/layer:syntax/word/.literal-groups {
     ble/progcolor/load-word-data "$first:$nofs"
     begin=$wbeg
     direct=
+    if [[ $word == '()' ]]; then
+      # The outer word cannot start a path. Retain its child and sibling
+      # links and let the normal traversal handle inner expressions.
+      [[ $stock_declarations && $_ble_syntax_bash_histc12 == '!^' ]] &&
+        ble/progcolor/highlight-filename/.stock-word-grammar || continue
+      for e in "${locations[@]}"; do
+        entry=${_ble_syntax_tree[e-1]% }
+        [[ $entry == *" 0 "*" - n"* ]] &&
+          ((${entry%% *}==ATTR_VAR||${entry%% *}==CTX_CONDI||${entry%% *}==CTX_VALI||${entry%% *}==CTX_ARGI)) || continue
+        _ble_syntax_tree[e-1]=${entry/ - n/ d n}
+      done
+      ble/syntax/urange#update color_ "$begin" "$last"
+      continue
+    fi
     if [[ $cmd == '=' ]]; then
       # An empty RHS (!) and a conditional operand (zero prefix) have
       # one default run. A missing filename still records the RHS boundary.

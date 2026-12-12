@@ -2,6 +2,8 @@
 use std::ffi::{c_char, CStr};
 use std::ptr;
 
+#[path = "src/quoted_literal.rs"]
+mod quoted_literal;
 #[path = "src/record.rs"]
 mod record;
 #[path = "src/transition_rows.rs"]
@@ -30,7 +32,7 @@ pub unsafe extern "C" fn ble_layout_frame(
     push: unsafe extern "C" fn(*mut std::ffi::c_void, usize, *const c_char) -> bool,
 ) -> bool {
     use std::ffi::OsString;
-    if !(9..=2062).contains(&argc) || !(1024..=262144).contains(&size) {
+    if !(9..=2062).contains(&argc) || !(256..=262144).contains(&size) {
         return false;
     }
     // SAFETY: The adapter supplies live, immutable pointers as documented above.
@@ -394,6 +396,28 @@ fn operand(word: &[u8]) -> Option<Operand<'_>> {
     Some(if quoted { Operand::Quoted(name) } else { Operand::Bare(name) })
 }
 
+/// Decode a complete quoted literal with the same rules as the CLI.
+///
+/// # Safety
+/// The input is a stable C string. The adapter supplies an independent,
+/// initialized output buffer of cap bytes, including room for the NUL.
+#[no_mangle]
+pub unsafe extern "C" fn ble_quoted_literal(word: *const c_char, out: *mut u8, cap: usize) -> bool {
+    // SAFETY: Both buffers are live and disjoint for the duration of this call.
+    let (word, out) = unsafe {
+        (CStr::from_ptr(word).to_str(), std::slice::from_raw_parts_mut(out, cap))
+    };
+    let Some(value) = word.ok().and_then(quoted_literal::double_quoted_literal) else {
+        return false;
+    };
+    if value.len() >= cap {
+        return false;
+    }
+    out[..value.len()].copy_from_slice(value.as_bytes());
+    out[value.len()] = 0;
+    true
+}
+
 /// Copy the literal or parameter name into independent adapter storage.
 /// Return 1 for a literal, 2 for a quoted name, 3 for a bare name, or 0
 /// when the original Bash evaluator is required.
@@ -606,7 +630,7 @@ pub unsafe extern "C" fn ble_color_transitions(
     read: ReadCell,
     write: WriteCell,
 ) -> bool {
-    if !(1024..=4_194_304).contains(&len) {
+    if !(256..=4_194_304).contains(&len) {
         return false;
     }
     let tables = PaintTables { ctx, read, write };

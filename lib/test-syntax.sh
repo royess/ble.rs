@@ -259,7 +259,7 @@ fi
 (
   if (( _ble_bash >= 40400 )) &&
       { [[ $_ble_syntax_scope_status == ready ]] || ble/syntax/.enable-native-scope; }; then
-    ble/test/start-section 'ble/syntax/visible-global' 40
+    ble/test/start-section 'ble/syntax/visible-global' 41
     declare -g bletest_scope_value=global
     function scope-shadow {
       local bletest_scope_value
@@ -389,6 +389,18 @@ fi
         ! builtin ble/builtin/visible-global --tree-links && ((${#_ble_local_index[@]}==0))
       }
       ble/test 'scope-tree-links'
+    fi
+    if [[ $bletest_scope_help == *--quoted-literal* ]]; then
+      function scope-quoted-literal {
+        local bleopt_native_backend=auto _ble_local_literal= wtxt='"a\"b\\c"'
+        builtin ble/builtin/visible-global --quoted-literal &&
+          builtin test "$_ble_local_literal" = 'a"b\c' || return 1
+        _ble_local_literal=
+        for wtxt in '"$HOME"' '"x""y"' '"a\nb"' '"!event"' '"unclosed'; do
+          ! builtin ble/builtin/visible-global --quoted-literal && [[ ! $_ble_local_literal ]] || return 1
+        done
+      }
+      ble/test 'scope-quoted-literal'
     fi
     if [[ $bletest_scope_help == *--word-match* ]] && builtin ble/builtin/visible-global --import-rows 2>/dev/null; then
       scope-word-match() (
@@ -1212,7 +1224,7 @@ if ((_ble_bash>=40400)); then
   ble/test/end-section
 fi
 
-ble/test/start-section 'ble/syntax/highlight' 71
+ble/test/start-section 'ble/syntax/highlight' 74
 
 # Exercise the in-process tables directly as well as through the normal
 # composer. A late malformed cell must not install a partially painted frame.
@@ -1423,6 +1435,30 @@ ble/test/start-section 'ble/syntax/highlight' 71
     input="python3 -c '$ret'"
     expected=$(snapshot bash "$input")
     ble/test '[[ $(snapshot auto "$input") == "$expected" ]]'
+    (
+      # An escaped quote is part of one literal. A parameter still needs
+      # the normal evaluator, including the user's state loader.
+      ble/string#repeat $'print(\\"value\\")\n' 21
+      input='python3 -c "'$ret'"'
+      expected=$(snapshot bash "$input")
+      ble/test '[[ $(snapshot auto "$input") == "$expected" ]]'
+      function ble/variable#load-user-state/variable:bletest_qarg {
+        printf 'loader-called\n' >&2
+        __ble_var_set=set __ble_var_val=foo
+      }
+      input=${input%?}'$bletest_qarg"'
+      expected=$(snapshot bash "$input" 2>&1)
+      ble/test '[[ $expected == *loader-called* && $(snapshot auto "$input" 2>&1) == "$expected" ]]'
+    )
+    (
+      ble/function#copy ble/syntax/attr2g bletest/attr2g
+      function ble/syntax/attr2g {
+        printf 'read-attr %s\n' "$1"
+        bletest/attr2g "$@"
+      }
+      expected=$(snapshot bash "$input")
+      ble/test '[[ $expected == *read-attr* && $(snapshot auto "$input") == "$expected" ]]'
+    )
     (
       ble/function#copy ble/highlight/layer:syntax/getg bletest/getg
       function ble/highlight/layer:syntax/getg {

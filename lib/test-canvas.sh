@@ -711,7 +711,7 @@ if ((_ble_bash>=50200)) && [[ -x $_ble_base/bin/ble-native ]] &&
       (("${#ret}"==21*64)) || return 0
       args[9]=769:e args[10]=30028:2
     else
-      ble/string#repeat $'abcd\t!\n\nabcdefgh' 80
+      ble/string#repeat $'abcd\t!\n\nabcdefgh' 16
     fi
     span=$ret size=${#ret} iN=${#ret}
     _ble_textmap_pos=('2 3') _ble_textmap_glyph=() _ble_textmap_ichg=()

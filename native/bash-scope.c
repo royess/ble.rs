@@ -758,7 +758,7 @@ static int layout_frame(WORD_LIST *args) {
   long n;
   if (!local_scalar(span) || span->context != variable_context || !local_scalar(size) ||
       size->context != variable_context || !decimal_offset(size->value, &n) ||
-      n < 1024 || n > 262144 || strlen(span->value) > (size_t)n * 4) return 1;
+      n < 256 || n > 262144 || strlen(span->value) > (size_t)n * 4) return 1;
   const char *argv[2062];
   size_t argc = 0;
   for (; args; args = args->next) {
@@ -986,7 +986,7 @@ static int full_frame(WORD_LIST *args, int paint) {
   if (args || echo_command_at_execute || function_trace_mode || debugging_mode ||
       mark_modified_vars || unbound_vars_is_error || match_ignore_case ||
       !plain_setting("bleopt_native_backend", "auto") || !plain_setting("_ble_syntax_scope_status", "ready") ||
-      !local_scalar(size) || !decimal_offset(size->value, &n) || n < 1024 || n > 4194304) return 1;
+      !local_scalar(size) || !decimal_offset(size->value, &n) || n < 256 || n > 4194304) return 1;
   SHELL_VAR *rows = var_lookup("changes", shell_variables);
   SHELL_VAR *dst = var_lookup(paint_arrays[4], shell_variables);
   ARRAY *tables[6] = {0};
@@ -1128,14 +1128,37 @@ static int word_ifs(WORD_LIST *args) {
            changed_readers_match("_ble_syntax_stock_word_defs", printers));
 }
 
-extern int32_t ble_word_operand(const char *, unsigned char *, size_t);
+extern bool ble_quoted_literal(const char *, unsigned char *, size_t);
 
-static int word_value(WORD_LIST *args) {
+static int stock_word_eval(void) {
   static const char *const readers[] = {
     "ble/syntax:bash/simple-word/extract-parameter-names",
     "ble/syntax:bash/simple-word/extract-parameter-names/.process-dquot",
     "ble/syntax:bash/simple-word/eval/.eval-set", "ble/syntax:bash/simple-word/eval/.set-result", NULL
   };
+  return !word_ifs(NULL) && changed_readers_match("_ble_syntax_stock_word_eval", readers);
+}
+
+static int quoted_literal(WORD_LIST *args) {
+  SHELL_VAR *src = var_lookup("wtxt", shell_variables);
+  SHELL_VAR *dst = var_lookup("_ble_local_literal", shell_variables);
+  if (args || !local_scalar(src) || !local_scalar(dst) || dst->context != variable_context ||
+      *dst->value || echo_command_at_execute || function_trace_mode || debugging_mode ||
+      unbound_vars_is_error || mark_modified_vars || match_ignore_case ||
+      !plain_setting("bleopt_native_backend", "auto") || !plain_setting("_ble_syntax_scope_status", "ready"))
+    return 1;
+  size_t n = strlen(src->value);
+  if (n < 2 || n > 4194304) return 1;
+  unsigned char *buf = calloc(n, 1);
+  if (!buf) return 1;
+  int ok = ble_quoted_literal(src->value, buf, n) && bind_variable_value(dst, (char *)buf, 0);
+  free(buf);
+  return !ok;
+}
+
+extern int32_t ble_word_operand(const char *, unsigned char *, size_t);
+
+static int word_value(WORD_LIST *args) {
   SHELL_VAR *dst = var_lookup("_ble_local_word_value", shell_variables);
   if (!args || !args->word || args->next || !local_scalar(dst) || dst->context != variable_context ||
       *dst->value) return 1;
@@ -1161,13 +1184,13 @@ static int word_value(WORD_LIST *args) {
     }
     if (kind == 3 && *value) return 1;
   }
-  if (word_ifs(NULL) || !changed_readers_match("_ble_syntax_stock_word_eval", readers)) return 1;
+  if (!stock_word_eval()) return 1;
   return bind_variable_value(dst, value, 0) ? 0 : 1;
 }
 
 /* Recheck every registered entry at each template boundary. A loader can
    redefine a function without changing its name between two frames. */
-static int plan_handlers_match(WORD_LIST *args) {
+static int handlers_match(WORD_LIST *args, const char *snapshot) {
   const char *names[256];
   size_t count = 0;
   if (!args || function_trace_mode || debugging_mode || echo_command_at_execute) return 1;
@@ -1176,7 +1199,7 @@ static int plan_handlers_match(WORD_LIST *args) {
     names[count++] = args->word->word;
   }
   names[count] = NULL;
-  return !changed_readers_match("_ble_syntax_plan_handler_defs", names);
+  return !changed_readers_match(snapshot, names);
 }
 
 #ifndef BLE_FORWARD_ONLY_ARRAY
@@ -1196,7 +1219,7 @@ static int paint_attributes(WORD_LIST *args) {
   if (args || echo_command_at_execute || function_trace_mode || debugging_mode ||
       mark_modified_vars || unbound_vars_is_error || match_ignore_case ||
       !plain_setting("bleopt_native_backend", "auto") || !plain_setting("_ble_syntax_scope_status", "ready") ||
-      !local_scalar(size) || !decimal_offset(size->value, &n) || n < 1024 || n > 4194304 ||
+      !local_scalar(size) || !decimal_offset(size->value, &n) || n < 256 || n > 4194304 ||
       !attrs || array_num_elements(attrs) != n || !local_scalar(base) ||
       !copyable_array(dst) || local_p(dst) || find_function("local") ||
       !changed_readers_match("_ble_syntax_stock_attr2g", readers)) return 1;
@@ -1487,10 +1510,13 @@ static int visible_global(WORD_LIST *args) {
 #ifdef BLE_SCOPE_TEXT
 #ifdef BLE_SCOPE_ARRAYS
   if (!strcmp(args->word->word, "--parameter-face")) return parameter_face(args->next);
+  if (!strcmp(args->word->word, "--quoted-literal")) return quoted_literal(args->next);
   if (!strcmp(args->word->word, "--word-value")) return word_value(args->next);
   if (!strcmp(args->word->word, "--word-ifs")) return word_ifs(args->next);
   if (!strcmp(args->word->word, "--tree-links")) return tree_links(args->next);
-  if (!strcmp(args->word->word, "--plan-handlers")) return plan_handlers_match(args->next);
+  if (!strcmp(args->word->word, "--plan-handlers")) return handlers_match(args->next, "_ble_syntax_plan_handler_defs");
+  if (!strcmp(args->word->word, "--literal-readers"))
+    return !stock_word_eval() || handlers_match(args->next, "_ble_syntax_declaration_defs");
   if (!strcmp(args->word->word, "--confirm-prefix")) return confirm_prefix(args->next);
   if (!strcmp(args->word->word, "--pack-files")) return pack_files(args->next);
   if (!strcmp(args->word->word, "--layout-frame")) return layout_frame(args->next);
@@ -1543,6 +1569,7 @@ static char *doc[] = {"Succeed when NAME is a directly visible, ordinary global 
                       "--word-slice bounds|node copies a UTF-8 word for the active syntax highlighter.",
 #endif
 #ifdef BLE_SCOPE_ARRAYS
+                      "--literal-readers verifies stock expansion and highlighting functions.",
                       "--plan-handlers verifies the live parser functions against their saved definitions.",
                       "--confirm-prefix PREFIX checks every live completion insertion.",
                       "--pack-files packs live UTF-8 file completion rows into empty local arrays.",
@@ -1551,6 +1578,7 @@ static char *doc[] = {"Succeed when NAME is a directly visible, ordinary global 
                       "--shift-layout-rows translates a dense suffix of canonical screen positions.",
                       "--copy-cells SRC DST [SIZE [MAX_OLD_SIZE | BEGIN END COUNT]] copies dense indexed cells.",
                       "--parameter-face NAME MODE selects a live scalar color for a template.",
+                      "--quoted-literal decodes a complete literal double-quoted word.",
                       "--word-value WORD resolves a literal or ordinary parameter for the highlighter.",
                       "--word-ifs accepts words needing only the default IFS declaration.",
                       "--tree-links indexes syntax nodes and forward sibling links in a local array.",
@@ -1581,8 +1609,8 @@ struct builtin BLE_SCOPE_STRUCT = {
   " | --parse-slice delimiter|word|operand|completed | --parse-tail OFFSET|resumed | --parse-slice reference|operator | --same-source-word | --word-slice bounds|node"
 #endif
 #ifdef BLE_SCOPE_ARRAYS
-  " | --copy-cells SRC DST [SIZE [MAX_OLD_SIZE | BEGIN END COUNT]] | --parameter-face NAME MODE | --word-value WORD | --word-ifs [NAME ...] | --tree-links | --word-match path|simple WORD|noglob WORD|expanded WORD | --quoted-word-match path|simple WORD|noglob WORD"
-  " | --plan-handlers NAME ... | --confirm-prefix PREFIX | --pack-files | --layout-frame ARGS | --prepare-layout-tail | --shift-layout-rows | --skip-empty-parse-cells | --save-parse-tail"
+  " | --copy-cells SRC DST [SIZE [MAX_OLD_SIZE | BEGIN END COUNT]] | --parameter-face NAME MODE | --quoted-literal | --word-value WORD | --word-ifs [NAME ...] | --tree-links | --word-match path|simple WORD|noglob WORD|expanded WORD | --quoted-word-match path|simple WORD|noglob WORD"
+  " | --literal-readers NAME ... | --plan-handlers NAME ... | --confirm-prefix PREFIX | --pack-files | --layout-frame ARGS | --prepare-layout-tail | --shift-layout-rows | --skip-empty-parse-cells | --save-parse-tail"
   " | --dense-color-buffers | --write-color-range [full]"
 #ifndef BLE_FORWARD_ONLY_ARRAY
   " | --paint-attributes | --color-transitions | --paint-styles"

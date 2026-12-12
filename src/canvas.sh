@@ -3066,7 +3066,9 @@ function ble/textmap#update/.native {
   fi
   # A full paste has no prefix or suffix to splice. The adapter stages
   # the same Rust layout as the CLI before replacing all four arrays.
-  if ((_ble_bash>=50200&&dbeg==0&&dend0==0&&dend==iN&&size>=1024&&size<=262144)) &&
+  if ((_ble_bash>=50200&&dbeg==0&&dend0==0&&dend==iN&&size>=256&&size<=262144)) &&
+      { ((size>=1024)) || [[ ${_ble_syntax_scope_status-} == ready ||
+        ${bleopt_highlight_syntax-} && ${_ble_syntax_lang-} == bash && ! ${bleopt_syntax_debug-} ]]; } &&
       [[ ${ble_textarea_native_plain_beg+set} && $- != *[aTux]* ]] && ! shopt -q localvar_inherit &&
       { [[ ${_ble_syntax_scope_status-} == ready ]] || ble/syntax/.enable-native-scope; } &&
       builtin ble/builtin/visible-global --layout-frame "${_ble_local_layout_args[@]}" 2>/dev/null; then

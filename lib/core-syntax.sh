@@ -8708,9 +8708,29 @@ function ble/progcolor/highlight-filename/.is-quoted-literal {
 function ble/progcolor/highlight-filename/.decode-quoted-literal {
   if ble/progcolor/highlight-filename/.is-quoted-literal "$wtxt"; then
     ret=${wtxt:1:${#wtxt}-2}
-  elif [[ $ble_highlight_native_batch && $wtxt == \"*\" && $_ble_syntax_bash_histc12 == '!^' ]] &&
+  elif [[ ( $ble_highlight_native_batch || ${ble_highlight_short_literal-} ) && $wtxt == \"*\" && $_ble_syntax_bash_histc12 == '!^' ]] &&
       ble/progcolor/highlight-filename/.stock-word-grammar &&
       ble/progcolor/highlight-filename/.default-ifs; then
+    if [[ ${_ble_syntax_scope_status-} == ready && $- != *[aTux]* ]] &&
+        ! shopt -q localvar_inherit 2>/dev/null &&
+        local _ble_local_literal= 2>/dev/null &&
+        builtin ble/builtin/visible-global --quoted-literal 2>/dev/null; then
+      if ((${#wtxt}<1024)); then
+        # Short arguments normally populate both expansion caches.
+        local ext=0
+        [[ $wtype == "$CTX_ARGI" && :$highlight_eval_opts: == *:cached:* &&
+           :$highlight_eval_opts: != *:limit=[0-]* && ${_ble_syntax_bash_simple_eval@a} == A &&
+           ${_ble_syntax_bash_simple_eval_full@a} == A ]] &&
+          ble/progcolor/highlight-filename/.stock-eval-cache &&
+          builtin ble/builtin/visible-global --literal-readers "${_ble_syntax_declaration_readers[@]}" 2>/dev/null || return 1
+        ble/syntax:bash/simple-word/eval/.cache-update
+        [[ ! ${_ble_syntax_bash_simple_eval[x$wtxt]+set} ]] || return 1
+        ble/syntax:bash/simple-word/eval/.cache-save "$wtxt" 0 "$_ble_local_literal"
+      fi
+      ret=$_ble_local_literal
+      return 0
+    fi
+    ((${#wtxt}>=1024)) && [[ $ble_highlight_native_batch ]] || return 1
     ble/util/assign/consume 'builtin printf %s "$wtxt" | "$_ble_base/bin/ble-native" highlight quoted-literal 2>/dev/null' \
       'IFS= builtin read -r -d "" ret'
   else
@@ -8886,7 +8906,7 @@ function ble/progcolor/highlight-filename.wattr {
     # Look up the literal filename before running path regexes. Separators
     # inside a single-quoted argument are data even on shorter pastes.
     local ret
-    if [[ p1-p0 -ge 1024 || p1-p0 -ge 256 && $wtxt == \'*\' ]] &&
+    if [[ p1-p0 -ge 1024 || p1-p0 -ge 256 && ( $wtxt == \'*\' || $wtxt == \"*\" ) ]] &&
         ble/progcolor/highlight-filename/.decode-quoted-literal; then
       ble/progcolor/highlight-filename/.single.wattr "$p0:$p1" quoted "$ret"
       (($?==148)) && return 148
@@ -9163,6 +9183,13 @@ function ble/highlight/layer:syntax/.native-attributes {
   _ble_syntax_attr_umin=-1 _ble_syntax_attr_umax=-1
   return 0
 }
+function ble/highlight/layer:syntax/.short-attributes {
+  local len=$iN g def
+  ble/util/assign def 'builtin declare -pf -- ble/syntax/attr2g' &&
+    builtin test "$def" = "$_ble_syntax_stock_attr2g" &&
+    ble/syntax/attr2g 0 &&
+    builtin ble/builtin/visible-global --paint-attributes 2>/dev/null
+}
 function ble/highlight/layer:syntax/update-attribute-table {
   [[ $ble_highlight_native_full ]] && ble/highlight/layer:syntax/.native-attributes && return 0
   ble/highlight/layer/update/shift _ble_highlight_layer_syntax1_table
@@ -9171,6 +9198,14 @@ function ble/highlight/layer:syntax/update-attribute-table {
     ble/highlight/layer:syntax/touch-range _ble_syntax_attr_umin _ble_syntax_attr_umax
 
     local i g=0
+    # A short full paste has already shifted its table. Only use the
+    # in-process painter when the stock face reader is still installed.
+    if [[ ${ble_highlight_short_literal-} && ${_ble_syntax_scope_status-} == ready && ${_ble_syntax_stock_attr2g-} ]] &&
+        ((_ble_bash>=50200&&_ble_syntax_attr_umin==0&&_ble_syntax_attr_umax==iN)) &&
+        ! shopt -q localvar_inherit && ble/highlight/layer:syntax/.short-attributes; then
+      _ble_syntax_attr_umin=-1 _ble_syntax_attr_umax=-1
+      return 0
+    fi
     ((_ble_syntax_attr_umin>0)) &&
       ((g=_ble_highlight_layer_syntax1_table[_ble_syntax_attr_umin-1]))
 
@@ -9874,16 +9909,21 @@ function ble/highlight/layer:syntax/update-word-table {
   fi
   local ble_highlight_native_tree=
   local -a ble_highlight_tree_ends
-  if [[ $ble_highlight_native_batch ]] && ((${#_ble_syntax_tree[@]}==iN)); then
+  # For a short paste the in-process index can skip hundreds of empty
+  # cells. Keep the external helpers and group passes for large inputs.
+  if [[ $ble_highlight_native_batch || ${ble_highlight_short_literal-} && ${_ble_syntax_scope_status-} == ready ]] && ((${#_ble_syntax_tree[@]}==iN)); then
     local -a _ble_local_index
     if { [[ ${_ble_syntax_scope_status-} == ready ]] && builtin ble/builtin/visible-global --tree-links 2>/dev/null ||
-        IFS=$'\n' ble/util/assign-array _ble_local_index 'builtin printf %s "${_ble_syntax_tree[*]}" |
-        "$_ble_base/bin/ble-native" highlight nodes "$iN" links 2>/dev/null'; } &&
+        { [[ $ble_highlight_native_batch ]] && IFS=$'\n' ble/util/assign-array _ble_local_index 'builtin printf %s "${_ble_syntax_tree[*]}" |
+        "$_ble_base/bin/ble-native" highlight nodes "$iN" links 2>/dev/null'; }; } &&
         ((${#_ble_local_index[@]}==2)); then
       ble/string#split-words ble_highlight_tree_ends "${_ble_local_index[0]}"
       local -A ble_highlight_tree_next=()
       local ble_highlight_tree_links=${_ble_local_index[1]}
-      ble_highlight_native_tree=1
+      if [[ $ble_highlight_native_batch ]] || { ((${#ble_highlight_tree_ends[@]}<32)) &&
+          ble/progcolor/highlight-filename/.stock-word-grammar; }; then
+        ble_highlight_native_tree=1
+      fi
     fi
   fi
   local ble_highlight_indexed_recheck=
@@ -10264,9 +10304,8 @@ function ble/highlight/layer:syntax/update {
     gprev=$g
   fi
 
-  # For a complete short paste, send just the three prepared color tables
-  # to Rust. Keep the normal parser and word painters, and avoid loading
-  # the optional scope adapter just to compose a few hundred glyphs.
+  # Reuse the layout adapter for a short paste when available. The
+  # standalone helper can still compose the three prepared color tables.
   if ((_ble_bash>=50200&&iN>=256&&iN<1024&&DMIN==0&&DMAX0==0&&DMAX==iN&&umin==0&&umax==iN)) &&
       [[ $player == plain && $_ble_syntax_lang == bash && $bleopt_native_backend == auto &&
          -x $_ble_base/bin/ble-native && ! $bleopt_syntax_debug && $- != *[aTux]* ]] &&

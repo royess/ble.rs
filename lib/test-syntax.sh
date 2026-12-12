@@ -259,7 +259,7 @@ fi
 (
   if (( _ble_bash >= 40400 )) &&
       { [[ $_ble_syntax_scope_status == ready ]] || ble/syntax/.enable-native-scope; }; then
-    ble/test/start-section 'ble/syntax/visible-global' 26
+    ble/test/start-section 'ble/syntax/visible-global' 27
     declare -g bletest_scope_value=global
     function scope-shadow {
       local bletest_scope_value
@@ -284,6 +284,20 @@ fi
     }
     # Earlier adapters built for this Bash support only the one-argument probe.
     ble/util/assign bletest_scope_help 'builtin help ble/builtin/visible-global'
+    # The shell uses short help for dispatch. A C-only adapter must omit
+    # array operations from both forms of help.
+    function scope-array-capabilities {
+      local usage operation
+      ble/util/assign usage 'builtin help -s ble/builtin/visible-global'
+      if builtin ble/builtin/visible-global --import-rows 2>/dev/null; then
+        [[ $usage == *--import-rows* && $bletest_scope_help == *--import-rows* ]]
+      else
+        for operation in --import-rows --copy-cells --dense-color-buffers --write-color-range --paint-changed-glyphs; do
+          [[ $usage != *"$operation"* && $bletest_scope_help != *"$operation"* ]] || return 1
+        done
+      fi
+    }
+    ble/test 'scope-array-capabilities'
     if [[ $bletest_scope_help == *--function-prefix* ]]; then
       function check-functions {
         local bleopt_native_backend=auto

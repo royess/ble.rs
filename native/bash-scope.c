@@ -19,6 +19,10 @@ extern int decode_signal(char *, int);
 extern int signal_is_trapped(int);
 
 #if defined(BLE_RUST_TEXT) && defined(HANDLE_MULTIBYTE)
+#define BLE_SCOPE_TEXT 1
+#if OPTIMIZE_SEQUENTIAL_ARRAY_ASSIGNMENT || defined(ALT_ARRAY_IMPLEMENTATION)
+#define BLE_SCOPE_ARRAYS 1
+#endif
 #include <langinfo.h>
 #include <locale.h>
 #include "version.h"
@@ -217,7 +221,7 @@ static int list_functions(const char *prefix) {
   return fflush(stdout) != 0;
 }
 
-#if defined(BLE_RUST_TEXT) && defined(HANDLE_MULTIBYTE) && (OPTIMIZE_SEQUENTIAL_ARRAY_ASSIGNMENT || defined(ALT_ARRAY_IMPLEMENTATION))
+#ifdef BLE_SCOPE_ARRAYS
 /* Copy the value of a dense ordinary Bash array without expanding each cell to
    shell words. A bounded range may keep a short prefix and/or suffix of DST. */
 static ARRAY *copyable_array(SHELL_VAR *v) {
@@ -988,8 +992,8 @@ static int visible_global(WORD_LIST *args) {
   for (unsigned i = 0; i < sizeof(signals) / sizeof(signals[0]); ++i)
     if (signals[i] < 0 || signal_is_trapped(signals[i])) return 1;
 
-#if defined(BLE_RUST_TEXT) && defined(HANDLE_MULTIBYTE)
-#if OPTIMIZE_SEQUENTIAL_ARRAY_ASSIGNMENT || defined(ALT_ARRAY_IMPLEMENTATION)
+#ifdef BLE_SCOPE_TEXT
+#ifdef BLE_SCOPE_ARRAYS
   if (!strcmp(args->word->word, "--prepare-layout-tail")) return prepare_layout_tail(args->next);
   if (!strcmp(args->word->word, "--shift-layout-rows")) return shift_layout_rows(args->next);
   if (!strcmp(args->word->word, "--quoted-word-match")) return quoted_word_match(args->next);
@@ -1020,12 +1024,16 @@ static int visible_global(WORD_LIST *args) {
 
 static char *doc[] = {"Succeed when NAME is a directly visible, ordinary global binding.",
                       "--hidden-unset succeeds for an absent global hidden by ordinary locals.",
-                      "--prepare-layout-tail saves positions and shifts the cached positions and glyphs after an edit.",
-                      "--shift-layout-rows translates a dense suffix of canonical screen positions.",
                       "--passive-reads accepts parameter names with no dynamic or indirect bindings.",
                       "--function-prefix prints matching visible functions as sorted NUL records.",
+#ifdef BLE_SCOPE_TEXT
+                      "--parse-tail OFFSET copies the UTF-8 parser suffix into its local tail when supported.",
                       "--same-source-word checks the live source, bounds and word before local inheritance.",
                       "--word-slice bounds|node copies a UTF-8 word for the active syntax highlighter.",
+#endif
+#ifdef BLE_SCOPE_ARRAYS
+                      "--prepare-layout-tail saves positions and shifts the cached positions and glyphs after an edit.",
+                      "--shift-layout-rows translates a dense suffix of canonical screen positions.",
                       "--copy-cells SRC DST [SIZE [MAX_OLD_SIZE | BEGIN END COUNT]] copies dense indexed cells.",
                       "--dense-color-buffers checks all five dense arrays used for cached painting.",
                       "--quoted-word-match path|simple WORD|noglob WORD matches standard EREs on long literals.",
@@ -1038,9 +1046,21 @@ static char *doc[] = {"Succeed when NAME is a directly visible, ordinary global 
                       "--splice-cells BEGIN OLD_END NEW_END ARRAY [LENGTH] shifts a dense editor array near its end.",
                       "Use suffix for OLD_END to refill from the corresponding prototype positions.",
                       "--import-rows verifies and installs large syntax parser tables.",
-                      "--parse-tail OFFSET copies the UTF-8 parser suffix into its local tail when supported.", 0};
+#endif
+                      0};
 /* The loader requests a symbol tagged with the digest of its own executable. */
 struct builtin BLE_SCOPE_STRUCT = {
   "ble/builtin/visible-global", visible_global, BUILTIN_ENABLED, doc,
-  "ble/builtin/visible-global [--hidden-unset] NAME | --passive-reads [NAME ...] | --function-prefix PREFIX | --parse-tail OFFSET|resumed | --same-source-word | --word-slice bounds|node | --copy-cells SRC DST [SIZE [MAX_OLD_SIZE | BEGIN END COUNT]] | --quoted-word-match path|simple WORD|noglob WORD | --prepare-layout-tail | --shift-layout-rows | --skip-empty-parse-cells | --save-parse-tail | --dense-color-buffers | --write-color-range [full] | --paint-cached | --paint-changed-glyphs | --clear-word-colors ARRAY BEGIN END | --splice-cells BEGIN OLD_END NEW_END ARRAY [LENGTH] | --import-rows [OFFSET COUNT REGEX REGEX REGEX]", 0
+  "ble/builtin/visible-global [--hidden-unset] NAME | --passive-reads [NAME ...] | --function-prefix PREFIX"
+#ifdef BLE_SCOPE_TEXT
+  " | --parse-tail OFFSET|resumed | --same-source-word | --word-slice bounds|node"
+#endif
+#ifdef BLE_SCOPE_ARRAYS
+  " | --copy-cells SRC DST [SIZE [MAX_OLD_SIZE | BEGIN END COUNT]] | --quoted-word-match path|simple WORD|noglob WORD"
+  " | --prepare-layout-tail | --shift-layout-rows | --skip-empty-parse-cells | --save-parse-tail"
+  " | --dense-color-buffers | --write-color-range [full] | --paint-cached | --paint-changed-glyphs"
+  " | --clear-word-colors ARRAY BEGIN END | --splice-cells BEGIN OLD_END NEW_END ARRAY [LENGTH]"
+  " | --import-rows [OFFSET COUNT REGEX REGEX REGEX]"
+#endif
+  , 0
 };

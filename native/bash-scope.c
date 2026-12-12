@@ -839,6 +839,29 @@ static bool write_paint_cell(void *ctx, int64_t i, const char *value) {
   return array_insert(((ARRAY **)ctx)[5], i, (char *)value) >= 0;
 }
 
+extern bool ble_tree_links(void *, int64_t, const char *(*)(void *, size_t, int64_t),
+                           bool (*)(void *, int64_t, const char *));
+
+static int tree_links(WORD_LIST *args) {
+  SHELL_VAR *size = var_lookup("iN", shell_variables);
+  SHELL_VAR *dst = var_lookup("_ble_local_index", shell_variables);
+  ARRAY *tables[6] = {copyable_array(var_lookup("_ble_syntax_tree", shell_variables))};
+  long n;
+  if (args || echo_command_at_execute || function_trace_mode || debugging_mode ||
+      mark_modified_vars || unbound_vars_is_error || match_ignore_case ||
+      !plain_setting("bleopt_native_backend", "auto") || !plain_setting("_ble_syntax_scope_status", "ready") ||
+      !local_scalar(size) || !decimal_offset(size->value, &n) || n < 1 || n > 4194304 ||
+      !tables[0] || array_num_elements(tables[0]) != n || !empty_local_array(dst)) return 1;
+  tables[5] = array_create();
+  if (!tables[5]) return 1;
+  if (!ble_tree_links(tables, n, read_paint_cell, write_paint_cell) || array_num_elements(tables[5]) != 2) {
+    array_dispose(tables[5]);
+    return 1;
+  }
+  install_cells(dst, tables[5]);
+  return 0;
+}
+
 #ifndef BLE_FORWARD_ONLY_ARRAY
 extern bool ble_color_transitions(void *, int64_t, const char *(*)(void *, size_t, int64_t),
                                   bool (*)(void *, int64_t, const char *));
@@ -1234,6 +1257,7 @@ static int visible_global(WORD_LIST *args) {
 
 #ifdef BLE_SCOPE_TEXT
 #ifdef BLE_SCOPE_ARRAYS
+  if (!strcmp(args->word->word, "--tree-links")) return tree_links(args->next);
   if (!strcmp(args->word->word, "--plan-handlers")) return plan_handlers_match(args->next);
   if (!strcmp(args->word->word, "--confirm-prefix")) return confirm_prefix(args->next);
   if (!strcmp(args->word->word, "--pack-files")) return pack_files(args->next);
@@ -1291,6 +1315,7 @@ static char *doc[] = {"Succeed when NAME is a directly visible, ordinary global 
                       "--prepare-layout-tail saves positions and shifts the cached positions and glyphs after an edit.",
                       "--shift-layout-rows translates a dense suffix of canonical screen positions.",
                       "--copy-cells SRC DST [SIZE [MAX_OLD_SIZE | BEGIN END COUNT]] copies dense indexed cells.",
+                      "--tree-links indexes syntax nodes and forward sibling links in a local array.",
                       "--dense-color-buffers checks all five dense arrays used for cached painting.",
                       "--quoted-word-match path|simple WORD|noglob WORD matches standard EREs on long literals.",
                       "--skip-empty-parse-cells skips empty parser rows before the next live callback.",
@@ -1317,7 +1342,7 @@ struct builtin BLE_SCOPE_STRUCT = {
   " | --parse-slice delimiter|word|operand|completed | --parse-tail OFFSET|resumed | --parse-slice reference|operator | --same-source-word | --word-slice bounds|node"
 #endif
 #ifdef BLE_SCOPE_ARRAYS
-  " | --copy-cells SRC DST [SIZE [MAX_OLD_SIZE | BEGIN END COUNT]] | --quoted-word-match path|simple WORD|noglob WORD"
+  " | --copy-cells SRC DST [SIZE [MAX_OLD_SIZE | BEGIN END COUNT]] | --tree-links | --quoted-word-match path|simple WORD|noglob WORD"
   " | --plan-handlers NAME ... | --confirm-prefix PREFIX | --pack-files | --prepare-layout-tail | --shift-layout-rows | --skip-empty-parse-cells | --save-parse-tail"
   " | --dense-color-buffers | --write-color-range [full]"
 #ifndef BLE_FORWARD_ONLY_ARRAY

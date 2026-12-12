@@ -9743,8 +9743,9 @@ function ble/highlight/layer:syntax/update-word-table {
   local -a ble_highlight_tree_ends
   if [[ $ble_highlight_native_batch ]] && ((${#_ble_syntax_tree[@]}==iN)); then
     local -a _ble_local_index
-    if IFS=$'\n' ble/util/assign-array _ble_local_index 'builtin printf %s "${_ble_syntax_tree[*]}" |
-        "$_ble_base/bin/ble-native" highlight nodes "$iN" links 2>/dev/null' &&
+    if { [[ ${_ble_syntax_scope_status-} == ready ]] && builtin ble/builtin/visible-global --tree-links 2>/dev/null ||
+        IFS=$'\n' ble/util/assign-array _ble_local_index 'builtin printf %s "${_ble_syntax_tree[*]}" |
+        "$_ble_base/bin/ble-native" highlight nodes "$iN" links 2>/dev/null'; } &&
         ((${#_ble_local_index[@]}==2)); then
       ble/string#split-words ble_highlight_tree_ends "${_ble_local_index[0]}"
       local -A ble_highlight_tree_next=()

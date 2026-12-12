@@ -6,6 +6,8 @@ use std::ptr;
 mod record;
 #[path = "src/transition_rows.rs"]
 mod transition_rows;
+#[path = "src/tree_links.rs"]
+mod tree_links;
 
 /// Encode a single completion in the same format as the standalone helper.
 /// A short buffer or unsupported input rejects the entire batch.
@@ -283,6 +285,45 @@ struct PaintTables {
     ctx: *mut std::ffi::c_void,
     read: ReadCell,
     write: WriteCell,
+}
+
+/// Build the two index rows without expanding the tree into shell words.
+///
+/// # Safety
+/// The adapter holds table zero and its NUL-terminated cells stable for
+/// the entire scan. The writer copies into an independent staging array.
+#[no_mangle]
+pub unsafe extern "C" fn ble_tree_links(
+    ctx: *mut std::ffi::c_void,
+    len: i64,
+    read: ReadCell,
+    write: WriteCell,
+) -> bool {
+    if !(1..=4_194_304).contains(&len) {
+        return false;
+    }
+    let tables = PaintTables { ctx, read, write };
+    // A missing or invalid cell truncates the stream. The shared scanner
+    // requires exactly len rows and rejects it before emitting any output.
+    let cells = (0..len).map_while(|i| {
+        let cell = tables.cell(0, i)?;
+        if cell.contains(&b'\n') {
+            return None;
+        }
+        std::str::from_utf8(cell).ok()
+    });
+    let mut rows = Vec::new();
+    if tree_links::node_links(cells, len as usize, &mut rows).is_err() {
+        return false;
+    }
+    for (i, row) in rows.split_inclusive_mut(|b| *b == b'\n').enumerate() {
+        row[row.len() - 1] = 0;
+        // SAFETY: Each line now ends in NUL and the writer copies it.
+        if !unsafe { write(ctx, i as i64, row.as_ptr().cast()) } {
+            return false;
+        }
+    }
+    true
 }
 
 impl PaintTables {

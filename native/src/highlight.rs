@@ -1,3 +1,5 @@
+#[path = "tree_links.rs"]
+mod tree_links;
 #[path = "transition_rows.rs"]
 mod transition_rows;
 use std::collections::BTreeMap;
@@ -717,53 +719,6 @@ fn paint(input: &str, size: usize, styles: &[OsString], out: &mut impl Write) ->
     out.write_all(b"end-paint\0")
 }
 
-// Walk successors in the same order as the forward Bash scan. A child
-// reference ends that scan without a sibling, even if a later edge matches.
-fn scan_links<'a>(
-    input: &'a str,
-    size: usize,
-    mut visit: impl FnMut(usize, usize, &[&'a str]) -> io::Result<()>,
-) -> io::Result<(Vec<usize>, Vec<(usize, usize, usize)>)> {
-    let mut ends = Vec::new();
-    let mut seen = std::collections::HashSet::new();
-    let mut links = Vec::new();
-    let mut fields = Vec::new();
-    let mut count: usize = 0;
-    for cell in input.split('\n') {
-        count += 1;
-        if count > size {
-            return Err(unsupported());
-        }
-        if cell.is_empty() {
-            continue;
-        }
-        ends.push(count);
-        fields.clear();
-        fields.extend(cell.split_ascii_whitespace());
-        if fields.is_empty() || fields.len() % 5 != 0 {
-            return Err(unsupported());
-        }
-        for (index, node) in fields.chunks_exact(5).enumerate().rev() {
-            visit(count, index * 5, node)?;
-            for (field, sibling) in [(node[2], false), (node[3], true)] {
-                let distance: isize = field.parse().map_err(|_| unsupported())?;
-                // The Bash scan starts at the next cell, skipping zero offsets.
-                if distance > 0 {
-                    if let Some(source) = count.checked_sub(distance as usize) {
-                        if seen.insert(source) && sibling {
-                            links.push((source, count, index * 5));
-                        }
-                    }
-                }
-            }
-        }
-    }
-    if count != size {
-        return Err(unsupported());
-    }
-    Ok((ends, links))
-}
-
 // Keep only one-row indexed literals whose bracket is their sole child. The
 // shell consumes these records in its existing order and checks the live file.
 fn indexed_basename<'a>(
@@ -846,15 +801,7 @@ fn indexed_words(input: &str, size: usize, kind: &str, out: &mut impl Write) -> 
 }
 
 fn node_links(input: &str, size: usize, out: &mut impl Write) -> io::Result<()> {
-    let (ends, links) = scan_links(input, size, |_, _, _| Ok(()))?;
-    for end in ends.iter().rev() {
-        write!(out, "{end} ")?;
-    }
-    writeln!(out)?;
-    for (from, end, offset) in links {
-        write!(out, "{from}:{end}:{offset} ")?;
-    }
-    writeln!(out)
+    tree_links::node_links(input.split('\n'), size, out)
 }
 
 // The command arrays are snapshots of source boundaries. Word attributes stay
@@ -868,7 +815,7 @@ fn command_data(input: &str, size: usize, kinds: &[&str], out: &mut impl Write) 
     offsets.push(text.len());
     let mut commands = Vec::new();
     let mut words = BTreeMap::new();
-    let (_, links) = scan_links(tree, size, |end, offset, node| {
+    let (_, links) = tree_links::scan_links(tree.split('\n'), size, |end, offset, node| {
         if kinds.contains(&node[0]) {
             let start = end.checked_sub(number(node[1])?).ok_or_else(unsupported)?;
             let command = node[0] == kinds[0];

@@ -259,7 +259,7 @@ fi
 (
   if (( _ble_bash >= 40400 )) &&
       { [[ $_ble_syntax_scope_status == ready ]] || ble/syntax/.enable-native-scope; }; then
-    ble/test/start-section 'ble/syntax/visible-global' 32
+    ble/test/start-section 'ble/syntax/visible-global' 33
     declare -g bletest_scope_value=global
     function scope-shadow {
       local bletest_scope_value
@@ -292,7 +292,7 @@ fi
       if builtin ble/builtin/visible-global --import-rows 2>/dev/null; then
         [[ $usage == *--import-rows* && $bletest_scope_help == *--import-rows* ]]
       else
-        for operation in --import-rows --confirm-prefix --pack-files --copy-cells --dense-color-buffers --write-color-range --paint-changed-glyphs; do
+        for operation in --tree-links --import-rows --confirm-prefix --pack-files --copy-cells --dense-color-buffers --write-color-range --paint-changed-glyphs; do
           [[ $usage != *"$operation"* && $bletest_scope_help != *"$operation"* ]] || return 1
         done
       fi
@@ -312,6 +312,26 @@ fi
                  builtin unset -f ble/cmdinfo/cmd:bletest/chroma && check-functions)'
       ble/test '(local -a hooks; builtin trap : CHLD; ! ble/syntax/.native-function-list hooks ble/cmdinfo/cmd:)'
       ble/test '(local -a hooks; function ble/util/compgen { :; }; ! ble/syntax/.native-function-list hooks ble/cmdinfo/cmd:)'
+    fi
+    if [[ $bletest_scope_help == *--tree-links* ]] && builtin ble/builtin/visible-global --import-rows 2>/dev/null; then
+      function scope-tree-links {
+        local bleopt_native_backend=auto iN=7
+        local -a _ble_local_index=()
+        local -a _ble_syntax_tree=('2 1 -1 -1 -' '2 1 -1 -1 -' '2 1 -1 -1 -'
+          '2 1 0 2 - n 1 2 2 -' '' '2 2 0 4 - n 1 -1 3 -' '4 1 -1 3 -')
+        builtin ble/builtin/visible-global --tree-links &&
+          [[ ${_ble_local_index[0]} == '7 6 4 3 2 1 ' && ${_ble_local_index[1]} == '3:6:5 4:7:0 ' ]] || return 1
+        # Never overwrite a populated destination or publish partial rows.
+        ! builtin ble/builtin/visible-global --tree-links || return 1
+        _ble_local_index=()
+        _ble_syntax_tree[6]='4 1 bad 3 -'
+        ! builtin ble/builtin/visible-global --tree-links && ((${#_ble_local_index[@]}==0)) || return 1
+        _ble_syntax_tree[6]=$'4 1 -1 3 -\n'
+        ! builtin ble/builtin/visible-global --tree-links && ((${#_ble_local_index[@]}==0)) || return 1
+        builtin unset -v '_ble_syntax_tree[4]'
+        ! builtin ble/builtin/visible-global --tree-links && ((${#_ble_local_index[@]}==0))
+      }
+      ble/test 'scope-tree-links'
     fi
     if [[ $bletest_scope_help == *--quoted-word-match* ]] && builtin ble/builtin/visible-global --import-rows 2>/dev/null; then
       scope-quoted-word-match() (

@@ -3,23 +3,9 @@ use std::io::{self, BufWriter, Read, Write};
 
 const FIELD_SEPARATOR: u8 = 0x1c;
 
-fn invalid(message: &'static str) -> io::Error {
-    io::Error::new(io::ErrorKind::InvalidData, message)
-}
-
-// The caller selects UTF-8 only when Bash counts Unicode scalar values.
-// For other locales non-ASCII data goes through the original Bash loop.
-fn char_count(value: &[u8], utf8: bool) -> io::Result<usize> {
-    if value.is_ascii() {
-        return Ok(value.len());
-    }
-    if utf8 {
-        if let Ok(text) = std::str::from_utf8(value) {
-            return Ok(text.chars().count());
-        }
-    }
-    Err(invalid("unsupported completion encoding"))
-}
+#[path = "record.rs"]
+mod record;
+use record::{char_count, invalid, write_packs};
 
 // The header (action, action data, prefix) is followed by two equal-sized
 // lists: the candidates and their already-quoted insertions. Each field,
@@ -41,33 +27,6 @@ fn pack(input: &[u8], utf8: bool, out: &mut impl Write) -> io::Result<()> {
     let (candidates, insertions) = records.split_at(records.len() / 2);
     let pairs = candidates.iter().copied().zip(insertions.iter().copied());
     write_packs(action, data, prefix, pairs, utf8, out)
-}
-
-fn write_packs<'a>(
-    action: &[u8],
-    data: &[u8],
-    prefix: &[u8],
-    pairs: impl Iterator<Item = (&'a [u8], &'a [u8])>,
-    utf8: bool,
-    out: &mut impl Write,
-) -> io::Result<()> {
-    let prefix_len = char_count(prefix, utf8)?;
-    for (name, word) in pairs {
-        let name_len = char_count(name, utf8)?;
-        let word_len = char_count(word, utf8)?;
-        let matched = if name.starts_with(prefix) {
-            prefix_len
-        } else {
-            0
-        };
-        out.write_all(action)?;
-        write!(out, ":{name_len},{word_len},{matched}:")?;
-        out.write_all(name)?;
-        out.write_all(word)?;
-        out.write_all(data)?;
-        out.write_all(&[0])?;
-    }
-    Ok(())
 }
 
 fn common_prefix(input: &[u8], utf8: bool, out: &mut impl Write) -> io::Result<()> {
@@ -194,7 +153,10 @@ mod tests {
     fn file_batch_finishes_only_after_every_record() {
         let mut out = Vec::new();
         pack_rows(b"2\0file\0\0\0a\x1cb\0x\x1cy\0", true, true, &mut out).unwrap();
-        assert_eq!(out, b"packed-v1\0file:1,1,0:ax\0file:1,1,0:by\0end-packed-v1\0");
+        assert_eq!(
+            out,
+            b"packed-v1\0file:1,1,0:ax\0file:1,1,0:by\0end-packed-v1\0"
+        );
 
         out.clear();
         assert!(pack_rows(b"2\0file\0\0\0a\x1c\xff\0x\x1cy\0", true, true, &mut out).is_err());

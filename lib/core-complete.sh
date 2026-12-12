@@ -2476,6 +2476,21 @@ function ble/complete/.install-file-batch {
   ble/complete/.install-input-rows < "$input"
 }
 function ble/complete/.file-batch {
+  # The optional in-process encoder reads both live arrays without a
+  # request file. Larger batches keep the interruptible worker below.
+  if ((n<=32768)) && [[ $ACTION == file && ! $DATA && $- != *[aeuTx]* ]] &&
+      ble/util/is-unicode-output &&
+      { [[ $_ble_syntax_scope_status == ready ]] || ble/syntax/.enable-native-scope; } &&
+      ble/syntax/parse/.can-use-operation --pack-files; then
+    ble/complete/check-cancel && return 148
+    if builtin ble/builtin/visible-global --pack-files; then
+      if ble/complete/check-cancel; then
+        cand_cand=() cand_word=() cand_pack=()
+        return 148
+      fi
+      return 0
+    fi
+  fi
   local encoding=ascii wchar=$'\360\237\230\200'
   if ble/util/is-unicode-output && ((${#wchar}==1)); then encoding=utf8; fi
   local _ble_local_tmpfile; ble/util/assign/mktmp

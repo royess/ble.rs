@@ -1,6 +1,47 @@
-//! Character-indexed slices for the optional Bash loadable builtin.
+//! Text operations for the optional Bash loadable builtin.
 use std::ffi::{c_char, CStr};
 use std::ptr;
+
+#[path = "src/record.rs"]
+mod record;
+
+/// Encode a single completion in the same format as the standalone helper.
+/// A short buffer or unsupported input rejects the entire batch.
+///
+/// # Safety
+/// All three inputs must remain valid C strings during this call. The output
+/// must be a separate, initialized and exclusively writable buffer of size cap.
+#[no_mangle]
+pub unsafe extern "C" fn ble_pack_file(
+    name: *const c_char,
+    word: *const c_char,
+    prefix: *const c_char,
+    out: *mut u8,
+    cap: usize,
+) -> bool {
+    if name.is_null() || word.is_null() || prefix.is_null() || out.is_null() {
+        return false;
+    }
+    // SAFETY: Bash owns the three stable strings and the adapter supplies
+    // independent zero-initialized storage, reused only after this returns.
+    let (name, word, prefix, mut dst) = unsafe {
+        (
+            CStr::from_ptr(name).to_bytes(),
+            CStr::from_ptr(word).to_bytes(),
+            CStr::from_ptr(prefix).to_bytes(),
+            std::slice::from_raw_parts_mut(out, cap),
+        )
+    };
+    record::write_packs(
+        b"file",
+        b"",
+        prefix,
+        std::iter::once((name, word)),
+        true,
+        &mut dst,
+    )
+    .is_ok()
+}
 
 // Count complete code points in chunks. A prefix of n bytes contains
 // at most n characters, so each iteration can only advance toward the
@@ -373,6 +414,34 @@ pub unsafe extern "C" fn ble_paint_changed_glyphs(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn completion_preserves_character_counts_and_rejects_partial_records() {
+        fn encode(name: &[u8], word: &[u8], prefix: &[u8], row: &mut [u8]) -> bool {
+            let [a, b, c] = [name, word, prefix].map(|s| CStr::from_bytes_with_nul(s).unwrap());
+            // SAFETY: the strings are terminated and the output is disjoint.
+            unsafe {
+                ble_pack_file(
+                    a.as_ptr(),
+                    b.as_ptr(),
+                    c.as_ptr(),
+                    row.as_mut_ptr(),
+                    row.len(),
+                )
+            }
+        }
+        let mut row = [0xff; 64];
+        let name = "路/a b\0".as_bytes();
+        let word = "路/a\\ b\0".as_bytes();
+        let prefix = "路/\0".as_bytes();
+        let expected = "file:5,6,2:路/a b路/a\\ b\0".as_bytes();
+        assert!(encode(name, word, prefix, &mut row));
+        assert_eq!(&row[..expected.len()], expected);
+        assert!(!encode(name, word, prefix, &mut row[..expected.len() - 1]));
+        assert!(!encode(b"\xff\0", word, prefix, &mut row));
+        assert!(encode(b"\0", b"\0", prefix, &mut row));
+        assert!(row.starts_with(b"file:0,0,0:\0"));
+    }
 
     #[test]
     fn single_quoted_subject_retains_the_whole_final_character_or_escape() {

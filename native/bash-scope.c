@@ -555,6 +555,67 @@ static int empty_local_array(SHELL_VAR *v) {
          array_num_elements(array_cell(v)) == 0;
 }
 
+extern bool ble_pack_file(const char *, const char *, const char *, unsigned char *, size_t);
+
+/* No shell evaluation between reading the live inputs and installing all
+   three tables. Bound synchronous work so large jobs retain async polling. */
+static int pack_files(WORD_LIST *args) {
+  if (args || mark_modified_vars || echo_command_at_execute || function_trace_mode ||
+      debugging_mode || locale_mb_cur_max <= 1 || strcmp(nl_langinfo(CODESET), "UTF-8") ||
+      !plain_setting("bleopt_native_backend", "auto") || !plain_setting("_ble_syntax_scope_status", "ready") ||
+      !plain_setting("ACTION", "file") || !plain_setting("DATA", "")) return 1;
+  SHELL_VAR *prefix = var_lookup("COMP_PREFIX", shell_variables);
+  SHELL_VAR *size = var_lookup("n", shell_variables);
+  long n;
+  if (!local_scalar(prefix) || !local_scalar(size) || !decimal_offset(size->value, &n) ||
+      n < 500 || n > 32768 || strlen(prefix->value) > 256) return 1;
+  ARRAY *names = copyable_array(var_lookup("cands", shell_variables));
+  ARRAY *words = copyable_array(var_lookup("inserts", shell_variables));
+  if (!names || !words || array_num_elements(names) != n || array_num_elements(words) != n) return 1;
+  SHELL_VAR *dst[] = {var_lookup("cand_cand", shell_variables), var_lookup("cand_word", shell_variables),
+                      var_lookup("cand_pack", shell_variables)};
+  for (int j = 0; j < 3; ++j)
+    if (!copyable_array(dst[j]) || !local_p(dst[j]) || array_num_elements(array_cell(dst[j]))) return 1;
+
+  ARRAY *packs = array_create();
+  unsigned char row[8192] = {0};
+  size_t bytes = 0;
+  if (!packs) return 1;
+#ifndef ALT_ARRAY_IMPLEMENTATION
+  /* Bash 4.4 shares the last lookup across arrays. Alternating indexed
+     lookups would repeatedly walk both lists from the beginning. */
+  ARRAY_ELEMENT *a_cell = array_head(names), *b_cell = array_head(words);
+#endif
+  for (long i = 0; i < n; ++i) {
+#ifdef ALT_ARRAY_IMPLEMENTATION
+    const char *name = array_reference(names, i), *word = array_reference(words, i);
+#else
+    a_cell = element_forw(a_cell);
+    b_cell = element_forw(b_cell);
+    const char *name = element_value(a_cell), *word = element_value(b_cell);
+#endif
+    if (!name || !word || strnlen(name, sizeof(row)) == sizeof(row) ||
+        strnlen(word, sizeof(row)) == sizeof(row) ||
+        !ble_pack_file(name, word, prefix->value, row, sizeof(row)) ||
+        (bytes += strlen((char *)row)) > 4 * 1024 * 1024 ||
+        array_insert(packs, i, (char *)row) < 0) {
+      array_dispose(packs);
+      return 1;
+    }
+  }
+  ARRAY *a = array_copy(names), *b = array_copy(words);
+  if (!a || !b) {
+    if (a) array_dispose(a);
+    if (b) array_dispose(b);
+    array_dispose(packs);
+    return 1;
+  }
+  install_cells(dst[0], a);
+  install_cells(dst[1], b);
+  install_cells(dst[2], packs);
+  return 0;
+}
+
 static int save_parse_tail(WORD_LIST *args) {
   static const char *const source[] = {"_ble_syntax_stat", "_ble_syntax_tree", "_ble_syntax_nest", "_ble_syntax_attr"};
   static const char *const target[] = {"tail_syntax_stat", "tail_syntax_tree", "tail_syntax_nest", "tail_syntax_attr"};
@@ -1032,6 +1093,7 @@ static int visible_global(WORD_LIST *args) {
 
 #ifdef BLE_SCOPE_TEXT
 #ifdef BLE_SCOPE_ARRAYS
+  if (!strcmp(args->word->word, "--pack-files")) return pack_files(args->next);
   if (!strcmp(args->word->word, "--prepare-layout-tail")) return prepare_layout_tail(args->next);
   if (!strcmp(args->word->word, "--shift-layout-rows")) return shift_layout_rows(args->next);
   if (!strcmp(args->word->word, "--quoted-word-match")) return quoted_word_match(args->next);
@@ -1072,6 +1134,7 @@ static char *doc[] = {"Succeed when NAME is a directly visible, ordinary global 
                       "--word-slice bounds|node copies a UTF-8 word for the active syntax highlighter.",
 #endif
 #ifdef BLE_SCOPE_ARRAYS
+                      "--pack-files packs live UTF-8 file completion rows into empty local arrays.",
                       "--prepare-layout-tail saves positions and shifts the cached positions and glyphs after an edit.",
                       "--shift-layout-rows translates a dense suffix of canonical screen positions.",
                       "--copy-cells SRC DST [SIZE [MAX_OLD_SIZE | BEGIN END COUNT]] copies dense indexed cells.",
@@ -1097,7 +1160,7 @@ struct builtin BLE_SCOPE_STRUCT = {
 #endif
 #ifdef BLE_SCOPE_ARRAYS
   " | --copy-cells SRC DST [SIZE [MAX_OLD_SIZE | BEGIN END COUNT]] | --quoted-word-match path|simple WORD|noglob WORD"
-  " | --prepare-layout-tail | --shift-layout-rows | --skip-empty-parse-cells | --save-parse-tail"
+  " | --pack-files | --prepare-layout-tail | --shift-layout-rows | --skip-empty-parse-cells | --save-parse-tail"
   " | --dense-color-buffers | --write-color-range [full] | --paint-cached | --paint-changed-glyphs"
   " | --clear-word-colors ARRAY BEGIN END | --splice-cells BEGIN OLD_END NEW_END ARRAY [LENGTH]"
   " | --import-rows [OFFSET COUNT REGEX REGEX REGEX]"

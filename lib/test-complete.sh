@@ -3,7 +3,7 @@
 ble-import lib/core-complete
 ble-import lib/core-test
 
-ble/test/start-section 'ble/complete' 27
+ble/test/start-section 'ble/complete' 28
 
 (
   ## @fn _collect
@@ -72,6 +72,29 @@ ble/test/start-section 'ble/complete' 27
   bleopt_complete_limit=
   LC_ALL=C ble/test 'ble/cmdinfo/complete:cd && [[ ${cand_cand[*]} == "entry entry- entry." ]]'
   ble/test/rmdir
+)
+
+(
+  if ((_ble_bash>=40400)) && ble/util/is-unicode-output &&
+      { [[ $_ble_syntax_scope_status == ready ]] || ble/syntax/.enable-native-scope; } &&
+      ble/syntax/parse/.can-use-operation --pack-files; then
+    function check-file-packing {
+      local bleopt_native_backend=auto ACTION=file DATA= COMP_PREFIX=路/ n=500 i
+      local -a cands=() inserts=() cand_cand=() cand_word=() cand_pack=()
+      for ((i=0;i<n;i++)); do cands[i]=路/$i inserts[i]=$i; done
+      # A late failure must leave every table untouched for the worker.
+      inserts[499]=$'\xff'
+      ! builtin ble/builtin/visible-global --pack-files &&
+        ((${#cand_cand[@]}+${#cand_word[@]}+${#cand_pack[@]}==0)) || return 1
+      inserts[499]=499
+      builtin ble/builtin/visible-global --pack-files &&
+        ((${#cand_cand[@]}==n&&${#cand_word[@]}==n&&${#cand_pack[@]}==n)) &&
+        [[ ${cand_cand[0]} == 路/0 && ${cand_word[499]} == 499 &&
+           ${cand_pack[499]} == file:5,3,2:路/499499 ]] &&
+        ! builtin ble/builtin/visible-global --pack-files
+    }
+    ble/test 'check-file-packing'
+  fi
 )
 
 (

@@ -1017,6 +1017,25 @@ fail:
   return 1;
 }
 
+extern int32_t ble_read_paste(bool, void *, void (*)(void *, const char *));
+
+static void save_paste_packet(void *dst, const char *packet) {
+  bind_variable_value((SHELL_VAR *)dst, (char *)packet, 0);
+}
+
+/* Reject indirect destinations and tracing before consuming any bytes.
+   Status 2 means the backup has been saved for the ordinary decoder. */
+static int read_paste(WORD_LIST *args) {
+  SHELL_VAR *dst = var_lookup("packet", shell_variables);
+  if ((args && (!args->word || args->next || strcmp(args->word->word, "codes"))) ||
+      !local_scalar(dst) || dst->context != variable_context || *dst->value ||
+      echo_command_at_execute || function_trace_mode || debugging_mode ||
+      mark_modified_vars || unbound_vars_is_error || match_ignore_case ||
+      !plain_setting("bleopt_native_backend", "auto") ||
+      !plain_setting("_ble_syntax_scope_status", "ready")) return 1;
+  return ble_read_paste(args != NULL, dst, save_paste_packet);
+}
+
 extern bool ble_tree_links(void *, int64_t, const char *(*)(void *, size_t, int64_t),
                            bool (*)(void *, int64_t, const char *));
 
@@ -1759,6 +1778,7 @@ static int visible_global(WORD_LIST *args) {
   if (!strcmp(args->word->word, "--word-ifs")) return word_ifs(args->next);
   if (!strcmp(args->word->word, "--paint-group")) return paint_group(args->next);
   if (!strcmp(args->word->word, "--word-colors")) return word_colors(args->next);
+  if (!strcmp(args->word->word, "--read-paste")) return read_paste(args->next);
   if (!strcmp(args->word->word, "--word-plan")) return word_plan(args->next);
   if (!strcmp(args->word->word, "--tree-links")) return tree_links(args->next);
   if (!strcmp(args->word->word, "--plan-handlers")) return handlers_match(args->next, "_ble_syntax_plan_handler_defs");
@@ -1832,6 +1852,7 @@ static char *doc[] = {"Succeed when NAME is a directly visible, ordinary global 
                       "--word-ifs accepts words needing only the default IFS declaration.",
                       "--paint-group ENDS COLOR fills pending word attributes in a literal group.",
                       "--word-colors FIRST LAST BEGIN END paints syntax words in the second color layer.",
+                      "--read-paste [codes] reads a terminal packet with a replayable byte backup.",
                       "--word-plan KIND [ARG ARGV ARGE VAR] stages indexed words or command records.",
                       "--tree-links indexes syntax nodes and forward sibling links in a local array.",
                       "--dense-color-buffers checks all five dense arrays used for cached painting.",
@@ -1861,7 +1882,7 @@ struct builtin BLE_SCOPE_STRUCT = {
   " | --parse-slice delimiter|word|operand|completed | --parse-tail OFFSET|resumed | --parse-slice reference|operator | --same-source-word | --word-slice bounds|node"
 #endif
 #ifdef BLE_SCOPE_ARRAYS
-  " | --copy-cells SRC DST [SIZE [MAX_OLD_SIZE | BEGIN END COUNT]] | --template-queries saved|check|paint | --parameter-face NAME MODE | --quoted-literal | --word-value WORD | --word-defs [NAME ...] | --word-ifs [NAME ...] | --word-plan KIND [ARG ARGV ARGE VAR] | --tree-links | --paint-group ENDS COLOR | --word-colors FIRST LAST BEGIN END | --word-match path|simple WORD|noglob WORD|expanded WORD | --quoted-word-match path|simple WORD|noglob WORD"
+  " | --copy-cells SRC DST [SIZE [MAX_OLD_SIZE | BEGIN END COUNT]] | --template-queries saved|check|paint | --parameter-face NAME MODE | --quoted-literal | --word-value WORD | --word-defs [NAME ...] | --word-ifs [NAME ...] | --read-paste [codes] | --word-plan KIND [ARG ARGV ARGE VAR] | --tree-links | --paint-group ENDS COLOR | --word-colors FIRST LAST BEGIN END | --word-match path|simple WORD|noglob WORD|expanded WORD | --quoted-word-match path|simple WORD|noglob WORD"
   " | --literal-readers NAME ... | --plan-handlers NAME ... | --confirm-prefix PREFIX | --pack-files | --layout-frame ARGS | --prepare-layout-tail | --shift-layout-rows | --skip-empty-parse-cells | --save-parse-tail"
   " | --dense-color-buffers | --write-color-range [full]"
 #ifndef BLE_FORWARD_ONLY_ARRAY

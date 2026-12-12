@@ -19,6 +19,33 @@ mod word_plan;
 #[allow(dead_code)] // The standalone width planner also uses this module.
 pub(crate) mod layout;
 
+#[path = "src/paste.rs"]
+#[allow(dead_code)] // The CLI also supports conversion of buffered key codes.
+pub(crate) mod paste;
+
+/// Deliver the replay record even if validation or a later read failed.
+/// Only a failure before opening the terminal can select another reader.
+///
+/// # Safety
+/// The adapter owns an empty local scalar and must copy the NUL-terminated
+/// packet into it synchronously. The wire format encodes embedded NULs.
+#[no_mangle]
+pub unsafe extern "C" fn ble_read_paste(
+    with_codes: bool,
+    dst: *mut std::ffi::c_void,
+    save: unsafe extern "C" fn(*mut std::ffi::c_void, *const c_char),
+) -> i32 {
+    let mut packet = Vec::new();
+    let result = paste::read_terminal_into(with_codes, &mut packet);
+    if packet.is_empty() {
+        return 1;
+    }
+    packet.push(0);
+    // SAFETY: The callback copies the packet before the vector is dropped.
+    unsafe { save(dst, packet.as_ptr().cast()) };
+    if result.is_ok() { 0 } else { 2 }
+}
+
 /// Lay out a full paste, staging each cell in private Bash arrays.
 /// The caller discards all four tables if any insertion fails.
 ///

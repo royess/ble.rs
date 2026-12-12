@@ -671,7 +671,7 @@ ble/test/end-section
 
 #------------------------------------------------------------------------------
 
-ble/test/start-section 'ble/canvas/textmap' 68
+ble/test/start-section 'ble/canvas/textmap' 69
 
 function ble/test:canvas/textmap {
   local text=$1
@@ -792,6 +792,14 @@ if ((_ble_bash>=40400)) && { [[ ${_ble_syntax_scope_status-} == ready ]] || ble/
     ! builtin ble/builtin/visible-global --shift-layout-rows &&
       [[ ! ${_ble_textmap_pos[iN-1]+set} && ${_ble_textmap_pos[2]} == '12 9 1' ]]
   )
+  scope-layout-marker() (
+    local bleopt_native_backend=auto COLUMNS=80 ret
+    ble/string#repeat x 4500
+    local text=$ret _ble_textmap_native_layout=keep
+    ble/test:canvas/textmap "$text"
+    [[ $_ble_textmap_native_layout == keep && ${#_ble_textmap_pos[@]} == 4501 ]]
+  )
+  ble/test 'scope-layout-marker'
   ble/test 'scope-shift-layout-rows'
   if [[ $(builtin help -s ble/builtin/visible-global) == *' | --prepare-layout-tail | '* ]]; then
     scope-prepare-layout-tail() (

@@ -85,6 +85,12 @@ def main():
     text = ("中文🌲".encode() + b"x" * 24 + b"\r\n") * 200
     lines = text.replace(b"\r\n", b"\n")
     replay(build, "long CRLF", [start + text + MARK + end], lines + MARK)
+    replay(build, "two pastes with queued input",
+           [start + b"one" + end, None, b" " + start + b"two" + end + MARK],
+           b"one two" + MARK)
+    replay(build, "repeat after an incomplete UTF-8 frame",
+           [start + b"abc\xe4", None, b"\xb8\xad" + end, None, start + b"xyz" + MARK + end],
+           "abc中xyz".encode() + MARK)
     replay(build, "split UTF-8, CRLF and terminator",
            [start[:4], None, start[4:] + b"\xe4", None, b"\xb8\xad\r", None,
             b"\n" + text + MARK + end[:3], None, end[3:]], "中\n".encode() + lines + MARK)

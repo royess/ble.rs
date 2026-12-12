@@ -660,8 +660,20 @@ function ble/decode/.can-read-terminal-paste {
 # native process fails. An optional "rest" field holds bytes read after the
 # terminator. A final record separator preserves trailing newlines in the text.
 function ble/decode/.read-terminal-paste {
-  local LC_ALL=C packet status=0 rex='^paste-raw-v2 ([0-9 ]+)'
-  packet=$("$_ble_base/bin/ble-native" paste-read ${paste_codes:+codes} 2>/dev/null) || status=$?
+  local packet= status=0 || return 1
+  if [[ $_ble_util_locale_encoding == UTF-8 && $- != *[aeTux]* && -s $_ble_base/bin/ble-native-scope.so ]] &&
+      { [[ ${_ble_syntax_scope_status-} == ready ]] ||
+        { [[ ${bleopt_highlight_syntax-} && ${_ble_syntax_lang-} == bash && ! ${bleopt_syntax_debug-} ]] &&
+          ! builtin shopt -q localvar_inherit 2>/dev/null && ble/syntax/.enable-native-scope; }; }; then
+    builtin ble/builtin/visible-global --read-paste ${paste_codes:+codes} 2>/dev/null || status=$?
+  fi
+  local LC_ALL=C rex='^paste-raw-v2 ([0-9 ]+)'
+  # An invalid or incomplete packet may already own terminal bytes. Only
+  # retry with the CLI when the adapter left the destination untouched.
+  if [[ ! $packet ]]; then
+    status=0
+    packet=$("$_ble_base/bin/ble-native" paste-read ${paste_codes:+codes} 2>/dev/null) || status=$?
+  fi
   [[ $packet =~ $rex ]] || return 1
   ble_paste_raw=${BASH_REMATCH[1]}
   # The C locale uses the ordinary decoder for key codes and insertion.

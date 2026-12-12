@@ -3192,7 +3192,12 @@ function ble/textmap#update {
           ble/textmap#update/.can-use-short "$_ble_base_run/$$.$BASHPID.layout-traps"
       }; } && ble/textmap#update/.native; then
     i=$iN native_suffix=1
-    if ((iN>=4096)) && ! builtin compgen -v -X '!_ble_textmap_native_layout' -- _ble_textmap_native_layout &>/dev/null &&
+    # Avoid enumerating all shell variables after filling four large
+    # arrays. A local binding can hide an absent global, so still check it.
+    if ((iN>=4096)) &&
+        { [[ ${_ble_syntax_scope_status-} == ready ]] && ! shopt -q nocasematch &&
+            builtin ble/builtin/visible-global --absent-global _ble_textmap_native_layout 2>/dev/null ||
+          ! builtin compgen -v -X '!_ble_textmap_native_layout' -- _ble_textmap_native_layout &>/dev/null; } &&
         ! builtin declare -p _ble_textmap_native_layout &>/dev/null; then
       _ble_textmap_native_layout=(1)
     fi

@@ -6,7 +6,7 @@
 
 ## What runs in Rust
 
-- On supported Linux terminals, Rust reads a bracketed paste in batches and normalizes line endings. The active Vi or Emacs keymap handles insertion, undo and repeat.
+- On supported Linux terminals, Rust reads a bracketed paste in batches and normalizes line endings. With a matching adapter, Bash can read UTF-8 pastes in process. Both readers keep the original bytes for replay if decoding fails. The active Vi or Emacs keymap handles insertion, undo and repeat.
 - Rust parses ordinary shell words, separators and literal heredoc bodies into the editor's incremental syntax tables. It can also record backslash escapes inside a complete, unquoted heredoc when the shell has enabled mixed-source parsing. It handles common arithmetic, parameter expansions, brace lists and ANSI-C quoting. With the matching Bash adapter, it can parse longer sections of mixed shell source, including arithmetic `for` headers and bracket patterns such as `${name%%[a-z]*}`. Bash checks the live grammar and aliases and resumes parsing at unsupported tokens.
 - For highlighting, Rust groups words from the syntax tree and combines colors with the displayed text. A short edit inside a long quoted argument can also use Rust to recompute color transitions across the argument. Bash resolves shell variables, checks filenames and runs custom highlighters.
 - On Bash 5.3 with the matching adapter, the plain highlighter can reuse glyphs from Rust's layout pass when a full paste contains Unicode grapheme clusters. It checks the current locale, control-character representations and rendering callbacks before reusing the glyphs.

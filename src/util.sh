@@ -511,16 +511,16 @@ _ble_syntax_scope_status=
 function ble/syntax/.enable-native-scope {
   [[ ! $_ble_syntax_scope_status ]] || return 1
   _ble_syntax_scope_status=unavailable
-  local module=$_ble_base/bin/ble-native-scope.so image=/proc/${BASHPID:-$$}/exe
+  local module=$_ble_base/bin/ble-native-scope.so image=/proc/${BASHPID:-$$}/exe || return 1
   [[ -s $module && -r $image && $- != *T* ]] && ! shopt -q extdebug &&
     ! builtin type -t ble/builtin/visible-global &>/dev/null || return 1
-  local traps=$_ble_base_run/$$.$BASHPID.scope-traps
+  local traps=$_ble_base_run/$$.$BASHPID.scope-traps || return 1
   builtin trap -p DEBUG RETURN ERR CHLD >| "$traps" || return 1
   if [[ -s $traps ]]; then
     : >| "$traps"
     return 1
   fi
-  local digest
+  local digest || return 1
   digest=$(command -p sha256sum "$image" 2>/dev/null) || return 1
   digest=${digest%% *}
   [[ ${#digest} == 64 && $digest != *[!0-9a-f]* ]] || return 1

@@ -79,6 +79,10 @@ pub fn run() -> io::Result<()> {
     out.flush()
 }
 
+pub fn read_terminal(with_codes: bool) -> io::Result<()> {
+    read_terminal_into(with_codes, &mut io::stdout().lock())
+}
+
 // Read through a separate file description so a nonblocking read neither changes
 // Readline's terminal flags nor races a Bash readiness check. Architectures
 // with other O_NONBLOCK values continue through the shell reader.
@@ -92,7 +96,7 @@ pub fn run() -> io::Result<()> {
         target_arch = "riscv64"
     )
 ))]
-pub fn read_terminal(with_codes: bool) -> io::Result<()> {
+pub fn read_terminal_into(with_codes: bool, out: &mut impl Write) -> io::Result<()> {
     use std::fs::OpenOptions;
     use std::io::IsTerminal;
     use std::os::unix::fs::OpenOptionsExt;
@@ -106,7 +110,6 @@ pub fn read_terminal(with_codes: bool) -> io::Result<()> {
         .read(true)
         .custom_flags(O_NONBLOCK)
         .open("/proc/self/fd/0")?;
-    let mut out = io::stdout().lock();
     // Stream a replayable record first. Bash keeps this in memory even when
     // validation fails, a later read fails, or the filesystem is full.
     out.write_all(b"paste-raw-v2 ")?;
@@ -146,7 +149,7 @@ pub fn read_terminal(with_codes: bool) -> io::Result<()> {
             Err(e) => return Err(e),
         }
     }
-    write_paste(&bytes, with_codes, &mut out)
+    write_paste(&bytes, with_codes, out)
 }
 
 #[cfg(not(all(
@@ -159,7 +162,7 @@ pub fn read_terminal(with_codes: bool) -> io::Result<()> {
         target_arch = "riscv64"
     )
 )))]
-pub fn read_terminal(_: bool) -> io::Result<()> {
+pub fn read_terminal_into(_: bool, _: &mut impl Write) -> io::Result<()> {
     Err(invalid())
 }
 

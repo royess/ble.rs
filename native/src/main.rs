@@ -10,7 +10,10 @@ mod layout;
 use bash_text::layout;
 mod layout_cli;
 mod menu;
+#[cfg(not(test))]
 mod paste;
+#[cfg(test)]
+use bash_text::paste;
 mod syntax;
 #[cfg(test)]
 #[path = "../bash-text.rs"]

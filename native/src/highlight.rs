@@ -168,9 +168,38 @@ fn compound_path(word: &str) -> Option<(Vec<(usize, usize)>, Vec<usize>)> {
     Some((roots, marks))
 }
 
+// Only keep references whose expansion can be checked without evaluating
+// the word. The shell rejects live bindings, loaders and positional values.
+fn simple_reference(word: &str) -> bool {
+    let Some(name) = word.strip_prefix('$') else {
+        return false;
+    };
+    matches!(name.as_bytes(), [b'1'..=b'9'])
+        || (matches!(name.as_bytes().first(), Some(b'a'..=b'z'))
+            && name.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_'))
+}
+
+fn assignment_group(word: &str) -> Option<(usize, &str)> {
+    let (name, rhs) = word.split_once('=')?;
+    if !matches!(name.as_bytes().first(), Some(b'a'..=b'z' | b'A'..=b'Z' | b'_'))
+        || !name.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_')
+    {
+        return None;
+    }
+    if rhs.is_empty() {
+        Some((name.len() + 1, "!"))
+    } else if simple_reference(rhs)
+        || rhs.bytes().all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'.' | b'-'))
+    {
+        Some((name.len() + 1, rhs))
+    } else {
+        None
+    }
+}
+
 fn literal_groups(
     input: &str,
-    [command, argument, condition, function_name, value]: [&str; 5],
+    [command, argument, condition, function_name, value, assignment]: [&str; 6],
     file_mode: &str,
     out: &mut impl Write,
 ) -> io::Result<()> {
@@ -186,6 +215,7 @@ fn literal_groups(
     }
     offsets.push(text.len());
     let mut groups = BTreeMap::new();
+    let mut simple = BTreeMap::new();
     let mut files = BTreeMap::new();
     let mut plans = Vec::new();
     let mut observed = BTreeMap::new();
@@ -229,6 +259,21 @@ fn literal_groups(
         }
         let (begin, word) = at(row[index + 1])?;
         let leaf = row[index + 2] == "-1";
+        if !assignment.is_empty() && index == 0 && leaf {
+            let key = if kind == assignment {
+                assignment_group(word)
+            } else if kind == condition && simple_reference(word) {
+                Some((0, word))
+            } else {
+                None
+            };
+            if let Some(key) = key {
+                simple.entry(key).or_insert_with(Vec::new).push(end);
+                words += 1;
+                remaining = true;
+                continue;
+            }
+        }
         if paths && word.contains([':', ',']) {
             let rhs = word
                 .split_once('=')
@@ -311,6 +356,14 @@ fn literal_groups(
             }
             writeln!(out)?;
         }
+    }
+    // "=" cannot be a literal command. Zero width denotes a condition.
+    for ((width, value), ends) in simple {
+        write!(out, "= {width} {value}")?;
+        for end in ends {
+            write!(out, " {end}")?;
+        }
+        writeln!(out)?;
     }
     for ((cmd, _, word, _, index), ends) in groups {
         write!(out, "{cmd} {index} {word}")?;
@@ -827,14 +880,15 @@ pub fn run(args: &[OsString]) -> io::Result<()> {
             }
         }
         ["literal", command, argument, condition, function_name, options @ ..] => {
-            let (value, mode) = match options {
-                [mode] => ("", *mode),
-                [value, mode] => (*value, *mode),
+            let (value, mode, assignment) = match options {
+                [mode] => ("", *mode, ""),
+                [value, mode] => (*value, *mode, ""),
+                [value, mode, assignment] => (*value, *mode, *assignment),
                 _ => return Err(unsupported()),
             };
             literal_groups(
                 &input,
-                [command, argument, condition, function_name, value],
+                [command, argument, condition, function_name, value, assignment],
                 mode,
                 &mut output,
             )?;
@@ -918,6 +972,40 @@ mod tests {
     }
 
     #[test]
+    fn simple_assignments_require_live_shell_checks() {
+        assert_eq!(assignment_group("empty="), Some((6, "!")));
+        assert_eq!(assignment_group("foo=bar.txt"), Some((4, "bar.txt")));
+        assert_eq!(assignment_group("x=$2"), Some((2, "$2")));
+        assert_eq!(assignment_group("n=$value"), Some((2, "$value")));
+        for word in [
+            "bad", "1=3", "x+=3", "a[0]=1", "a=$10", "a=$0", "x=$_", "a=$PATH", "n=${x}",
+            "n=~/dir", "n=a:b", "n=$?", "n=!", "n='a'", "n=*", "n=1=2",
+        ] {
+            assert_eq!(assignment_group(word), None, "{word}");
+        }
+        let text = "界 x=$1 $a ".repeat(8);
+        let mut tree = vec![""; text.chars().count()];
+        for pos in (0..tree.len()).step_by(10) {
+            tree[pos + 5] = "7 4 -1 -1 -";
+            tree[pos + 8] = "33 2 -1 -1 -";
+        }
+        let attrs = vec![""; tree.len()].join("\n");
+        let input = format!("{text}\0{}\0{attrs}\0", tree.join("\n"));
+        let mut output = Vec::new();
+        literal_groups(
+            &input,
+            ["2", "4", "33", "22", "24", "7"],
+            "check-missing",
+            &mut output,
+        )
+        .unwrap();
+        assert_eq!(
+            output,
+            b"partial\n= 0 $a 9 19 29 39 49 59 69 79\n= 2 $1 6 16 26 36 46 56 66 76\n"
+        );
+    }
+
+    #[test]
     fn groups_pending_syntax_words_at_their_actual_offsets() {
         let text = "} ]] f ".repeat(8);
         let mut tree = vec![""; text.len()];
@@ -929,7 +1017,7 @@ mod tests {
         let attrs = vec![""; text.len()].join("\n");
         let input = format!("{text}\0{}\0{attrs}\0", tree.join("\n"));
         let mut output = Vec::new();
-        literal_groups(&input, ["2", "4", "33", "22", "24"], "default", &mut output).unwrap();
+        literal_groups(&input, ["2", "4", "33", "22", "24", "7"], "default", &mut output).unwrap();
         let result = String::from_utf8(output).unwrap();
         assert!(result.starts_with("full\n"));
         assert!(result.lines().any(|line| line.starts_with("} 5 } 1 8 ")));

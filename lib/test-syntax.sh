@@ -1019,7 +1019,7 @@ if ((_ble_bash>=40400)); then
   ble/test/end-section
 fi
 
-ble/test/start-section 'ble/syntax/highlight' 46
+ble/test/start-section 'ble/syntax/highlight' 51
 
 # Exercise the in-process tables directly as well as through the normal
 # composer. A late malformed cell must not install a partially painted frame.
@@ -1231,6 +1231,42 @@ ble/test/start-section 'ble/syntax/highlight' 46
   existing=$'echo before\necho after'
   expected=$(snapshot bash "$input" "$existing" 12)
   ble/test '[[ $(snapshot auto "$input" "$existing" 12) == "$expected" ]]'
+
+  (
+    # Preserve the RHS boundary for absent files, but let Bash determine
+    # the color for existing paths, bound variables and positional arguments.
+    function ble/decode/has-input { return 1; }
+    ble/string#repeat $'local x= p=12 q=$1 empty=$bletest_absent flag other=GNUmakefile\nlocal arg=$bletest_bound; [[ $bletest_absent == no ]]\n' 10
+    input=$ret
+    bletest_bound=GNUmakefile
+    _ble_edit_exec_lastparams=()
+    expected=$(snapshot bash "$input")
+    ble/test '[[ $(snapshot auto "$input") == "$expected" ]]'
+    _ble_edit_exec_lastparams=(GNUmakefile)
+    expected=$(snapshot bash "$input")
+    ble/test '[[ $(snapshot auto "$input") == "$expected" ]]'
+    (
+      bleopt highlight_filename=
+      expected=$(snapshot bash "$input")
+      ble/test '[[ $(snapshot auto "$input") == "$expected" ]]'
+    )
+    (
+      function ble/variable#load-user-state/variable:bletest_absent {
+        __ble_var_set=set __ble_var_val=GNUmakefile __ble_var_att=
+      }
+      expected=$(snapshot bash "$input")
+      ble/test '[[ $(snapshot auto "$input") == "$expected" ]]'
+    )
+    (
+      ble/cmdspec/initialize
+      function ble/cmdinfo/cmd:local/chroma {
+        printf 'declare-hook\n'
+        ble/cmdinfo/cmd:declare/chroma "$@"
+      }
+      expected=$(snapshot bash "$input")
+      ble/test '[[ $expected == *declare-hook* && $(snapshot auto "$input") == "$expected" ]]'
+    )
+  )
 
   # A closing bracket inside a nested or quoted subscript must not start
   # filename highlighting on the wrong side of an array assignment.

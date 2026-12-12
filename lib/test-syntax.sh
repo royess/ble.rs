@@ -484,6 +484,16 @@ fi
       local text=$'前😀abc\n\n' tail=untouched
       if builtin ble/builtin/visible-global --parse-tail 2; then
         [[ $tail == "${text:2}" ]] || return 1
+        if [[ $bletest_scope_help == *' | --parse-tail OFFSET|resumed | '* ]]; then
+          local i=1 i2=2 bleopt_native_backend=auto
+          tail=untouched
+          ! builtin ble/builtin/visible-global --parse-tail resumed && [[ $tail == untouched ]] || return 1
+          i=2
+          builtin ble/builtin/visible-global --parse-tail resumed && [[ $tail == "${text:2}" ]] || return 1
+          local _ble_syntax_scope_status=unavailable
+          tail=untouched
+          ! builtin ble/builtin/visible-global --parse-tail resumed && [[ $tail == untouched ]] || return 1
+        fi
       else
         [[ $tail == untouched ]] || return 1
       fi

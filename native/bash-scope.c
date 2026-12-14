@@ -1524,6 +1524,38 @@ static int word_parameter(const char *name) {
          !find_function(strcat(loader, name));
 }
 
+static bool passive_operand(const char *name, bool assignment) {
+  if (!word_parameter(name)) return false;
+  if (assignment) return absent_global(name, 0);
+  return !var_lookup(name, shell_variables) || ordinary_global(name);
+}
+
+extern bool ble_merge_operands(void *, int64_t, int64_t,
+                               const char *(*)(void *, size_t, int64_t),
+                               bool (*)(void *, int64_t, const char *),
+                               bool (*)(const char *, bool));
+
+static int merge_operands(WORD_LIST *args) {
+  SHELL_VAR *groups = var_lookup("groups", shell_variables);
+  ARRAY *rows = copyable_array(groups);
+  long start;
+  if (!args || !args->word || args->next || !decimal_offset(args->word->word, &start) ||
+      !rows || groups->context != variable_context || !local_p(groups) ||
+      echo_command_at_execute || function_trace_mode || debugging_mode || mark_modified_vars ||
+      unbound_vars_is_error || match_ignore_case || !plain_setting("stock_declarations", "1") ||
+      !plain_setting("bleopt_native_backend", "auto") || !plain_setting("_ble_syntax_scope_status", "ready"))
+    return 1;
+  ARRAY *tables[6] = {rows, NULL, NULL, NULL, NULL, array_create()};
+  if (!tables[5]) return 1;
+  if (!ble_merge_operands(tables, array_num_elements(rows), start, read_paint_cell, write_paint_cell,
+                          passive_operand)) {
+    array_dispose(tables[5]);
+    return 1;
+  }
+  install_cells(groups, tables[5]);
+  return 0;
+}
+
 /* The caller already extracted the names. A loader can be installed
    between two words, so check both functions and bindings on every call. */
 static int word_ifs(WORD_LIST *args) {
@@ -2009,6 +2041,7 @@ static int visible_global(WORD_LIST *args) {
   if (!strcmp(args->word->word, "--simple-batch")) return simple_batch(args->next);
   if (!strcmp(args->word->word, "--unpack-paste")) return unpack_paste(args->next);
   if (!strcmp(args->word->word, "--read-paste")) return read_paste(args->next);
+  if (!strcmp(args->word->word, "--merge-operands")) return merge_operands(args->next);
   if (!strcmp(args->word->word, "--literal-groups")) return literal_groups(args->next);
   if (!strcmp(args->word->word, "--word-plan")) return word_plan(args->next);
   if (!strcmp(args->word->word, "--tree-links")) return tree_links(args->next);
@@ -2101,6 +2134,7 @@ static char *doc[] = {"Succeed when NAME is a directly visible, ordinary global 
                       "--simple-batch parses an initial literal command span into blank syntax tables.",
                       "--unpack-paste extracts a complete text packet and its replay header.",
                       "--read-paste [codes] reads a terminal packet with a replayable byte backup.",
+                      "--merge-operands START groups passive conditions and absent assignment references.",
                       "--literal-groups MODE CMD ARG COND FUNC VAL VAR ARGV PAT FOR1 FOR2 CASE2 groups literal words.",
                       "--word-plan KIND [ARG ARGV ARGE VAR] stages indexed words or command records.",
                       "--tree-links indexes syntax nodes and forward sibling links in a local array.",
@@ -2131,7 +2165,7 @@ struct builtin BLE_SCOPE_STRUCT = {
   " | --parse-slice delimiter|word|operand|completed | --parse-tail OFFSET|resumed | --parse-slice reference|operator | --same-source-word | --word-slice bounds|node"
 #endif
 #ifdef BLE_SCOPE_ARRAYS
-  " | --copy-cells SRC DST [SIZE [MAX_OLD_SIZE | BEGIN END COUNT]] | --template-queries saved|check|paint | --parameter-face NAME MODE | --quoted-literal | --word-value WORD [grouped|list] | --word-defs [NAME ...] | --word-ifs [NAME ...] | --label | --simple-batch SIZE CTX ARGS | --unpack-paste | --read-paste [codes] | --literal-groups MODE CMD ARG COND FUNC VAL VAR ARGV PAT FOR1 FOR2 CASE2 | --word-plan KIND [ARG ARGV ARGE VAR] | --tree-links | --paint-group ENDS COLOR [quoted] | --word-colors FIRST LAST BEGIN END | --word-match path|separated|simple WORD|noglob WORD|expanded WORD | --quoted-word-match path|simple WORD|noglob WORD"
+  " | --copy-cells SRC DST [SIZE [MAX_OLD_SIZE | BEGIN END COUNT]] | --template-queries saved|check|paint | --parameter-face NAME MODE | --quoted-literal | --word-value WORD [grouped|list] | --word-defs [NAME ...] | --word-ifs [NAME ...] | --label | --simple-batch SIZE CTX ARGS | --unpack-paste | --read-paste [codes] | --merge-operands START | --literal-groups MODE CMD ARG COND FUNC VAL VAR ARGV PAT FOR1 FOR2 CASE2 | --word-plan KIND [ARG ARGV ARGE VAR] | --tree-links | --paint-group ENDS COLOR [quoted] | --word-colors FIRST LAST BEGIN END | --word-match path|separated|simple WORD|noglob WORD|expanded WORD | --quoted-word-match path|simple WORD|noglob WORD"
   " | --local-shadow NAME | --literal-readers NAME ... | --plan-handlers NAME ... | --confirm-prefix PREFIX | --pack-files | --layout-frame ARGS | --prepare-layout-tail | --shift-layout-rows | --skip-empty-parse-cells | --save-parse-tail"
   " | --dense-color-buffers | --write-color-range [full]"
 #ifndef BLE_FORWARD_ONLY_ARRAY

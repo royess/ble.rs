@@ -758,6 +758,79 @@ struct PaintTables {
     write: WriteCell,
 }
 
+// After the shell verifies stock painters, combine references that need
+// no expansion. Conditions have one default run. Assignment colors also
+// encode the width of NAME=, except for an entirely empty RHS.
+fn merge_operands(rows: &[&str], passive: impl Fn(&str, bool) -> bool) -> Option<Vec<String>> {
+    use std::collections::BTreeMap;
+    use std::fmt::Write;
+
+    let mut batches = BTreeMap::<(usize, &str), Vec<usize>>::new();
+    let mut keep = Vec::new();
+    for &row in rows {
+        let Some(assignment) = row.strip_prefix("= ") else {
+            keep.push(row.to_owned());
+            continue;
+        };
+        let (width, rest) = assignment.split_once(' ')?;
+        let width = width.parse::<usize>().ok()?;
+        let (word, ends) = rest.split_once(' ')?;
+        let key = if word == "!" && width != 0 {
+            (1, "!")
+        } else if word.strip_prefix('$').is_some_and(|s| {
+            s.as_bytes().first().is_some_and(|b| b.is_ascii_lowercase() || *b == b'_')
+                && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+                && passive(s, width != 0)
+        }) {
+            if width == 0 { (0, "*") } else { (width, "$-") }
+        } else {
+            keep.push(row.to_owned());
+            continue;
+        };
+        let positions = batches.entry(key).or_default();
+        for end in ends.split(' ') {
+            positions.push(end.parse::<usize>().ok().filter(|&n| n != 0)?);
+        }
+    }
+    if keep.len() + batches.len() >= rows.len() { return None; }
+    let mut result = Vec::with_capacity(keep.len() + batches.len());
+    for ((width, marker), mut positions) in batches {
+        positions.sort_unstable();
+        let mut row = format!("= {width} {marker}");
+        for end in positions {
+            write!(row, " {end}").ok()?;
+        }
+        result.push(row);
+    }
+    result.extend(keep);
+    Some(result)
+}
+
+/// # Safety
+/// read borrows live group rows and write copies into a separate array.
+/// passive inspects a NUL-terminated name without retaining it.
+#[no_mangle]
+pub unsafe extern "C" fn ble_merge_operands(
+    ctx: *mut std::ffi::c_void, len: i64, start: i64, read: ReadCell, write: WriteCell,
+    passive: unsafe extern "C" fn(*const c_char, bool) -> bool,
+) -> bool {
+    if !(1..=262144).contains(&len) || !(1..len).contains(&start) { return false; }
+    let tables = PaintTables { ctx, read, write };
+    let rows: Vec<_> = tables.tree_cells(len).collect();
+    if rows.len() != len as usize { return false; }
+    let Some(merged) = merge_operands(&rows[start as usize..], |name, assignment| {
+        let Ok(name) = std::ffi::CString::new(name) else { return false };
+        // SAFETY: The name stays live through the descriptor check.
+        unsafe { passive(name.as_ptr(), assignment) }
+    }) else { return false };
+    for (index, row) in rows[..start as usize].iter().copied().chain(merged.iter().map(String::as_str)).enumerate() {
+        let Ok(row) = std::ffi::CString::new(row) else { return false };
+        // SAFETY: This only populates the adapter's private output.
+        if !unsafe { write(ctx, index as i64, row.as_ptr()) } { return false; }
+    }
+    true
+}
+
 /// Apply a resolved color to pending leaves of one literal group.
 /// In quoted mode the descriptor is "kind width". The quote child shares
 /// the same end, so only the outer node can receive the default face.
@@ -1309,6 +1382,16 @@ pub unsafe extern "C" fn ble_paint_changed_glyphs(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn merged_operands_preserve_rhs_boundaries_and_leave_active_names_alone() {
+        let rows = ["= 0 $a 18", "= 0 $b 3 21", "= 2 $a 8", "= 4 $a 15",
+                    "= 4 $b 4", "= 2 ! 12", "= 3 ! 6", "= 4 $live 23", "cmd O -v 42"];
+        assert_eq!(merge_operands(&rows, |name, _| name != "live").unwrap(),
+            ["= 0 * 3 18 21", "= 1 ! 6 12", "= 2 $- 8", "= 4 $- 4 15", "= 4 $live 23", "cmd O -v 42"]);
+        assert!(merge_operands(&["= 2 ! 1", "= 4 ! bad"], |_, _| true).is_none());
+        assert!(merge_operands(&["= 2 $a 1", "= 2 $b 4"], |_, _| false).is_none());
+    }
 
     #[test]
     fn simple_prefix_preserves_character_offsets_and_rejects_short_joins() {

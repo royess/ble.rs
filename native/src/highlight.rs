@@ -456,6 +456,8 @@ pub(super) fn group_cells<'a>(
     offsets.push(text.len());
     let mut groups = BTreeMap::new();
     let mut decls = BTreeMap::new();
+    let mut operands = BTreeMap::new();
+    let mut command_end = 0;
     let mut decl_end = 0;
     let mut simple = BTreeMap::new();
     let mut files = BTreeMap::new();
@@ -480,6 +482,7 @@ pub(super) fn group_cells<'a>(
         };
         // Previous-sibling links in the compact tree reference its first node.
         commands[end] = if row[0] == command {
+            command_end = end;
             let (_, word) = at(row[1])?;
             if declarations {
                 decl_end = offsets[end] + declaration_span(word, &text[offsets[end]..]);
@@ -641,6 +644,35 @@ pub(super) fn group_cells<'a>(
         } else {
             None
         };
+        // Only the in-process consumer recognizes O and Q. Never infer
+        // option state past another argument, redirection or expansion.
+        if !syntax_only.is_empty() && kind == argument && file_mode != "default" {
+            if let Some(cmd) = owner {
+                let operand = if word.starts_with('-') && word.len() > 1
+                    && word.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+                    && command_end < begin
+                    && row[3].parse::<usize>().ok() == Some(end - command_end)
+                    && text[offsets[command_end]..offsets[begin]].bytes().all(|b| matches!(b, b' ' | b'\t'))
+                {
+                    Some(("O", word))
+                } else {
+                    // A slash inside one single quote is data. Leave lists
+                    // to Bash because detection can populate the eval cache.
+                    word.strip_prefix('\'').and_then(|w| w.strip_suffix('\''))
+                        .filter(|w| !w.contains(['\'', ':', ',']))
+                        .and_then(|w| w.split_once('/'))
+                        .filter(|(root, _)| !root.is_empty() && *observed.entry(*root)
+                            .or_insert_with(|| filename_class(root, file_mode == "files")) == Some(FileClass::Absent))
+                        .map(|_| ("Q", "-"))
+                };
+                if let Some((tag, value)) = operand {
+                    operands.entry((cmd, tag, value)).or_insert_with(Vec::new).push(end);
+                    words += 1;
+                    remaining = true;
+                    continue;
+                }
+            }
+        }
         if let (Some(cmd), Some(path)) = (owner, filename_operand(word)) {
             if file_mode != "default" {
                 let class = *observed
@@ -716,6 +748,13 @@ pub(super) fn group_cells<'a>(
     // ordinary filename group or a command with the same spelling.
     for ((cmd, word), ends) in decls {
         write!(out, "{cmd} D {word}")?;
+        for end in ends {
+            write!(out, " {end}")?;
+        }
+        writeln!(out)?;
+    }
+    for ((cmd, tag, word), ends) in operands {
+        write!(out, "{cmd} {tag} {word}")?;
         for end in ends {
             write!(out, " {end}")?;
         }
@@ -1035,6 +1074,26 @@ mod tests {
             }
         }
         assert_eq!(declaration_span("notdeclare", " -v name"), 0);
+    }
+
+    #[test]
+    fn first_options_require_a_direct_command_and_quoted_paths_require_a_missing_root() {
+        let line = "cmd -v -x 'bletest-missing/x'\n";
+        let text = line.repeat(6);
+        let mut tree = vec![""; text.len()];
+        for pos in (0..text.len()).step_by(line.len()) {
+            tree[pos + 2] = "2 3 -1 -1 -";
+            tree[pos + 5] = "4 2 -1 3 -";
+            tree[pos + 8] = "4 2 -1 3 -";
+            tree[pos + line.len() - 2] = "4 19 -1 20 -";
+        }
+        let mut output = Vec::new();
+        group_cells(&text, tree.into_iter(), &vec![""; text.len()],
+            ["2", "4", "33", "22", "24", "7", "29"], &["77"], "files", true, true, &mut output).unwrap();
+        let records = String::from_utf8(output).unwrap();
+        assert!(records.contains("cmd O -v 6 "), "{records}");
+        assert!(!records.contains(" O -x "));
+        assert!(records.contains("cmd Q - 29 "), "{records}");
     }
 
     #[test]

@@ -259,7 +259,7 @@ fi
 (
   if (( _ble_bash >= 40400 )) &&
       { [[ $_ble_syntax_scope_status == ready ]] || ble/syntax/.enable-native-scope; }; then
-    ble/test/start-section 'ble/syntax/visible-global' 53
+    ble/test/start-section 'ble/syntax/visible-global' 54
     declare -g bletest_scope_value=global
     function scope-shadow {
       local bletest_scope_value
@@ -292,7 +292,7 @@ fi
       if builtin ble/builtin/visible-global --import-rows 2>/dev/null; then
         [[ $usage == *--import-rows* && $bletest_scope_help == *--import-rows* ]]
       else
-        for operation in --local-shadow --template-queries --parameter-face --word-ifs --word-defs --word-value --label --simple-batch --unpack-paste --read-paste --literal-groups --word-plan --tree-links --paint-group --word-colors --import-rows --confirm-prefix --pack-files --copy-cells --dense-color-buffers --write-color-range --paint-changed-glyphs; do
+        for operation in --local-shadow --template-queries --parameter-face --word-ifs --word-defs --word-value --label --simple-batch --unpack-paste --read-paste --merge-operands --literal-groups --word-plan --tree-links --paint-group --word-colors --import-rows --confirm-prefix --pack-files --copy-cells --dense-color-buffers --write-color-range --paint-changed-glyphs; do
           [[ $usage != *"$operation"* && $bletest_scope_help != *"$operation"* ]] || return 1
         done
       fi
@@ -448,6 +448,25 @@ fi
       ble/test '(scope-word-defs)'
       ble/test '(scope-word-loader)'
       ble/test '(function ble/variable#load-user-state/variable:IFS { return 1; }; ! scope-word simple simple)'
+    fi
+    if [[ $bletest_scope_help == *--merge-operands* ]]; then
+      scope-merge-operands() (
+        local bleopt_native_backend=auto stock_declarations=1
+        local bletest_hidden=value
+        declare -g bletest_bound=global
+        function ble/variable#load-user-state/variable:bletest_loader { return 1; }
+        local -a groups=('partial 1' '1:2 r0:1 0' '= 0 $bletest_bound 55' '= 0 $bletest_free 11 69'
+          '= 0 $bletest_hidden 33' '= 3 $bletest_free 40' '= 3 $bletest_hidden 12'
+          '= 3 $bletest_bound 24' '= 3 $bletest_loader 60' 'echo 0 echo 75')
+        builtin ble/builtin/visible-global --merge-operands 2 &&
+          [[ ${#groups[@]} == 8 && ${groups[1]} == '1:2 r0:1 0' &&
+             ${groups[2]} == '= 0 * 11 55 69' && ${groups[3]} == '= 3 $- 12 40' &&
+             ${groups[4]} == '= 0 $bletest_hidden 33' && ${groups[5]} == '= 3 $bletest_bound 24' &&
+             ${groups[6]} == '= 3 $bletest_loader 60' && ${groups[7]} == 'echo 0 echo 75' ]] || return 1
+        groups=('partial' '= 2 ! 7' '= 3 ! bad')
+        ! builtin ble/builtin/visible-global --merge-operands 1 && [[ ${groups[1]} == '= 2 ! 7' ]]
+      )
+      ble/test 'scope-merge-operands'
     fi
     if [[ $bletest_scope_help == *--tree-links* ]] && builtin ble/builtin/visible-global --import-rows 2>/dev/null; then
       function scope-literal-groups {
@@ -1504,7 +1523,7 @@ if ((_ble_bash>=40400)); then
   ble/test/end-section
 fi
 
-ble/test/start-section 'ble/syntax/highlight' 86
+ble/test/start-section 'ble/syntax/highlight' 89
 
 # Exercise the in-process tables directly as well as through the normal
 # composer. A late malformed cell must not install a partially painted frame.
@@ -1798,6 +1817,26 @@ ble/test/start-section 'ble/syntax/highlight' 86
       expected=$(snapshot bash "$input")
       ble/test '[[ $expected == *declare-hook* && $(snapshot auto "$input") == "$expected" ]]'
     )
+  )
+
+  (
+    # Only the first option may be grouped. Respect later option stops,
+    # quoted path separators, user command painters and live filenames.
+    function ble/decode/has-input { return 1; }
+    ble/cmdspec/initialize
+    ble/string#repeat $'bletest-tool -f \'bletest-missing/with space\'\nbletest-tool -- -f \'lib/core-syntax.sh\'\nbletest-tool -f \'bletest-missing/with:colon\'\n' 10
+    input=$ret
+    expected=$(snapshot bash "$input")
+    ble/test '[[ $(snapshot auto "$input") == "$expected" ]]'
+    ble/cmdspec/opts no-options bletest-tool
+    expected=$(snapshot bash "$input")
+    ble/test '[[ $(snapshot auto "$input") == "$expected" ]]'
+    function ble/cmdinfo/cmd:bletest-tool/chroma {
+      printf 'custom-option-painter\n'
+      ble/progcolor/default
+    }
+    expected=$(snapshot bash "$input")
+    ble/test '[[ $expected == *custom-option-painter* && $(snapshot auto "$input") == "$expected" ]]'
   )
 
   (

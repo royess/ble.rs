@@ -161,6 +161,10 @@ SCENARIOS = {
         comment_marker=True),
     "source": multiline(b"".join((REPO_ROOT / "lib/keymap.emacs.sh")
                                  .read_bytes().splitlines(keepends=True)[:160])),
+    # Vi completion setup includes variable assignments, first options,
+    # quoted paths with spaces and arguments containing path separators.
+    "source-bindings": multiline(b"".join((REPO_ROOT / "lib/keymap.vi.sh")
+                                          .read_bytes().splitlines(keepends=True)[312:368]), comment_marker=True),
     "source-large": multiline(b"".join((REPO_ROOT / "lib/keymap.vi.sh")
                                        .read_bytes().splitlines(keepends=True)[:2200]), comment_marker=True),
     "source-stress": multiline(b"".join((REPO_ROOT / "lib/keymap.vi.sh")

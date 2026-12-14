@@ -9550,6 +9550,8 @@ _ble_syntax_declaration_readers=(
   ble/highlight/layer:syntax/word/.update-attributes/.proc
   ble/progcolor ble/progcolor/load-word-data ble/progcolor/set-wattr ble/string#split-words
   ble/progcolor/word:default ble/progcolor/word:default/impl.wattr
+  ble/progcolor/default ble/progcolor/word:default/.is-option ble/progcolor/highlight-filename/.is-quoted-literal
+  ble/is-function ble/variable#is-global
   ble/progcolor/@wattr ble/progcolor/wattr#initialize ble/progcolor/wattr#finalize
   ble/progcolor/wattr#setg ble/progcolor/wattr#setattr
   ble/progcolor/highlight-filename/.passive-condition
@@ -9721,6 +9723,16 @@ function ble/highlight/layer:syntax/word/.declaration-color {
   fi
 }
 
+# Only a first option after a plain command can be classified without
+# evaluating earlier arguments. Keep the full command for cmdspec lookup.
+function ble/highlight/layer:syntax/word/.first-option {
+  local progcolor_iword=1 progcolor_cmdspec_opts= wtype=$CTX_ARGI ret
+  local -a comp_words=("$cmd" "$word") progcolor_optctx=()
+  ble/progcolor/word:default/.is-option "$word" || return 1
+  ble/color/face2g argument_option
+  wattr=m${#word}:$ret
+}
+
 ## Resolve literal words and syntax-only nodes in groups. The shell supplies
 ## active faces and checks aliases, command-specific hooks and pending input.
 function ble/highlight/layer:syntax/word/.literal-groups {
@@ -9776,7 +9788,7 @@ function ble/highlight/layer:syntax/word/.literal-groups {
 
   local declaration_groups= declaration_word= __ble_direct_type=
   local stock_declarations= quoted_arguments= declaration_names= prefix refname
-  if [[ $__ble_command_plan_safe && ( ${groups[group_start]} == '= '* || ${groups[group_start]} == *" D "* || $text == *local* || $text == *'"$'* ) ]] &&
+  if [[ $__ble_command_plan_safe && ( ${groups[group_start]} == '= '* || ${groups[group_start]} == *" "[DOQ]" "* || $text == *local* || $text == *'"$'* ) ]] &&
       ble/highlight/layer:syntax/word/.stock-declarations && ! ble/decode/has-input; then
     stock_declarations=1
     if ((_ble_bash>=50300)) && ! builtin declare -F mapfile &>/dev/null; then
@@ -9805,6 +9817,11 @@ function ble/highlight/layer:syntax/word/.literal-groups {
   local "${_ble_syntax_progcolor_vars[@]/%/=}" # WA #D1570 checked
   local e entry begin
   local -a locations
+  local merged=
+  if [[ $stock_declarations && ${groups[group_start]} == '= '* ]] &&
+      builtin ble/builtin/visible-global --merge-operands "$group_start" 2>/dev/null; then
+    merged=1
+  fi
   for group in "${groups[@]:group_start}"; do
     cmd=${group%% *} rest=${group#* } nofs=${rest%% *} rest=${rest#* }
     word=${rest%% *} ends=${rest#* } first=${ends%% *} last=${ends##* }
@@ -9819,6 +9836,9 @@ function ble/highlight/layer:syntax/word/.literal-groups {
       if [[ $prefix == 0 && $word != '$'[1-9] ]]; then
         [[ $bleopt_highlight_filename ]] && ! ble/decode/has-input || continue
         [[ $word == '*' || $word == '()' ]] || ble/progcolor/highlight-filename/.passive-condition "$word" || continue
+      elif [[ $word == '$-' && $merged ]]; then
+        # The adapter proved every RHS in this group has no global binding.
+        :
       elif [[ $word == '$!' ]]; then
         # A quoted literal with a missing root has a single default RHS.
         [[ $__ble_pending_only && $_ble_syntax_bash_histc12 == '!^' ]] &&
@@ -9862,7 +9882,18 @@ function ble/highlight/layer:syntax/word/.literal-groups {
     fi
     [[ $allowed_cmd ]] || continue
     declaration_word=
-    if [[ $nofs == D ]]; then
+    if [[ $nofs == O ]]; then
+      [[ $allowed_cmd == 1 && $declaration_groups ]] &&
+        ble/highlight/layer:syntax/word/.first-option || continue
+      if builtin ble/builtin/visible-global --paint-group "$ends" "$wattr" 2>/dev/null; then
+        ble/syntax/urange#update color_ "$((first-${#word}))" "$last"
+      fi
+      continue
+    elif [[ $nofs == Q ]]; then
+      [[ $allowed_cmd == 1 && $__ble_pending_only && $ble_highlight_native_batch ]] &&
+        ble/progcolor/highlight-filename/.stock-word-grammar || continue
+      nofs=0
+    elif [[ $nofs == D ]]; then
       [[ $allowed_cmd == decl && $declaration_groups ]] || continue
       nofs=0 declaration_word=1
     elif [[ $allowed_cmd == decl ]]; then
